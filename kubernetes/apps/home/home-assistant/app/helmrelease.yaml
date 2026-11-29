@@ -50,6 +50,19 @@ spec:
                         operator: In
                         values:
                           - "true"
+            # Soft-spread from Frigate. Frigate is hard-pinned to the only
+            # coral-usb + Intel GPU + security-VLAN node, so co-locating HA
+            # there means one node failure takes out both, and HA's requests
+            # crowd out Frigate's reschedule. Preferred (not required) so HA
+            # can still land there if it is the only eligible node left.
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+                - weight: 100
+                  podAffinityTerm:
+                    topologyKey: kubernetes.io/hostname
+                    labelSelector:
+                      matchLabels:
+                        app.kubernetes.io/name: frigate
 
           annotations:
             k8s.v1.cni.cncf.io/networks: hass-iot-static, hass-security-static

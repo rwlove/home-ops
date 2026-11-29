@@ -37,6 +37,26 @@ spec:
             intel.feature.node.kubernetes.io/gpu: "true"
             node.network/vlan-security: "true"
 
+          # Frigate's node is the only coral-usb + Intel GPU + security-VLAN
+          # host, so keep it clear for Frigate: soft-spread from Home
+          # Assistant (mirrors HA's rule), and tolerate the PreferNoSchedule
+          # dedication taint that steers generic pods to other workers.
+          affinity:
+            podAntiAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+                - weight: 100
+                  podAffinityTerm:
+                    topologyKey: kubernetes.io/hostname
+                    labelSelector:
+                      matchLabels:
+                        app.kubernetes.io/name: home-assistant
+
+          tolerations:
+            - key: dedicated
+              operator: Equal
+              value: frigate
+              effect: PreferNoSchedule
+
           priorityClassName: home-cluster-critical
 
         annotations:

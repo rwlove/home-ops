@@ -286,6 +286,11 @@ def _tidy_lines(text, today):
 ET = zoneinfo.ZoneInfo("America/New_York")
 _PERSONA_TAG_RE = re.compile(r"^\s*\[([^\]]+)\]\s*")
 _CAL_SRC_RE = re.compile(r"·\s*calendar\b", re.IGNORECASE)
+# A This-week line saying nothing is due. Only true of the TASKS, so it is
+# dropped once the runner adds calendar events to the same section.
+_NOTHING_DUE_RE = re.compile(r"\b(nothing|no (open |vikunja )?(tasks?|todos?))\b[^\n]*\bdue\b", re.IGNORECASE)
+_DUE_LEAD_RE = re.compile(r"^(today|overdue)\b", re.IGNORECASE)
+FALLBACK_CAP = 5
 _CANNED_CAL_UNREACHABLE = "_Calendar unreachable this run — calendar events not shown._"
 
 
@@ -420,6 +425,28 @@ def _section_name(heading):
     return _SECTION_RE.match(heading).group(1).strip("*_ ").lower() if heading else ""
 
 
+def cap_fallback(text, cap=FALLBACK_CAP):
+    """When nothing is due today or overdue, Today falls back to the top
+    highest-priority open tasks, and the contract says 3-5 of them. The model
+    has listed 10 (2026-11-29). If no Today line leads with `today`/`overdue`,
+    keep the first `cap` task lines; the model already ranked them. Due and
+    overdue tasks are never cut."""
+    secs = _sections(text)
+    out = []
+    for h, body in secs:
+        if _section_name(h) == "today":
+            items = [ln for ln in body if ln.strip()]
+            leads = [ln.strip().lstrip("-*• ").strip("*_ ") for ln in items]
+            if items and not any(_DUE_LEAD_RE.match(x) for x in leads) and len(items) > cap:
+                log("capped Today fallback list %d -> %d" % (len(items), cap))
+                keep = set(id(ln) for ln in items[:cap])
+                body = [ln for ln in body if not ln.strip() or id(ln) in keep]
+        if h is not None:
+            out.append(h)
+        out.extend(body)
+    return "\n".join(out).strip()
+
+
 def splice_calendar(text, today, window_end, today_cal, week_cal, cal_ok=True):
     """Put the runner's calendar lines into the model's brief. Any calendar
     line the model wrote anyway is dropped first. Today: calendar lines go
@@ -460,6 +487,8 @@ def splice_calendar(text, today, window_end, today_cal, week_cal, cal_ok=True):
             lead = ln.strip().lstrip("-*• ").strip("*_ ").split(" — ")[0].strip().lower()
             if lead in labels:
                 keyed.append((labels[lead], 0, ln))
+            elif _NOTHING_DUE_RE.search(ln):
+                log("dropped This-week 'nothing due' line (calendar events present): %r" % ln)
             else:
                 unkeyed.append(ln)
         keyed += [(dd, 1, ln) for dd, ln in week_cal]
@@ -607,6 +636,7 @@ def main():
     except Exception as e:
         cal_ok = False
         log("WARN: calendar fetch failed: %r" % e)
+    text = cap_fallback(text)
     text = splice_calendar(text, today, window_end, today_cal, week_cal, cal_ok)
 
     # English-only send-gate (shared english_gate; home-ops#15899). A CJK-drifted brief

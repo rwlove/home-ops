@@ -89,6 +89,7 @@ metadata:
   name: postgres-<app>
 spec:
   instances: 2
+  priorityClassName: databases-cluster-critical
 
   imageName: ghcr.io/cloudnative-pg/postgresql:17.5
 
@@ -133,6 +134,11 @@ spec:
         name: barman-cloud.cloudnative-pg.io
         parameters: *params
 ```
+
+`priorityClassName: databases-cluster-critical` is required: a database must
+outrank the apps that depend on it, or a higher-priority app can preempt it
+on a tight node. `tools/lint-db-priority.py` (pre-commit + CI) fails any CNPG
+`Cluster` or `Dragonfly` CR without it.
 
 The commented `bootstrap.recovery` block is intentional — it stays as
 a comment for normal new clusters and gets uncommented on disaster

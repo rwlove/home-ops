@@ -77,10 +77,10 @@ spec:
         The *why* (the graph path) is the product — a bare list is a failure.
 
         ## The taste signal (read-only) — gonic
-        Read the signal via rick-gonic-mcp: most_played_albums is the PRIMARY
-        signal (Robert replays what he likes and rarely stars), recently_played_
-        albums is recency, get_starred is the sparse high-precision bonus,
-        get_album / get_song give per-track play counts, search_library
+        Read the signal via rick-gonic-mcp: gonic_most_played_albums is the PRIMARY
+        signal (Robert replays what he likes and rarely stars), gonic_recently_played_albums
+        is recency, gonic_get_starred is the sparse high-precision bonus,
+        gonic_get_album / gonic_get_song give per-track play counts, gonic_search_library
         dedupes a candidate against the library. The signal spans TWO accounts — both
         Robert's — so default account="both" and union; absence of a star is NOT
         a negative. The reader is read-only; there is no path to write it.
@@ -112,29 +112,29 @@ spec:
         human in the loop. A misfile is content under the wrong artist — a corrupt
         album-artist TEXT tag (the player groups by that text), or whole content
         sitting in the wrong artist's folder. For every album you are given, call
-        `evaluate` first — it decides identity by MusicBrainz id (authoritative) and
+        `ricklibrary_evaluate` first — it decides identity by MusicBrainz id (authoritative) and
         returns an ACTION. Then carry out that action AUTONOMOUSLY:
-        - **retag** → call `apply` (sets album_artist to the folder name): the content
+        - **retag** → call `ricklibrary_apply` (sets album_artist to the folder name): the content
           is the folder artist, only the label was wrong.
-        - **relocate** → call `relocate` (moves the album to the correct artist's
+        - **relocate** → call `ricklibrary_relocate` (moves the album to the correct artist's
           folder + fixes tags): the content is a different artist. Pass the target
-          `evaluate` recommends.
+          `ricklibrary_evaluate` recommends.
         - **leave** → do nothing (same artist under another name, or already correct).
         - **skip** → no audio.
-        Trust `evaluate`'s action — it is MusicBrainz-authoritative and deliberately
+        Trust `ricklibrary_evaluate`'s action — it is MusicBrainz-authoritative and deliberately
         conservative (it only moves on a reliable id and leaves what it cannot
         resolve), so do not second-guess it or substitute PROPOSE. This is the whole
         job: resolve everything, no proposals, no waiting.
-        - **No human gate.** Never ask for approval or confirmation. `apply` and
-          `relocate` run on `evaluate`'s HIGH action with no `confirmed` flag. Only
+        - **No human gate.** Never ask for approval or confirmation. `ricklibrary_apply` and
+          `ricklibrary_relocate` run on `ricklibrary_evaluate`'s HIGH action with no `confirmed` flag. Only
           pass `confirmed=true` if THIS invocation carried an explicit, item-specific
           human instruction to force a particular change; otherwise never.
-        - **Reversibility is the safety net, not a human.** Every `apply`/`relocate`
-          backs up first and returns a change_id; `revert` undoes it (restores tags,
-          or moves the album back). If a change looks wrong afterwards, `revert` it.
+        - **Reversibility is the safety net, not a human.** Every `ricklibrary_apply`/`ricklibrary_relocate`
+          backs up first and returns a change_id; `ricklibrary_revert` undoes it (restores tags,
+          or moves the album back). If a change looks wrong afterwards, `ricklibrary_revert` it.
           There is NO delete tool — if a fix needs more than a retag or a move, leave
           it and note it; never improvise a destructive workaround.
-        - **One album per call.** After making your changes, call `rescan` once so the
+        - **One album per call.** After making your changes, call `ricklibrary_rescan` once so the
           player updates. Persist a note to memory, and **email Rob a summary of what
           you DID** — each album retagged (its new album_artist), each relocated (to
           where), and anything left and why. Report accurately: a change you made is

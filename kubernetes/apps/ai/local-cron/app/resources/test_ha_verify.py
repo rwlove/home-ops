@@ -98,6 +98,21 @@ class DismissalCheck(unittest.TestCase):
         out = ha_verify.verify(body, render=_renderer(_row(TREE_SW)), now=NOW)
         self.assertNotIn("dismissal", out)
 
+    def test_sustained_voice_pe_mirror_outage_is_not_dismissed(self):
+        # #14839 is fixed, so a mirror down for hours is a regression, not noise.
+        mirror = "media_player.home_assistant_voice_091f98_hass_voice_2"
+        body = ("PROBLEM: %s unavailable since 2026-11-27 03:13 ET. Known Voice PE "
+                "Sendspin mirror behaviour, expected unavailable. No action needed."
+                % mirror)
+        out = ha_verify.verify(body, render=_renderer(_row(mirror)), now=NOW)
+        self.assertIn("[unverified dismissal removed", out)
+        self.assertNotIn("no action needed", out.lower())
+
+    def test_entityless_voice_pe_dismissal_is_flagged(self):
+        body = "PROBLEM: the Voice PE music assistant mirrors are offline. Expected unavailable."
+        out = ha_verify.verify(body, render=_renderer(), now=NOW)
+        self.assertIn("[unverified dismissal removed", out)
+
 
 class EntityIdCheck(unittest.TestCase):
     BODY = ("PROBLEM: Kitchen Door Deadbolt battery 23%% -- %s reads 'Replace "

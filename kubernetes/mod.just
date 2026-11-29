@@ -92,6 +92,10 @@ pg-backup-now app:
       '    name: barman-cloud.cloudnative-pg.io' \
       | kubectl -n databases create -f -
 
+[doc('Pin the Voice PE satellites in Music Assistant Sendspin discovery (#14839); [--dry-run] [host...]')]
+ma-sendspin-discovery *args:
+    cd "{{ justfile_directory() }}" && tools/ma-sendspin-discovery.sh {{ args }}
+
 [doc('Tier-move window gates (docs/src/gitops_layout.md); run with no mode for usage')]
 tier-gate *args:
     cd "{{ justfile_directory() }}" && tools/tier-move-gates.sh {{ args }}

@@ -111,6 +111,34 @@ class Splice(unittest.TestCase):
         self.assertIn(rb._CANNED_CAL_UNREACHABLE, out)
 
 
+class Tidy(unittest.TestCase):
+    def test_nothing_due_line_dropped_when_events_added(self):
+        model = ("### Today\ntask · vila\n\n### This week\nNothing due in 2026-11-30 through "
+                 "2026-12-06 — all open tasks have no due date set.\n\n### Open PRs awaiting you\nnone")
+        _, week = rb.calendar_lines(EVENTS, SUN, SUN_END)
+        out = rb.splice_calendar(model, SUN, SUN_END, [], week)
+        self.assertNotIn("Nothing due", out)
+        wk = out.split("### This week")[1].split("###")[0].strip().splitlines()
+        self.assertEqual([ln.split(" — ")[0] for ln in wk], ["Monday", "Friday"])
+
+    def test_nothing_due_line_kept_without_events(self):
+        model = "### Today\ntask · vila\n\n### This week\nNo tasks due this week."
+        out = rb.splice_calendar(model, SUN, SUN_END, [], [])
+        self.assertIn("No tasks due this week.", out)
+
+    def test_fallback_capped_to_five(self):
+        tasks = "\n".join("- Task %d (P%d) · vila" % (i, 4 - i // 3) for i in range(10))
+        out = rb.cap_fallback("### Today\n" + tasks + "\n\n### Open PRs awaiting you\nnone")
+        body = out.split("### Today")[1].split("###")[0].strip().splitlines()
+        self.assertEqual(body, ["- Task %d (P%d) · vila" % (i, 4 - i // 3) for i in range(5)])
+        self.assertIn("### Open PRs awaiting you\nnone", out)
+
+    def test_due_and_overdue_never_capped(self):
+        tasks = "\n".join("overdue — Task %d · vila" % i for i in range(8))
+        text = "### Today\n" + tasks
+        self.assertEqual(rb.cap_fallback(text), text)
+
+
 class ResultShapes(unittest.TestCase):
     def test_structured_content(self):
         self.assertEqual(rb._events_from_result({"structuredContent": {"result": EVENTS}}), EVENTS)

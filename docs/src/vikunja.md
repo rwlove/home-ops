@@ -102,11 +102,13 @@ Todos" project without reaching for the laptop's curl-based
   (`ai`, :8080) → Vikunja (`collab`, :3456). The Vikunja HelmRelease's
   `networkpolicies.allow.ingress` has an `ai`-namespace rule on :3456 for this
   (mirrors `homebox`/`grocy`'s ingress rule for their bridges).
-- **Known gap (as of this bridge landing):** the `radar` kagent `Agent` CR
-  (`kubernetes/apps/ai/kagent/app/agent-radar.yaml`) does not yet list these
-  tools in its `tools[]` — wiring them in, and dropping the agent's
-  "Vikunja has no in-cluster tool" caveat from its systemPrompt, is a
-  follow-up PR once this backend is confirmed `Ready` and discoverable.
+- **Consumer:** the `radar` kagent `Agent` CR
+  (`kubernetes/apps/ai/kagent/app/agent-radar.yaml`) lists all five tools in
+  its `tools[]`, and the Fleet Todos backlog is the morning brief's primary
+  content (wired in #15965). The brief's cron runner
+  (`local-cron/app/resources/radar_brief.py`) also reads Vikunja directly
+  with its own read token, to count completed todos still awaiting follow-up
+  review.
 
 ## SPOF note
 

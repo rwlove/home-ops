@@ -39,6 +39,19 @@ spec:
       # Rule: never run two instance-managers unless absolutely necessary.
       concurrentAutomaticEngineUpgradePerNodeLimit: 3
       createDefaultDiskLabeledNodes: true
+      # Per-data-engine JSON (percent of node allocatable CPU reserved as the
+      # request of EACH instance-manager pod). Default {"v1":"12","v2":"12"}
+      # reserved ~960-1200m per node vs 7d p95 usage 0.03-0.19 cores and 7d
+      # max 0.33-0.66 cores (5m rate; includes rebuild/backup windows), which
+      # starved requests-bound workers (worker4 99% requested). 5% = 390m on
+      # 7.8-core and 490m on 9.8-core workers: >=2x the worst p99 and above
+      # p95 everywhere; bursts above the request are unthrottled (no limit).
+      # v2 left at the default: v2 data engine is disabled, no v2 IMs exist.
+      # NOTE: Longhorn applies this only when ALL v1 engines are stopped
+      # (cluster-wide) or per-IM when that IM runs no instances; see the PR /
+      # docs/src for the node-by-node rollout. master1 keeps its Node-level
+      # instanceManagerCPURequest override (150m); this global is ignored there.
+      guaranteedInstanceManagerCPU: '{"v1":"5","v2":"12"}'
       defaultDataLocality: best-effort
       defaultReplicaCount: 2
       kubernetesClusterAutoscalerEnabled: true

@@ -109,7 +109,7 @@ def invoke_agent(agent: str, action: str, ctx: str) -> None:
         f"\"{action}\". Context: {ctx or '(none)'}. This is his explicit approval "
         "— proceed within your capabilities and, if the action needs a step you "
         "cannot perform yourself, prepare it and say exactly what remains. Then "
-        "notify Robert of the outcome via your notify_rob tool."
+        "notify Robert of the outcome via your notify_notify_rob tool."
     )
     body = json.dumps({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",

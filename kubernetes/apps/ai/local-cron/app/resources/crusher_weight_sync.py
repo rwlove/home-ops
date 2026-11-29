@@ -56,7 +56,7 @@ CONTRACT = (
     "\n\nOUTPUT CONTRACT — follow it exactly:\n"
     "- Reply in ENGLISH ONLY. This is a ONE-WAY notification: never ask a "
     "question or request confirmation — nobody can reply.\n"
-    "- Call upsert_weight exactly once. NEVER fabricate a count or a value; "
+    "- Call health_rw_upsert_weight exactly once. NEVER fabricate a count or a value; "
     "report only what the tool returned.\n"
     "- Report ONLY exceptions: list each date the tool UPDATED (a PUMP "
     "correction) as `YYYY-MM-DD: <old> -> <new> lb`, and list any errors "

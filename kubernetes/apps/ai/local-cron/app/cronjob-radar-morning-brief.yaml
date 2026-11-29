@@ -16,9 +16,10 @@ spec:
   # chief-of-staff agent over A2A (local model, qwen3.6-35b-a3b on the Spark
   # via LiteLLM, modelConfig `strong`) and asks it to assemble, from its
   # READ-ONLY tools (vikunja-mcp for the Fleet Todos backlog — this brief's
-  # primary content — calendar-mcp for today's + this week's concierge-
-  # calendar events, github-mcp for open home-ops PRs as an informational
-  # footer), ONE ranked morning brief — then DELIVERS it to Robert as a
+  # primary content — and github-mcp for open home-ops PRs as an
+  # informational footer), ONE ranked morning brief. The RUNNER then splices
+  # in today's + this week's concierge-calendar events it fetched itself
+  # from calendar-mcp (deterministic, not model output) and DELIVERS it to Robert as a
   # themed HTML email via notify-mcp (/send) — the same private sink the
   # sibling local-cron digests use; notify-mcp holds the recipient-lock, so
   # it can only email Robert. Unlike the problem-only triage crons this
@@ -61,6 +62,10 @@ spec:
         metadata:
           labels:
             app.kubernetes.io/name: local-cron
+            # Narrow identity for calendar-mcp's ingress allowlist — ONLY this
+            # job may reach it, not every local-cron pod (calendar-mcp also
+            # serves write tools). See calendar-mcp/app/cnp-allow.yaml.
+            app.kubernetes.io/component: radar-brief
           annotations:
             k8tz.io/inject: "false"
         spec:
@@ -106,6 +111,11 @@ spec:
                     secretKeyRef:
                       name: radar-vikunja-secret
                       key: VIKUNJA_TOKEN
+                # The runner fetches calendar events itself (read-only
+                # list_events) and splices them in — the model no longer
+                # filters/labels calendar events (it dropped one 2026-11-29).
+                - name: CALENDAR_MCP_URL
+                  value: http://calendar-mcp.ai.svc.cluster.local:8080/mcp
                 - name: REVIEW_SINCE
                   value: "2026-11-21T00:00:00Z"
                 - name: PROMPT
@@ -113,14 +123,13 @@ spec:
                     This is today's morning brief. Follow your systemPrompt's
                     gather/rank method exactly: pull the Vikunja Fleet Todos
                     backlog (your primary content — tasks due today/overdue,
-                    then due in the This-week window), pull today's and this
-                    week's concierge-calendar events, and pull open home-ops
-                    PRs (CI state where available) for the footer. Rank per
-                    your systemPrompt (Today: Vikunja due-today/overdue then
-                    today's calendar; This week: Vikunja due tomorrow through Sunday
-                    then calendar in that window; Open PRs awaiting you: a
-                    plain unranked footer list). If nothing is actionable
-                    today, say so in one line.
+                    then due in the This-week window) and pull open home-ops
+                    PRs (CI state where available) for the footer. Do NOT
+                    pull or list calendar events — this job adds them. Rank
+                    per your systemPrompt (Today: Vikunja due-today/overdue;
+                    This week: Vikunja due tomorrow through Sunday; Open PRs
+                    awaiting you: a plain unranked footer list). If nothing
+                    is actionable today, say so in one line.
               resources:
                 requests:
                   cpu: 50m

@@ -45,6 +45,15 @@ spec:
   postRenderers:
     - kustomize:
         patches:
+          # Fail-closed pod-mutating webhook; the chart (0.22.0) exposes no
+          # priorityClassName value, so set it on the rendered Deployment.
+          - patch: |-
+              - op: add
+                path: /spec/template/spec/priorityClassName
+                value: system-cluster-critical
+            target:
+              kind: Deployment
+              name: k8tz
           - patch: |-
               $patch: delete
               apiVersion: v1

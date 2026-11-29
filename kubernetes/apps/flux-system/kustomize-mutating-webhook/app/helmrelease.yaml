@@ -38,3 +38,16 @@ spec:
   valuesFrom:
     - kind: ConfigMap
       name: kustomization-mutating-webhook-values
+  # failurePolicy: Fail on every Flux Kustomization apply (see values.yaml);
+  # the chart (0.12.1) exposes no priorityClassName value, so set it on the
+  # rendered Deployment.
+  postRenderers:
+    - kustomize:
+        patches:
+          - patch: |-
+              - op: add
+                path: /spec/template/spec/priorityClassName
+                value: system-cluster-critical
+            target:
+              kind: Deployment
+              name: kustomize-mutating-webhook

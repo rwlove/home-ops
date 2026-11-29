@@ -79,7 +79,6 @@ _KNOWN_NOISE_PREFIXES = (
     "sensor.propane_percentage",
     "camera.reolink_frontdoor",
     "binary_sensor.openplantbook_upload_problem",
-    "media_player.home_assistant_voice_",     # Voice PE Music Assistant mirrors
     "light.kitchen_sink",                     # Hue bulb on a dumb wall switch
     "select.0x0017880106758823_",             # ... and its Z2M config entities
     "number.0x0017880106758823_",
@@ -91,7 +90,7 @@ _KNOWN_NOISE_PREFIXES = (
 _KNOWN_NOISE_WORDS = re.compile(
     r"(?i)pool[ _]controller|whisperflo|pool (?:pump|temperature|temp probe|light)|"
     r"propane|pro check|openplantbook|front[- ]?door camera|reolink[_ ]frontdoor|"
-    r"voice pe|sendspin|music assistant mirror|kitchen[ _]sink"
+    r"kitchen[ _]sink"
 )
 # Dismissal reasoning. Deliberately narrow: wording the model used to write off a
 # real outage, not general prose.

@@ -14,7 +14,7 @@ hand-maintained per-backend CiliumNetworkPolicy fan-out to a single gateway hop.
   agent's `tools[]` allowlist uses **backend-native** tool names.
 - The mcp-gateway already federates **19 backends** behind one streamable-http
   endpoint, exposing **prefixed** tool names (`grafana_`, `memory_`, `omada_`,
-  `ha_ha_*`, …) via per-backend `MCPServerRegistration.spec.prefix`. **10 of
+  `ha_*`, …) via per-backend `MCPServerRegistration.spec.prefix`. **10 of
   kagent's 27** backends are among those already federated.
 - Full federated catalog is **~940 tools** — larger than some clients' caps, so
   the gateway uses **`MCPVirtualServer`** scoped tool-subsets (selected by the
@@ -140,7 +140,7 @@ doc Decision 2) once the fleet is fully migrated.
 
 ## Risks
 
-1. **Tool-name rewrite across 17 agents** (prefixed names, incl. `ha_ha_*`) — the
+1. **Tool-name rewrite across 17 agents** (prefixed names) — the
    bulk of the work; mis-mapping silently removes a tool. Mitigate: the Phase-0
    frozen inventory + per-agent validation.
 2. **Bearer injection on the actor invocation path** — the novel bit. Controller

@@ -2240,6 +2240,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#pending-pod-blocked-on-an-extended-resource-device-plugin-not-advertising" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pending pod blocked on an extended resource (device plugin not advertising)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#cri-o-image-store-bloat-from-renovate-digest-churn" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2453,6 +2464,17 @@
     <span class="md-ellipsis">
       
         Stalled HelmRelease with MissingRollbackTarget
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pending-pod-blocked-on-an-extended-resource-device-plugin-not-advertising" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pending pod blocked on an extended resource (device plugin not advertising)
       
     </span>
   </a>
@@ -2851,6 +2873,64 @@ storage agree.</p>
 <p>Time budget: 2–3 m of downtime per HR. Pick a maintenance
 window per <code>CLAUDE.md</code> if the component is operator- or
 household-facing.</p>
+<h2 id="pending-pod-blocked-on-an-extended-resource-device-plugin-not-advertising">Pending pod blocked on an extended resource (device plugin not advertising)<a class="headerlink" href="#pending-pod-blocked-on-an-extended-resource-device-plugin-not-advertising" title="Permanent link">&para;</a></h2>
+<p><strong>Symptom.</strong> A pod is <code>Pending</code> with a <code>FailedScheduling</code> event such as
+<code>0/11 nodes are available: 1 Insufficient gpu.intel.com/i915, 3 node(s) had
+untolerated taint(s), 7 node(s) didn't match Pod's node affinity/selector</code>. Or a
+pod that was already bound fails on the node with <code>UnexpectedAdmissionError:
+Allocate failed due to no healthy devices present</code>. Any resource name with a
+domain and a <code>/</code> counts (<code>gpu.intel.com/*</code>, <code>nvidia.com/gpu</code>, <code>devic.es/*</code>, a
+USB/coral device-plugin resource); <code>Insufficient cpu</code> / <code>memory</code> /
+<code>ephemeral-storage</code> / <code>pods</code> is ordinary capacity, not this runbook.</p>
+<p><strong>The trap.</strong> The taint and affinity counts are nodes the scheduler already
+ruled out, usually on purpose. Reading them as "a label or taint problem" and
+untainting or relabeling a node is the wrong fix: the one node that <em>does</em>
+match is blocked on the resource, and moving the pod elsewhere only hides that.
+The decisive number is that node's <strong>allocatable</strong> for the resource.</p>
+<p><strong>How to confirm.</strong></p>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="c1"># Allocatable on the nodes that match the pod's selector (0 or &lt;none&gt; = blocked)</span>
+</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>node<span class="w"> </span>&lt;node&gt;<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.status.allocatable}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>tr<span class="w"> </span><span class="s1">','</span><span class="w"> </span><span class="s1">'\n'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-i<span class="w"> </span><span class="s1">'&lt;vendor&gt;'</span>
+</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a>
+</span><span id="__span-17-4"><a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a><span class="c1"># Same thing across the fleet from Prometheus (kube-state-metrics turns '/' and '.' into '_').</span>
+</span><span id="__span-17-5"><a id="__codelineno-17-5" name="__codelineno-17-5" href="#__codelineno-17-5"></a><span class="c1"># A series that is ABSENT now but present over 7d is the same finding as 0.</span>
+</span><span id="__span-17-6"><a id="__codelineno-17-6" name="__codelineno-17-6" href="#__codelineno-17-6"></a><span class="c1">#   kube_node_status_allocatable{resource="gpu_intel_com_i915"}</span>
+</span><span id="__span-17-7"><a id="__codelineno-17-7" name="__codelineno-17-7" href="#__codelineno-17-7"></a><span class="c1">#   max_over_time(kube_node_status_allocatable{resource="gpu_intel_com_i915"}[7d])</span>
+</span><span id="__span-17-8"><a id="__codelineno-17-8" name="__codelineno-17-8" href="#__codelineno-17-8"></a>
+</span><span id="__span-17-9"><a id="__codelineno-17-9" name="__codelineno-17-9" href="#__codelineno-17-9"></a><span class="c1"># The device-plugin DaemonSet pod on that node: Running? registered? preempted?</span>
+</span><span id="__span-17-10"><a id="__codelineno-17-10" name="__codelineno-17-10" href="#__codelineno-17-10"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-o<span class="w"> </span>wide<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'device-plugin|gpu-plugin'</span>
+</span><span id="__span-17-11"><a id="__codelineno-17-11" name="__codelineno-17-11" href="#__codelineno-17-11"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>logs<span class="w"> </span>&lt;plugin-pod&gt;<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-i<span class="w"> </span>-E<span class="w"> </span><span class="s1">'regist|kubelet|error'</span>
+</span><span id="__span-17-12"><a id="__codelineno-17-12" name="__codelineno-17-12" href="#__codelineno-17-12"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>get<span class="w"> </span>events<span class="w"> </span>--field-selector<span class="w"> </span>involvedObject.name<span class="o">=</span>&lt;plugin-pod&gt;<span class="w">   </span><span class="c1"># look for Preempted</span>
+</span></code></pre></div>
+<p>A plugin pod that is <code>Running</code> and <code>Ready</code> with zero restarts does <strong>not</strong> prove
+it registered with the kubelet. Check its logs and events.</p>
+<p><strong>Root cause (one of).</strong></p>
+<ul>
+<li>The plugin stopped registering with the kubelet, for example after a plugin
+  or operator upgrade or a kubelet restart. Allocatable drops to <code>0</code> (or the
+  series disappears) on every node the plugin serves.</li>
+<li>The plugin pod was <strong>preempted</strong> by a higher-priority workload on a tight
+  node, so the node has no plugin at all; the workload then fails admission
+  with <code>no healthy devices</code>. The Intel plugin DaemonSet is given an elevated
+  priority by the <code>intel-gpu-plugin-priority</code> admission policy (see
+  <a href="../intel-gpu/">Intel iGPU</a>) to prevent this.</li>
+<li>Not a plugin fault: allocatable is intact and the devices are simply all in
+  use (shared-device contention). Then the pod is waiting on capacity, and
+  the fix is a smaller request or freeing a share.</li>
+</ul>
+<p><strong>Recovery.</strong> <em>Touches shared node infrastructure; propose to the operator before
+running.</em> Fix the plugin, not the labels: restart the plugin pod on the affected
+node(s) so it re-registers, then confirm allocatable recovers and the pod
+schedules.</p>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>delete<span class="w"> </span>pod<span class="w"> </span>&lt;plugin-pod&gt;<span class="w">            </span><span class="c1"># the DaemonSet recreates it</span>
+</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>node<span class="w"> </span>&lt;node&gt;<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.status.allocatable}'</span><span class="w">  </span><span class="c1"># back to the expected count?</span>
+</span></code></pre></div>
+<p>If it re-breaks after a restart, roll back the plugin/operator version that
+introduced it rather than restarting repeatedly.</p>
+<p><strong>Detection.</strong> The <code>alert-agent-bridge</code> enrichment checks for this on every
+critical alert group: it pre-gathers Pending pods whose extended resource has
+lost allocatable, and flags any enrichment email that cites <code>Insufficient
+&lt;domain/resource&gt;</code> or <code>no healthy devices</code> without stating that resource's
+allocatable. See <a href="../observability_runbook/">Observability Runbook</a>.</p>
 <h2 id="cri-o-image-store-bloat-from-renovate-digest-churn">CRI-O image-store bloat from Renovate digest churn<a class="headerlink" href="#cri-o-image-store-bloat-from-renovate-digest-churn" title="Permanent link">&para;</a></h2>
 <p><strong>Symptom.</strong> A worker node's root LV climbs toward full with no
 corresponding growth in running workloads. <code>df -h /</code> shows most of
@@ -2860,9 +2940,9 @@ historical digests of the same large image (an ML-serving image,
 a workflow-runner image, etc.), only the newest of which is actually
 referenced by a running pod.</p>
 <p><strong>How to confirm.</strong></p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>ssh<span class="w"> </span>root@&lt;node&gt;<span class="w"> </span><span class="s2">"df -h /var/lib/containers; \</span>
-</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a><span class="s2">  du -sh /var/lib/containers/storage/overlay; \</span>
-</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a><span class="s2">  crictl images | grep -c '&lt;none&gt;'"</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>ssh<span class="w"> </span>root@&lt;node&gt;<span class="w"> </span><span class="s2">"df -h /var/lib/containers; \</span>
+</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a><span class="s2">  du -sh /var/lib/containers/storage/overlay; \</span>
+</span><span id="__span-19-3"><a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a><span class="s2">  crictl images | grep -c '&lt;none&gt;'"</span>
 </span></code></pre></div>
 <p>A high <code>&lt;none&gt;</code> count with a mostly-full image-store partition and
 a node percent-used sitting <em>below</em> <code>imageGCHighThresholdPercent</code>
@@ -2902,9 +2982,9 @@ rarely-scheduled workload (a CronJob, a seldom-restarted
 Deployment) needs an image again after it's aged out.</p>
 <p>Applied cluster-wide 2026-11-16 via the <code>kube-system/kubelet-config</code>
 ConfigMap:</p>
-<div class="language-yaml highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="nt">imageGCHighThresholdPercent</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">72</span><span class="w">   </span><span class="c1"># was 75</span>
-</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a><span class="nt">imageGCLowThresholdPercent</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">62</span><span class="w">    </span><span class="c1"># was 65</span>
-</span><span id="__span-18-3"><a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a><span class="nt">imageMaximumGCAge</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">48h0m0s</span><span class="w">        </span><span class="c1"># was 0s (disabled)</span>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-20-1"><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="nt">imageGCHighThresholdPercent</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">72</span><span class="w">   </span><span class="c1"># was 75</span>
+</span><span id="__span-20-2"><a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a><span class="nt">imageGCLowThresholdPercent</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">62</span><span class="w">    </span><span class="c1"># was 65</span>
+</span><span id="__span-20-3"><a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a><span class="nt">imageMaximumGCAge</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">48h0m0s</span><span class="w">        </span><span class="c1"># was 0s (disabled)</span>
 </span></code></pre></div>
 <p>The tightened thresholds are a disk-pressure backstop independent
 of the age-based mechanism (worker8's volume group has zero free
@@ -2937,8 +3017,8 @@ each node's kubelet restart, or sooner on any node that crosses the
 <p><strong>Rollout — propagating to already-joined nodes.</strong> Editing the
 ConfigMap alone changes nothing until a node re-syncs. Per node,
 one at a time:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>ssh<span class="w"> </span>root@&lt;node&gt;<span class="w"> </span><span class="s2">"kubeadm upgrade node phase kubelet-config &amp;&amp; \</span>
-</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a><span class="s2">  systemctl restart kubelet"</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-21-1"><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>ssh<span class="w"> </span>root@&lt;node&gt;<span class="w"> </span><span class="s2">"kubeadm upgrade node phase kubelet-config &amp;&amp; \</span>
+</span><span id="__span-21-2"><a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="s2">  systemctl restart kubelet"</span>
 </span></code></pre></div>
 <p>This is the upstream-supported "re-render
 <code>/var/lib/kubelet/config.yaml</code> from the ConfigMap without a version
@@ -2949,7 +3029,7 @@ flashes <code>NotReady</code> for a few seconds during the kubelet restart,
 then returns <code>Ready</code> with the same containers still running.</p>
 <p>Order mon-hosting workers last, and confirm Ceph quorum before and
 after each:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-20-1"><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>ceph<span class="w"> </span>-s<span class="w">   </span><span class="c1"># via a mon pod / toolbox — confirm quorum before and after</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-22-1"><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a>ceph<span class="w"> </span>-s<span class="w">   </span><span class="c1"># via a mon pod / toolbox — confirm quorum before and after</span>
 </span></code></pre></div>
 <p>Applied 2026-11-16 to all 8 worker-class nodes
 (<code>worker2</code>–<code>worker8</code>, <code>spark</code>), mon-hosting <code>worker2</code> (<code>mon.l</code>) and
@@ -2959,15 +3039,15 @@ skipped that pass and picked the values up on 2026-11-22, when the
 whole fleet was re-synced for the kubelet changes in
 <a href="../kubelet_tuning/">Kubelet tuning</a>.</p>
 <p><strong>Verification.</strong></p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-21-1"><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="c1"># immediately per node:</span>
-</span><span id="__span-21-2"><a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a>ssh<span class="w"> </span>root@&lt;node&gt;<span class="w"> </span><span class="s2">"grep imageMaximumGCAge /var/lib/kubelet/config.yaml"</span>
-</span><span id="__span-21-3"><a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a>kubectl<span class="w"> </span>get<span class="w"> </span>node<span class="w"> </span>&lt;node&gt;<span class="w">   </span><span class="c1"># Ready, container counts unchanged</span>
-</span><span id="__span-21-4"><a id="__codelineno-21-4" name="__codelineno-21-4" href="#__codelineno-21-4"></a>
-</span><span id="__span-21-5"><a id="__codelineno-21-5" name="__codelineno-21-5" href="#__codelineno-21-5"></a><span class="c1"># ~48h after that node's kubelet restart:</span>
-</span><span id="__span-21-6"><a id="__codelineno-21-6" name="__codelineno-21-6" href="#__codelineno-21-6"></a>ssh<span class="w"> </span>root@&lt;node&gt;<span class="w"> </span><span class="s2">"du -sh /var/lib/containers/storage/overlay; \</span>
-</span><span id="__span-21-7"><a id="__codelineno-21-7" name="__codelineno-21-7" href="#__codelineno-21-7"></a><span class="s2">  crictl images | grep -c '&lt;none&gt;'"</span>
-</span><span id="__span-21-8"><a id="__codelineno-21-8" name="__codelineno-21-8" href="#__codelineno-21-8"></a>ssh<span class="w"> </span>root@&lt;node&gt;<span class="w"> </span><span class="s2">"journalctl -u kubelet | grep -i \</span>
-</span><span id="__span-21-9"><a id="__codelineno-21-9" name="__codelineno-21-9" href="#__codelineno-21-9"></a><span class="s2">  'garbage collect\|removing image'"</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-23-1"><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="c1"># immediately per node:</span>
+</span><span id="__span-23-2"><a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a>ssh<span class="w"> </span>root@&lt;node&gt;<span class="w"> </span><span class="s2">"grep imageMaximumGCAge /var/lib/kubelet/config.yaml"</span>
+</span><span id="__span-23-3"><a id="__codelineno-23-3" name="__codelineno-23-3" href="#__codelineno-23-3"></a>kubectl<span class="w"> </span>get<span class="w"> </span>node<span class="w"> </span>&lt;node&gt;<span class="w">   </span><span class="c1"># Ready, container counts unchanged</span>
+</span><span id="__span-23-4"><a id="__codelineno-23-4" name="__codelineno-23-4" href="#__codelineno-23-4"></a>
+</span><span id="__span-23-5"><a id="__codelineno-23-5" name="__codelineno-23-5" href="#__codelineno-23-5"></a><span class="c1"># ~48h after that node's kubelet restart:</span>
+</span><span id="__span-23-6"><a id="__codelineno-23-6" name="__codelineno-23-6" href="#__codelineno-23-6"></a>ssh<span class="w"> </span>root@&lt;node&gt;<span class="w"> </span><span class="s2">"du -sh /var/lib/containers/storage/overlay; \</span>
+</span><span id="__span-23-7"><a id="__codelineno-23-7" name="__codelineno-23-7" href="#__codelineno-23-7"></a><span class="s2">  crictl images | grep -c '&lt;none&gt;'"</span>
+</span><span id="__span-23-8"><a id="__codelineno-23-8" name="__codelineno-23-8" href="#__codelineno-23-8"></a>ssh<span class="w"> </span>root@&lt;node&gt;<span class="w"> </span><span class="s2">"journalctl -u kubelet | grep -i \</span>
+</span><span id="__span-23-9"><a id="__codelineno-23-9" name="__codelineno-23-9" href="#__codelineno-23-9"></a><span class="s2">  'garbage collect\|removing image'"</span>
 </span></code></pre></div>
 <p><strong>Recovery if the ConfigMap is ever reset.</strong> Because this isn't
 Git-tracked, a future <code>kubeadm upgrade apply</code> to a new control-plane

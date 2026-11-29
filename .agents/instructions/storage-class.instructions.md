@@ -22,6 +22,9 @@ worst-case the data has to survive.
    paired with a `barmancloud.cnpg.io/ObjectStore` writing to Garage
    for DR. No exceptions in this cluster — every CNPG cluster follows
    this pattern; deviations require measured justification.
+   Every database CR (CNPG `Cluster`, `Dragonfly`) also sets
+   `priorityClassName: databases-cluster-critical` so it outranks the
+   apps that depend on it (enforced by `tools/lint-db-priority.py`).
 
 2. **Application configuration and other regenerable data** — cache,
    downloaded models, derived state, anything reconstructable from

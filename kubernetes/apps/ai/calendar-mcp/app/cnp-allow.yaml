@@ -31,6 +31,21 @@ spec:
         - ports:
             - port: "8080"
               protocol: TCP
+    # The radar morning-brief runner (local-cron job, NOT an agent) calls
+    # `list_events` directly so calendar lines are deterministic rather than
+    # model-filtered. Scoped to that one job's component label, not all of
+    # local-cron. Its code calls list_events only; no model chooses the tool
+    # here. This does widen the L4 boundary: the server does not enforce
+    # read-only per caller.
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: ai
+            app.kubernetes.io/name: local-cron
+            app.kubernetes.io/component: radar-brief
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
     # mcp-gateway federation: the Kuadrant broker (mcp-gateway app pod, mcp-system)
     # dials this backend directly over Service DNS to serve the federated calendar_
     # tools. L4 conduit only — the write-authz boundary (the five concierge agents)

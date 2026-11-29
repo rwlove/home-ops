@@ -4,8 +4,10 @@
 Invokes the in-cluster `radar` chief-of-staff agent over A2A (via the shared,
 poll-to-terminal a2a_client) and asks it to assemble Robert's morning brief
 from already-grounded, structured records ONLY — the Vikunja Fleet Todos
-backlog (primary content), today's + this week's concierge-calendar events,
-and open home-ops PRs (an informational footer) — then delivers the brief to
+backlog (primary content) and open home-ops PRs (an informational footer) —
+splices in today's + this week's concierge-calendar events, which THIS
+RUNNER fetches and formats itself (see `fetch_calendar_events` below), then
+delivers the brief to
 Robert as a themed HTML email via notify-mcp (`/send`), the same private
 sink the sibling local-cron digests use. notify-mcp holds the relay
 recipient-lock, so this can only ever email Robert.
@@ -58,13 +60,28 @@ clean exit could in principle double-send, same residual risk the siblings
 carry and have not hit in production. Not re-solved here to keep this runner
 consistent with its siblings rather than introducing a one-off mechanism.
 
+Calendar lines are deterministic, not model output. The model used to pull
+`calendar_list_events` itself and filter/label the result; on 2026-11-29 it
+returned only one of two same-titled recurring events in the This-week window
+(the Monday one vanished). Date-window filtering and weekday labelling are
+exactly the work a weak local model drifts on, so the runner now calls
+calendar-mcp's `list_events` directly (native MCP JSON-RPC, same transport
+as memory_mcp_client.py), keeps the events in the window, formats each line,
+and splices them into Today / This week. The agent is told to emit no
+calendar lines, and any it emits anyway are dropped. If calendar-mcp is
+unreachable the brief says so in one line instead of going silent.
+
 Env: AGENT_URL AGENT AGENT_NAME TITLE PROMPT
      [BUDGET_SECONDS=800] [NOTIFY_URL=http://notify-mcp.mcp-system:8060/send]
+     [CALENDAR_MCP_URL=http://calendar-mcp.ai.svc.cluster.local:8080/mcp]
 """
 import datetime
+import json
 import os
 import re
 import sys
+import urllib.request
+import zoneinfo
 
 import a2a_client
 from english_gate import is_non_english
@@ -77,6 +94,8 @@ AGENT_NAME = os.environ.get("AGENT_NAME", "radar")
 TITLE = os.environ.get("TITLE", "morning brief")
 BUDGET = int(os.environ.get("BUDGET_SECONDS", "800"))
 NOTIFY_URL = os.environ.get("NOTIFY_URL", "http://notify-mcp.mcp-system:8060/send")
+CALENDAR_MCP_URL = os.environ.get(
+    "CALENDAR_MCP_URL", "http://calendar-mcp.ai.svc.cluster.local:8080/mcp")
 
 # Output contract — owns FORMAT + one-way + never-fabricate + sourced-or-omitted.
 # The per-cron PROMPT supplies only the DOMAIN focus (what to assemble); the
@@ -92,41 +111,35 @@ CONTRACT = (
     "you expected data, say so by name (write the literal phrase 'Vikunja "
     "unreachable' if the Vikunja calls are the ones that failed) — never omit the "
     "gap silently, never fill it with a guess.\n"
-    "- LINE FORMAT for every Today/This-week line: `<time-or-weekday> — <item> "
-    "[· calendar] · <owner>`. Content leads; source and owner trail:\n"
-    "  * The calendar event summary or Vikunja task title carries a leading "
-    "`[Persona]` tag by convention (e.g. `[Crusher]`, `[storage-operator]`, case-"
-    "insensitive). STRIP that tag from the item text and move it to the END of "
-    "the line, lowercased, as the owner (e.g. `crusher`, `storage-operator`, "
-    "`vila`). If an item has no `[Persona]` tag, omit the trailing owner "
-    "entirely — never invent one.\n"
-    "  * A calendar event carries the literal word `calendar` before the owner. "
-    "A Vikunja task carries NO source word at all — never write `vikunja` on a "
-    "line.\n"
-    "  * In `### Today`: a calendar event's `<time-or-weekday>` is its TIME "
-    "ONLY, `HH:MM ET` (never a date — it's today). A Vikunja task due exactly "
-    "today leads with the word `today`; an OVERDUE Vikunja task leads with the "
-    "word `overdue`; a fallback task (used ONLY when nothing is due today or "
-    "overdue) has no leading time token at all — start directly with the item.\n"
-    "  * In `### This week`: every line (calendar or Vikunja) leads with the "
-    "WEEKDAY LABEL ONLY, copied verbatim from the weekday map you were given "
-    "(e.g. `Wednesday`, `next Monday`) — never a time, never a numeric date.\n"
-    "  * Examples: `11:30 ET — PT — ATI Physical Therapy · calendar · "
-    "crusher`, `overdue — Replace HVAC filter (P3) · vila`, "
-    "`Wednesday — Check image-GC report: ~/image-gc-check-latest.txt · "
-    "calendar · storage-operator`.\n"
+    "- CALENDAR: do NOT call any calendar tool and do NOT write any calendar "
+    "line. This job adds today's and this week's calendar events itself.\n"
+    "- LINE FORMAT for every Today/This-week line: `<due-or-weekday> — <item> "
+    "· <owner>`. Content leads, owner trails:\n"
+    "  * The Vikunja task title carries a leading `[Persona]` tag by convention "
+    "(e.g. `[Crusher]`, `[storage-operator]`, case-insensitive). STRIP that tag "
+    "from the item text and move it to the END of the line, lowercased, as the "
+    "owner (e.g. `crusher`, `storage-operator`, `vila`). Also use the task's "
+    "persona label as the owner. If there is neither, omit the trailing owner "
+    "— never invent one. Never write a source word such as `vikunja` on a line.\n"
+    "  * In `### Today`: a task due exactly today leads with the word `today`; "
+    "an OVERDUE task leads with the word `overdue`; a fallback task (used ONLY "
+    "when nothing is due today or overdue) has no leading token at all — start "
+    "directly with the item.\n"
+    "  * In `### This week`: every line leads with the WEEKDAY LABEL ONLY, "
+    "copied verbatim from the weekday map you were given (e.g. `Wednesday`, "
+    "`next Sunday`) — never a time, never a numeric date.\n"
+    "  * Examples: `overdue — Replace HVAC filter (P3) · vila`, `Wednesday — "
+    "Rotate the backup key (P2) · cypher`.\n"
     "- STRUCTURE the reply so it SCANS — never one prose paragraph. Emit, in order:\n"
     "  (a) a `### Today` heading. List Vikunja tasks due today or overdue FIRST, "
     "ranked by priority P5 to P1 then soonest due date, flagging any `robert-action` "
     "label; if NOTHING is due today or overdue, fall back to the top 3-5 highest-"
-    "priority OPEN tasks instead so this section is never empty. Then list today's "
-    "calendar events.\n"
+    "priority OPEN tasks instead so this section is never empty.\n"
     "  (b) a `### This week` heading, ordered CHRONOLOGICALLY. It covers TOMORROW "
     "onward only — anything dated today belongs under Today and must NEVER appear "
     "here too. List Vikunja tasks due in that window (same P5-to-P1 then soonest-"
-    "due ranking, excluding anything already listed under Today) together with "
-    "calendar events in that window. Omit this heading entirely if nothing "
-    "qualifies.\n"
+    "due ranking, excluding anything already listed under Today). Omit this "
+    "heading entirely if nothing qualifies.\n"
     "  (c) a final `### Open PRs awaiting you` heading — a short, PLAIN, UNRANKED "
     "list of open home-ops PRs (not folded into Today/This week, no trailing "
     "owner on these lines). Note each PR's CI state if the tool surfaces it; "
@@ -268,6 +281,202 @@ def _tidy_lines(text, today):
     tidied = re.sub(r"(?im)^[ \t]*#{1,6}[ \t]*this week[ \t]*\n(?:[ \t]*\n)*(?=[ \t]*#{1,6}\s|\Z)", "", tidied)
     return tidied.strip()
 
+# --- Calendar: fetched + formatted by the runner, never by the model --------
+
+ET = zoneinfo.ZoneInfo("America/New_York")
+_PERSONA_TAG_RE = re.compile(r"^\s*\[([^\]]+)\]\s*")
+_CAL_SRC_RE = re.compile(r"·\s*calendar\b", re.IGNORECASE)
+_CANNED_CAL_UNREACHABLE = "_Calendar unreachable this run — calendar events not shown._"
+
+
+def _mcp_post(url, payload, session):
+    """POST one JSON-RPC message to a streamable-http MCP server. Returns
+    (last result/error object or None, session id). The body may be plain JSON
+    or an SSE stream of `data:` lines (same parsing as memory_mcp_client)."""
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    if session:
+        headers["Mcp-Session-Id"] = session
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST", headers=headers)
+    with urllib.request.urlopen(req, timeout=60) as r:
+        body = r.read().decode("utf-8", "replace")
+        session = r.headers.get("Mcp-Session-Id") or session
+    out = None
+    for raw in body.splitlines():
+        line = raw.strip()
+        if line.startswith("data:"):
+            line = line[5:].strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and ("result" in obj or "error" in obj):
+            out = obj
+    return out, session
+
+
+def _events_from_result(result):
+    """calendar-mcp's list_events returns a list. FastMCP carries it as
+    structuredContent {"result": [...]} and/or as text content holding JSON
+    (one item per event, or the whole list). Accept every shape."""
+    sc = result.get("structuredContent")
+    if isinstance(sc, dict) and isinstance(sc.get("result"), list):
+        return sc["result"]
+    events = []
+    for c in result.get("content") or []:
+        if c.get("type") != "text":
+            continue
+        val = json.loads(c.get("text") or "null")
+        if isinstance(val, list):
+            events.extend(val)
+        elif isinstance(val, dict):
+            events.append(val)
+    return events
+
+
+def fetch_calendar_events(days, url=None):
+    """Call calendar-mcp's read-only `list_events` directly. Raises on any
+    failure; the caller turns that into the one-line unreachable note."""
+    url = url or CALENDAR_MCP_URL
+    _, session = _mcp_post(url, {
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                   "clientInfo": {"name": "radar-brief", "version": "1"}}}, None)
+    _mcp_post(url, {"jsonrpc": "2.0", "method": "notifications/initialized"}, session)
+    res, _ = _mcp_post(url, {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                             "params": {"name": "list_events", "arguments": {"days": days}}}, session)
+    if not res:
+        raise RuntimeError("no response from calendar-mcp")
+    if "error" in res:
+        raise RuntimeError("calendar-mcp error: %r" % res["error"])
+    result = res.get("result") or {}
+    if result.get("isError"):
+        raise RuntimeError("calendar-mcp tool error: %r" % result.get("content"))
+    return _events_from_result(result)
+
+
+def _event_start(ev):
+    """(ET date, "HH:MM ET" or None for an all-day event). None if unparseable."""
+    raw = (ev.get("start") or "").strip()
+    if not raw:
+        return None
+    try:
+        if "T" not in raw:
+            return datetime.date.fromisoformat(raw), None
+        t = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=ET)
+        t = t.astimezone(ET)
+        return t.date(), t.strftime("%H:%M ET")
+    except ValueError:
+        return None
+
+
+def _event_item(ev):
+    """Summary with its leading [Persona] tag moved to a trailing owner."""
+    summary = (ev.get("summary") or "").strip() or "(untitled event)"
+    m = _PERSONA_TAG_RE.match(summary)
+    owner = ""
+    if m:
+        owner = m.group(1).strip().lower()
+        summary = summary[m.end():].strip()
+    if not owner:
+        p = (ev.get("persona") or "").strip().lower()
+        owner = "" if p in ("", "-") else p
+    return "%s · calendar%s" % (summary, (" · " + owner) if owner else "")
+
+
+def calendar_lines(events, today, window_end):
+    """Split events into Today lines and This-week (date, line) pairs. Every
+    event in the window is kept: same-titled events on different days are
+    different sessions, so nothing is merged."""
+    today_lines, week = [], []
+    for ev in sorted(events, key=lambda e: e.get("start") or ""):
+        st = _event_start(ev)
+        if not st:
+            log("WARN: calendar event with unparseable start skipped: %r" % ev.get("id"))
+            continue
+        d, hhmm = st
+        if d == today:
+            today_lines.append("%s — %s" % (hhmm or "all day", _event_item(ev)))
+        elif today < d <= window_end:
+            week.append((d, "%s — %s" % (_week_label(today, d), _event_item(ev))))
+    return today_lines, week
+
+
+def _sections(text):
+    """[(heading line or None, [body lines])], preamble first."""
+    out = [(None, [])]
+    for ln in (text or "").splitlines():
+        if _SECTION_RE.match(ln):
+            out.append((ln, []))
+        else:
+            out[-1][1].append(ln)
+    return out
+
+
+def _section_name(heading):
+    return _SECTION_RE.match(heading).group(1).strip("*_ ").lower() if heading else ""
+
+
+def splice_calendar(text, today, window_end, today_cal, week_cal, cal_ok=True):
+    """Put the runner's calendar lines into the model's brief. Any calendar
+    line the model wrote anyway is dropped first. Today: calendar lines go
+    after the task lines. This week: task lines (keyed by their weekday label)
+    and calendar lines merge chronologically, tasks before events on the same
+    day. A missing section is created when there is something to put in it."""
+    labels = {}
+    d = today + datetime.timedelta(days=1)
+    while d <= window_end:
+        labels[_week_label(today, d).lower()] = d
+        d += datetime.timedelta(days=1)
+
+    secs = [(h, [ln for ln in body if not _CAL_SRC_RE.search(ln)]) for h, body in _sections(text)]
+    names = [_section_name(h) for h, _ in secs]
+
+    today_add = list(today_cal) if cal_ok else [_CANNED_CAL_UNREACHABLE]
+    if today_add:
+        if "today" not in names:
+            secs.insert(1, ("### Today", []))
+            names.insert(1, "today")
+        i = names.index("today")
+        h, body = secs[i]
+        while body and not body[-1].strip():
+            body.pop()
+        secs[i] = (h, body + today_add + [""])
+
+    if week_cal:
+        if "this week" not in names:
+            at = names.index("today") + 1 if "today" in names else 1
+            secs.insert(at, ("### This week", []))
+            names.insert(at, "this week")
+        i = names.index("this week")
+        h, body = secs[i]
+        keyed, unkeyed = [], []
+        for ln in body:
+            if not ln.strip():
+                continue
+            lead = ln.strip().lstrip("-*• ").strip("*_ ").split(" — ")[0].strip().lower()
+            if lead in labels:
+                keyed.append((labels[lead], 0, ln))
+            else:
+                unkeyed.append(ln)
+        keyed += [(dd, 1, ln) for dd, ln in week_cal]
+        keyed.sort(key=lambda k: (k[0], k[1]))
+        secs[i] = (h, [ln for _, _, ln in keyed] + unkeyed + [""])
+
+    lines = []
+    for h, body in secs:
+        if h is not None:
+            lines.append(h)
+        lines.extend(body)
+    out = "\n".join(lines)
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    # A section the model left with nothing but calendar lines is now empty.
+    out = re.sub(r"(?im)^[ \t]*#{1,6}[ \t]*this week[ \t]*\n(?:[ \t]*\n)*(?=[ \t]*#{1,6}\s|\Z)", "", out)
+    return out.strip()
+
 
 def log(m):
     print(m, flush=True)
@@ -347,7 +556,7 @@ def main():
     date_context = (
         "Today's actual date is %s (America/New_York); today's items go under "
         "Today ONLY. Treat %s through %s inclusive as the 'This week' window "
-        "for both calendar events and Vikunja task due dates. Do NOT assume, "
+        "for Vikunja task due dates. Do NOT assume, "
         "guess, or carry over any other date — use exactly this one.\n\n"
         "Weekday labels for this window (America/New_York), precomputed — use "
         "ONLY these, verbatim, for the 'This week' section's labels, never "
@@ -386,6 +595,19 @@ def main():
     # F2 — narrow backstop: normalize the wording ONLY if the model's own
     # reply already shows Vikunja failed this run. A no-op otherwise.
     text = _ensure_gap_line(text)
+
+    # Calendar lines come from the runner, never the model (see module doc).
+    # +1 day of slack so an event late on window_end survives the UTC-based
+    # look-ahead in calendar-mcp; calendar_lines() trims to the exact window.
+    cal_ok, today_cal, week_cal = True, [], []
+    try:
+        events = fetch_calendar_events((window_end - today).days + 2)
+        today_cal, week_cal = calendar_lines(events, today, window_end)
+        log("RADAR_BRIEF_CALENDAR=%d today=%d week=%d" % (len(events), len(today_cal), len(week_cal)))
+    except Exception as e:
+        cal_ok = False
+        log("WARN: calendar fetch failed: %r" % e)
+    text = splice_calendar(text, today, window_end, today_cal, week_cal, cal_ok)
 
     # English-only send-gate (shared english_gate; home-ops#15899). A CJK-drifted brief
     # is unreadable to Rob; suppress it as a silent skipped run (the daily cadence

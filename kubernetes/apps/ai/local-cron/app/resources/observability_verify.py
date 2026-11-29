@@ -22,10 +22,20 @@ claim the local model has gotten wrong are checked against Prometheus.
    for `/`; a figure off by more than 15% is replaced in place with the live
    value.
 
+3. PENDING-ONLY ALERTS. The 2026-11-29 12:04 run emailed
+   "etcdMemberCommunicationSlow pending" and "LokiRequestLatency pending
+   critical -- p99 ~0.51s" (the rule's threshold is 1s; the figure came from
+   the model's own ad-hoc histogram_quantile, not the alert). A pending alert
+   has not met its `for:` -- the rule's own flap filter -- so it is not yet a
+   problem. A chunk that names exactly one alertname seen in ALERTS over the
+   last 6h, where that alert has NO firing series now AND (it is pending now OR
+   the chunk itself calls it pending), is DROPPED.
+
 FAIL-SAFE DIRECTION: PROM_URL unset, Prometheus unreachable, an empty or
-unparseable result, or an unmatched node name -> that chunk/figure is left
-UNCHANGED. This module rewrites only what it has positively measured; it never
-drops a finding outright.
+unparseable result, or an unmatched node/alert name -> that chunk/figure is
+left UNCHANGED. Backstops 1-2 rewrite only what they have positively measured;
+backstop 3 drops a chunk only when Prometheus positively shows its one named
+alert is not firing.
 
 Stdlib only -- no deps, matches the rest of this app.
 """
@@ -150,15 +160,53 @@ def correct_free_figures(body, log=None, query=None):
     return _FREE_FIG.sub(fix, body)
 
 
+# --- 3. Pending-only alerts --------------------------------------------------
+_ALERT_TOKEN = re.compile(r"\b[A-Za-z][A-Za-z0-9]{5,}\b")
+_PENDING_WORD = re.compile(r"(?i)\bpending\b")
+Q_ALERTS_SEEN = "count by (alertname) (max_over_time(ALERTS[6h]))"
+Q_ALERTS_NOW = "count by (alertname, alertstate) (ALERTS)"
+
+
+def drop_pending_only(body, log=None, query=None):
+    seen = {m.get("alertname") for m, _ in query(Q_ALERTS_SEEN)} - {None}
+    if not seen:
+        return body
+    firing, pending = set(), set()
+    for m, _ in query(Q_ALERTS_NOW):
+        (firing if m.get("alertstate") == "firing" else pending).add(m.get("alertname"))
+    chunks = longhorn_verify._split_chunks(body)
+    kept, dropped = [], []
+    for c in chunks:
+        named = {t for t in _ALERT_TOKEN.findall(c) if t in seen}
+        if len(named) == 1:
+            name = next(iter(named))
+            if name not in firing and (name in pending or _PENDING_WORD.search(c)):
+                dropped.append(name)
+                continue
+        kept.append(c)
+    if not dropped:
+        return body
+    if log:
+        log("obs-verify: dropped %d pending-only alert chunk(s) (%s)"
+            % (len(dropped), ", ".join(dropped)))
+    out = "\n\n".join(kept).rstrip()
+    # The leading PROBLEM: tag usually sits on the first finding's line; if that
+    # chunk was dropped, re-prefix so the body still reads as a report.
+    if out and not out.lstrip().upper().startswith("PROBLEM"):
+        out = "PROBLEM: " + out.lstrip()
+    return out
+
+
 def verify(body, log=None, query=None):
-    """Apply both backstops. On ANY failure the body is returned UNCHANGED."""
+    """Apply all three backstops. On ANY failure the body is returned UNCHANGED."""
     try:
         prom_url = os.environ.get("PROM_URL", "").rstrip("/")
         if not prom_url and query is None:
             return body
         q = query or (lambda expr: _query(prom_url, expr))
         body = rewrite_flux_cascade(body, log=log, query=q)
-        return correct_free_figures(body, log=log, query=q)
+        body = correct_free_figures(body, log=log, query=q)
+        return drop_pending_only(body, log=log, query=q)
     except Exception as e:  # noqa: BLE001 -- a verify failure must not bury a finding
         if log:
             log("obs-verify: failed (%s) -- passing body through unchanged" % e)

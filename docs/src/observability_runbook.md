@@ -220,7 +220,18 @@ other routes sit above the `pushover` fallthrough:
   email is suppressed (log-only) if every alert in the group has
   cleared by send time — the bridge waits 60s, then re-evaluates each
   rule's own expression — so a self-resolved alert never gets a
-  stale "real signal" note.
+  stale "real signal" note. A second send-gate covers **device-plugin
+  resources**: a Pending pod whose scheduler message says
+  `Insufficient <domain/resource>` (or a pod failing admission with
+  `no healthy devices`) is blocked on that resource's node *allocatable*,
+  not on labels or taints. The bridge pre-gathers Pending pods whose extended
+  resource has lost allocatable (per-node values, 7-day peak, device-plugin
+  pod state) into the agent's prompt, and any reply that cites such a failure
+  without stating the allocatable is prefixed `INCOMPLETE DIAGNOSIS` with the
+  live per-node numbers attached (fail-open: a Prometheus or gate error sends
+  the agent's text unchanged). The same rule is in the observability-operator
+  system prompt. Runbook:
+  [Pending pod blocked on an extended resource](failure_mode_runbooks.md#pending-pod-blocked-on-an-extended-resource-device-plugin-not-advertising).
 - **`email`** — a small, explicit set of `alertname`s (a `=~` regex;
   five warning alertnames + `CPUThrottlingHigh`) routes to the `email`
   receiver *instead of* `pushover`, to de-noise the pager.

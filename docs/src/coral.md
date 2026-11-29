@@ -12,6 +12,12 @@ kubectl get nodes -L google.feature.node.kubernetes.io/coral-usb
 
 `worker4` carries `google.feature.node.kubernetes.io/coral-usb=true`; Frigate's `nodeSelector` pins it there.
 
+The same NodeFeatureRule (`node-feature-discovery/rules/coral-device.yaml`) also taints the Coral node `feature.node.kubernetes.io/dedicated=frigate:PreferNoSchedule`, so the scheduler steers generic pods to other workers and Frigate keeps room. Frigate tolerates it. It is a soft taint: nothing running is evicted and DaemonSets still land. NFD only manages taints with `master.config.enableTaints: true`, and it rejects unprefixed keys (a bare `dedicated` is ignored), which is why the key carries the `feature.node.kubernetes.io/` prefix.
+
+```sh
+kubectl get nodes -l google.feature.node.kubernetes.io/coral-usb=true -o custom-columns=NAME:.metadata.name,TAINTS:.spec.taints
+```
+
 ### What I didn't need to do
 
 Unlike the Mini PCIe variant, I didn't need to install udev rules or build/load the apex driver to pass the USB Coral through to Frigate. The current mount strategy in `kubernetes/apps/home/frigate/app/helmrelease.yaml` handles everything via the standard `securityContext` + device mount path.

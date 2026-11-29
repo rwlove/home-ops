@@ -10,6 +10,16 @@ spec:
       name: google.coral-usb-incorrect
       labels:
         google.feature.node.kubernetes.io/coral-usb: "true"
+      # Soft-dedicate the Coral USB node to Frigate: PreferNoSchedule
+      # steers generic pods to other workers but never evicts and never
+      # blocks DaemonSets. Frigate tolerates it. NFD rejects unprefixed
+      # taint keys, hence the feature.node.kubernetes.io/ prefix. Kept
+      # identical on both coral-usb rules (the device enumerates under
+      # either ID); needs master.config.enableTaints in the HelmRelease.
+      taints:
+        - key: feature.node.kubernetes.io/dedicated
+          value: frigate
+          effect: PreferNoSchedule
       matchFeatures:
         - feature: usb.device
           matchExpressions:
@@ -21,6 +31,10 @@ spec:
       name: google.coral-usb
       labels:
         google.feature.node.kubernetes.io/coral-usb: "true"
+      taints:
+        - key: feature.node.kubernetes.io/dedicated
+          value: frigate
+          effect: PreferNoSchedule
       matchFeatures:
         - feature: usb.device
           matchExpressions:

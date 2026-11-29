@@ -49,6 +49,9 @@ persona):
   rewrites a "Kustomizations failing/pending" claim to its real root(s) when
   Prometheus shows a `DependencyNotReady` cascade, and corrects any
   "<node>: N GB free" figure that disagrees with `node_filesystem_avail_bytes`.
+  It also drops a finding about an alert that has no firing series in `ALERTS`
+  (pending only, or called "pending" by the model) — a pending alert hasn't
+  met its `for:` yet.
 - `smart-home-triage` / `smart-home-doer` — `resources/ha_verify.py` checks
   each finding that names an entity_id against live HA state (one
   `POST /api/template`): it drops a battery claim when no device behind the

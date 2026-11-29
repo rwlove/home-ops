@@ -234,6 +234,32 @@ An orphaned or parked volume (no PVC, or no pod using its PVC recently)
 is deliberately excluded from that alert — a frozen volume's last
 backup stays a valid recovery point no matter how old it gets.
 
+### Instance-manager CPU reservation (`guaranteed-instance-manager-cpu`)
+
+Set in `kubernetes/apps/longhorn-system/longhorn/app/helmrelease.yaml`
+(`defaultSettings.guaranteedInstanceManagerCPU`, per-data-engine JSON:
+`{"v1":"5","v2":"12"}`). It is the percent of node allocatable CPU
+requested by **each** instance-manager pod; it is a request, not a limit.
+
+**Changing it does not restart anything on merge.** It is a Longhorn
+Danger Zone setting: the Setting CR shows `status.applied: false` until
+every v1 engine in the cluster is stopped (all volumes detached), then
+longhorn-manager deletes every instance-manager pod at once and recreates
+them with the new request. A node-level `instanceManagerCPURequest`
+overrides it (master1 has one). Apply it only in a full Longhorn
+maintenance window (scale down all Longhorn consumers, including the
+Home Assistant RWX share-managers), or let it ride the next engine-image /
+instance-manager upgrade, where the new instance-manager pod picks it up.
+
+```sh
+# Value + applied state
+kubectl -n longhorn-system get settings.longhorn.io guaranteed-instance-manager-cpu \
+  -o jsonpath='{.value}{"  applied="}{.status.applied}{"\n"}'
+# Per-node request actually on the pods
+kubectl -n longhorn-system get pods -l longhorn.io/component=instance-manager \
+  -o custom-columns=NODE:.spec.nodeName,CPU:.spec.containers[0].resources.requests.cpu
+```
+
 ### Capacity
 
 ```bash

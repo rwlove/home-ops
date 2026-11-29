@@ -22,6 +22,14 @@ Design points:
     as evidence. This front-loads the node-health chain that distinguishes "the pod is
     broken" from "the node is broken" (the failure mode a symptom-only triage misses).
     Logs stay with the agent (it has query_loki_logs and fetching-by-pod is trivial).
+  * Extended-resource backstop: a Pending pod blocked on a device-plugin resource
+    ("Insufficient gpu.intel.com/i915", or UnexpectedAdmissionError "no healthy devices")
+    is misread as a label/taint/capacity problem unless the resource's node ALLOCATABLE
+    is checked (2026-11-29: every Intel node had allocatable 0 because the device plugin
+    had stopped registering). The pre-gather puts that number in front of the agent, and
+    a send-gate (_ext_resource_gate) flags any reply that cites such a failure without
+    checking allocatable, prepending the live per-node values. Same fail-open,
+    deterministic-backstop pattern as the *_verify.py gates in local-cron.
   * Enrichment is best-effort: any failure (incl. every Prometheus query) is logged and
     degrades gracefully — the agent still gets the alert, never a crash.
 
@@ -70,6 +78,7 @@ AGENT_NAME = os.environ.get("AGENT_NAME", "observability-operator")
 # Caps on how much we pre-gather per group, so an alert storm can't fan out queries.
 MAX_PREGATHER_PODS = 5
 MAX_PREGATHER_NODES = 4
+MAX_PREGATHER_RESOURCES = 3
 
 _sem = threading.BoundedSemaphore(MAX_INFLIGHT)
 
@@ -189,21 +198,29 @@ def _still_active(alerts):
     return False if known else None
 
 
-def _prom(query):
-    """Prometheus instant query -> list of (labels, value_str). [] on any failure."""
+def _prom_opt(query):
+    """Prometheus instant query -> list of (labels, value_str), or None when Prometheus
+    could not answer (unset, unreachable, error status). [] means it answered: no series.
+    Callers that must tell 'no data' from 'no answer' (the extended-resource gate: an
+    absent series is evidence, a failed query is not) use this; the rest use _prom."""
     if not PROM_URL:
-        return []
+        return None
     try:
         url = PROM_URL.rstrip("/") + "/api/v1/query?" + urllib.parse.urlencode({"query": query})
         with urllib.request.urlopen(url, timeout=PREGATHER_TIMEOUT) as r:
             d = json.loads(r.read().decode())
         if d.get("status") != "success":
-            return []
+            return None
         return [(x.get("metric", {}) or {}, (x.get("value") or [None, ""])[1])
                 for x in (d.get("data", {}) or {}).get("result", [])]
     except Exception as e:  # noqa: BLE001
         log("prom query failed (%s): %r" % (query[:60], e))
-        return []
+        return None
+
+
+def _prom(query):
+    """Prometheus instant query -> list of (labels, value_str). [] on any failure."""
+    return _prom_opt(query) or []
 
 
 def _first(rows):
@@ -295,6 +312,291 @@ def _pregather(alerts):
     )
 
 
+# --- Extended-resource (device-plugin) evidence + completeness gate ----------------------
+# A Pending pod whose FailedScheduling message says "Insufficient gpu.intel.com/i915" (or a
+# pod failing UnexpectedAdmissionError "no healthy devices") is blocked on a device-plugin
+# resource. The taint / node-affinity counts in the same message are nodes already ruled out,
+# usually on purpose. 2026-11-29: the enrichment read them as a label/capacity problem and
+# advised untainting a node, when the node that DID match had allocatable 0 because the
+# device plugin had stopped registering with the kubelet. The decisive number is one query.
+#
+# kube-state-metrics sanitises every resource name to [A-Za-z0-9_] ("gpu.intel.com/i915" ->
+# gpu_intel_com_i915), so an EXTENDED resource (the ones with a "/") is whatever is not a
+# built-in name below.
+_STD_RESOURCES = "cpu|memory|ephemeral_storage|storage|pods|hugepages_.+|attachable_volumes_.+"
+# Device-plugin pods carry no common label across Intel / NVIDIA / generic plugins; match by name.
+_PLUGIN_POD_RE = ".*(device-plugin|gpu-plugin).*"
+# <dotted.domain>/<name>: extended resources are domain-qualified (gpu.intel.com/i915,
+# nvidia.com/gpu, devic.es/coral). The dot keeps prose like "cpu/memory" or
+# "permissions/access" after the word "insufficient" from reading as a resource.
+_RESOURCE_NAME = r"[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+/[A-Za-z0-9._-]+"
+_EXT_INSUFFICIENT = re.compile(r"(?i)insufficient\s+[`'\"*]*(%s)" % _RESOURCE_NAME)
+_EXT_UNHEALTHY = re.compile(r"(?i)unhealthy devices\s+[`'\"*]*(%s)" % _RESOURCE_NAME)
+_NO_HEALTHY = re.compile(r"(?i)no healthy devices")
+_ALLOCATABLE = re.compile(r"(?i)allocatable|advertis")
+_DEVICE_STATE = re.compile(r"(?i)allocatable|advertis|device[- ]plugin")
+# Advice that moves the pod to a different node instead of fixing the blocked resource.
+# A match counts only when not negated just before it ("do not untaint", "no need to relabel").
+_NEGATION = re.compile(r"(?i)\b(?:not|never|no need|without|avoid|instead of|rather than)\b|n't\b")
+_NODE_SHUFFLE = re.compile(
+    r"(?i)\b(?:un-?taint\w*|re-?label\w*"
+    r"|(?:remove|drop|delete)\s+(?:the\s+)?taints?"
+    r"|(?:add|apply|set)\s+(?:the\s+)?(?:missing\s+)?(?:node\s+)?labels?"
+    r"|label\s+(?:the\s+|a\s+)?(?:node|worker)s?)")
+
+
+def _advises_node_shuffle(text):
+    """True when the text recommends untainting / relabeling nodes (not when it says not to)."""
+    return any(not _NEGATION.search(text[max(0, m.start() - 30):m.start()])
+               for m in _NODE_SHUFFLE.finditer(text))
+
+
+def _ksm_resource(name):
+    """gpu.intel.com/i915 -> gpu_intel_com_i915 (kube-state-metrics' label form). Anything
+    outside [A-Za-z0-9_] becomes '_', so a resource name lifted from model text can never
+    carry PromQL metacharacters into a query."""
+    return re.sub(r"[^A-Za-z0-9_]", "_", name)
+
+
+def _short(node):
+    return node.split(".")[0]
+
+
+def _by_node(rows):
+    out = {}
+    for m, v in rows:
+        n = m.get("node")
+        if not n:
+            continue
+        try:
+            out[n] = float(v)
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def _plugin_pods(nodes):
+    """Name-matched device-plugin pods on `nodes` -> {node: [(ns/pod, ready, restarts)]},
+    or None when Prometheus cannot answer. Ready/restarts are strings ('?' when unknown)."""
+    sel = 'pod=~"%s"' % _PLUGIN_POD_RE
+    info = _prom_opt('max by (namespace, pod, node) (kube_pod_info{%s})' % sel)
+    if info is None:
+        return None
+    ready = {(m.get("namespace"), m.get("pod")): v for m, v in _prom(
+        'max by (namespace, pod) (kube_pod_status_ready{condition="true",%s})' % sel)}
+    restarts = {(m.get("namespace"), m.get("pod")): v for m, v in _prom(
+        'sum by (namespace, pod) (kube_pod_container_status_restarts_total{%s})' % sel)}
+    out = {}
+    for m, _ in info:
+        node, key = m.get("node"), (m.get("namespace"), m.get("pod"))
+        if node in nodes:
+            out.setdefault(node, []).append((
+                "%s/%s" % key, str(ready.get(key, "?")).split(".")[0],
+                str(restarts.get(key, "?")).split(".")[0]))
+    return out
+
+
+def _ext_resource_evidence(resource):
+    """Live state of ONE extended resource. Returns None when Prometheus cannot answer,
+    else {nodes, degraded, lines, verdict}. `nodes` = every node that advertised it at any
+    point in the last 7d; `degraded` = those whose allocatable is now below that 7d peak
+    (0, or the series gone entirely -- kube-state-metrics drops it once the kubelet stops
+    reporting the resource, so ABSENT is evidence, not a missing-data case)."""
+    sel = 'resource="%s"' % _ksm_resource(resource)
+    peak_rows = _prom_opt(
+        'max by (node) (max_over_time(kube_node_status_allocatable{%s}[7d]))' % sel)
+    cur_rows = _prom_opt('max by (node) (kube_node_status_allocatable{%s})' % sel)
+    if peak_rows is None or cur_rows is None:
+        return None
+    peak, cur = _by_node(peak_rows), _by_node(cur_rows)
+    nodes = sorted(n for n, p in peak.items() if p > 0)
+    if not nodes:
+        return {"nodes": [], "degraded": [], "lines": [], "verdict": (
+            "no node has advertised %s in the last 7d (is its device plugin deployed, and is "
+            "the resource name right?)" % resource)}
+    parts, degraded = [], []
+    for n in nodes:
+        c = cur.get(n)
+        if c is None or c < peak[n]:
+            degraded.append(n)
+            parts.append("%s=%s (was %d)" % (_short(n), "absent" if c is None else "%d" % c,
+                                             peak[n]))
+        else:
+            parts.append("%s=%d" % (_short(n), c))
+    lines = ["%s allocatable by node (live; 'was' = 7d peak): %s" % (resource, ", ".join(parts))]
+    if degraded:
+        plugin = _plugin_pods(set(degraded))
+        if plugin is not None:
+            for n in degraded:
+                ps = plugin.get(n)
+                if ps:
+                    lines.extend("device-plugin pod on %s: %s ready=%s restarts=%s"
+                                 % (_short(n), p, r, k) for p, r, k in ps)
+                else:
+                    lines.append("no device-plugin pod (name match) found on %s" % _short(n))
+            lines.append(
+                "(A plugin pod that is Running/Ready does NOT mean it registered with the "
+                "kubelet. Registration in its logs and Preempted events on it are not "
+                "visible here: check both.)")
+    if degraded and len(degraded) == len(nodes):
+        verdict = (
+            "ROOT CAUSE (live metrics): the device plugin is not advertising %s on ANY node "
+            "that advertised it within 7d, so a pod needing it cannot schedule or start "
+            "whatever its labels and taints say." % resource)
+    elif degraded:
+        verdict = (
+            "%s is missing or reduced on %d of %d nodes (%s): check the device plugin there "
+            "before any label or taint change." % (
+                resource, len(degraded), len(nodes), ", ".join(_short(n) for n in degraded)))
+    else:
+        verdict = (
+            "%s allocatable is intact on all %d nodes that advertise it: not a "
+            "plugin-registration fault (the devices may simply be fully allocated, or the "
+            "pod's selectors exclude every such node)." % (resource, len(nodes)))
+    return {"nodes": nodes, "degraded": degraded, "lines": lines, "verdict": verdict}
+
+
+def _pending_ext_evidence():
+    """Pre-gather: Pending pods that request an extended resource whose allocatable has
+    dropped on at least one node, with the per-node numbers. '' when there are none (a
+    Pending pod on a healthy resource is ordinary scheduling, not worth prompt space).
+    Cluster-wide on purpose: the alert (e.g. a stalled HelmRelease) rarely names the pod."""
+    try:
+        rows = _prom(
+            'max by (namespace, pod, resource) (kube_pod_container_resource_requests'
+            '{resource!~"%s"} * on (namespace, pod) group_left () '
+            '(kube_pod_status_phase{phase="Pending"} == 1))' % _STD_RESOURCES)
+        by_res = {}
+        for m, v in rows:
+            if m.get("resource"):
+                by_res.setdefault(m["resource"], []).append(
+                    "%s/%s" % (m.get("namespace", "?"), m.get("pod", "?")))
+        out = []
+        for res in sorted(by_res)[:MAX_PREGATHER_RESOURCES]:
+            ev = _ext_resource_evidence(res)
+            if not ev or not ev["degraded"]:
+                continue
+            out.append("  Pending: %s (requests %s)" % (", ".join(sorted(by_res[res])[:3]), res))
+            out.extend("  " + ln for ln in ev["lines"])
+            out.append("  " + ev["verdict"])
+        if not out:
+            return ""
+        return (
+            "\n\nPending pods blocked on an extended resource (kube-state-metrics, live):\n"
+            + "\n".join(out) +
+            "\n(Resource names here are kube-state-metrics' form: '/' and '.' become '_'. "
+            "This is the decisive signal for a FailedScheduling 'Insufficient <resource>' "
+            "or an UnexpectedAdmissionError 'no healthy devices': report it, not labels or "
+            "taints.)")
+    except Exception as e:  # noqa: BLE001 -- pre-gather is best-effort
+        log("extended-resource pre-gather failed: %r" % e)
+        return ""
+
+
+def _extended_resources_in(text):
+    """Extended-resource names the text cites as blocking a pod, in order: from the
+    scheduler's 'Insufficient <vendor.tld/name>' and the kubelet's 'unhealthy devices
+    <vendor.tld/name>'. Built-ins ('Insufficient cpu/memory/pods') have no '/' and are
+    never returned."""
+    found = []
+    for rx in (_EXT_INSUFFICIENT, _EXT_UNHEALTHY):
+        for m in rx.finditer(text):
+            name = m.group(1).rstrip(".-_")
+            if "/" in name and name not in found:
+                found.append(name)
+    return found
+
+
+def _mentions_allocatable(text, resource):
+    """True when the text speaks of allocatable/advertising within ~240 chars of the
+    resource's name (full, kube-state-metrics form, or its short tail e.g. 'i915')."""
+    toks = {resource.lower(), _ksm_resource(resource).lower()}
+    tail = resource.rsplit("/", 1)[-1].lower()
+    if len(tail) >= 3:
+        toks.add(tail)
+    low = text.lower()
+    for m in _ALLOCATABLE.finditer(low):
+        window = low[max(0, m.start() - 240):m.end() + 240]
+        if any(t in window for t in toks):
+            return True
+    return False
+
+
+def _admission_failed_resources():
+    """A bare 'no healthy devices' names no resource: recover it from the pods that failed
+    UnexpectedAdmissionError (kube-state-metrics) and the extended resources they request."""
+    pods = _prom('max by (namespace, pod) (kube_pod_status_reason'
+                 '{reason="UnexpectedAdmissionError"} == 1)')
+    names = sorted({m.get("pod", "") for m, _ in pods
+                    if re.fullmatch(r"[a-z0-9][a-z0-9.-]*", m.get("pod", ""))})[:5]
+    if not names:
+        return []
+    rows = _prom('max by (resource) (kube_pod_container_resource_requests'
+                 '{resource!~"%s",pod=~"%s"})' % (_STD_RESOURCES, "|".join(names)))
+    return sorted({m["resource"] for m, _ in rows if m.get("resource")})[:MAX_PREGATHER_RESOURCES]
+
+
+def _ext_resource_gate_inner(text):
+    named = _extended_resources_in(text)
+    from_text = bool(named)
+    device_fault = bool(_NO_HEALTHY.search(text))
+    if not named and not device_fault:
+        return text
+    if not named:
+        named = _admission_failed_resources()
+    shuffles = _advises_node_shuffle(text)
+    flagged = []          # (resource-or-None, reason, evidence-or-None)
+    for res in named:
+        ev = _ext_resource_evidence(res)
+        checked = (_mentions_allocatable(text, res) if from_text
+                   else bool(_DEVICE_STATE.search(text)))
+        if not checked:
+            why = ("the note cites %s as blocking a pod but never states that resource's "
+                   "allocatable on the candidate nodes" % res)
+        elif shuffles and ev and ev["degraded"]:
+            why = ("the note advises relabeling or untainting nodes, but %s is missing or "
+                   "reduced on the nodes that advertise it, so the node that matches is "
+                   "itself blocked on the resource" % res)
+        else:
+            continue
+        flagged.append((res, why, ev))
+    if not named and not _DEVICE_STATE.search(text):
+        flagged.append((None, "the note reports a device failure ('no healthy devices') but "
+                        "never checks the device plugin or any node's allocatable", None))
+    if not flagged:
+        log("ext-resource gate: ok (allocatable addressed)")
+        return text
+    head = ["INCOMPLETE DIAGNOSIS (automated check): " + "; ".join(w for _, w, _ in flagged)
+            + ". Do not relabel or untaint nodes on the strength of the note below until "
+            "that resource's allocatable on the matching nodes is confirmed."]
+    for res, _, ev in flagged:
+        if res is None:
+            continue
+        if ev is None:
+            head.append("Live allocatable for %s could not be read (Prometheus "
+                        "unavailable): check kube_node_status_allocatable on the matching "
+                        "nodes." % res)
+            continue
+        head.extend(ev["lines"])
+        head.append(ev["verdict"])
+    log("ext-resource gate: flagged %s" % ", ".join(r or "(unresolved)" for r, _, _ in flagged))
+    return "\n".join(head) + "\n\n--- agent note (unverified) ---\n" + text
+
+
+def _ext_resource_gate(text):
+    """Send-gate: a reply that cites an extended-resource failure (Insufficient
+    <vendor.tld/name>, or 'no healthy devices') without checking that resource's allocatable
+    is an incomplete diagnosis -- the 2026-11-29 miss. Flag it and prepend the live per-node
+    allocatable + device-plugin pod state so the email carries the decisive number. Also
+    flags relabel/untaint advice while the resource is missing on the matching nodes. The
+    agent's own text is kept verbatim. FAIL OPEN: any error returns the text unchanged."""
+    try:
+        return _ext_resource_gate_inner(text)
+    except Exception as e:  # noqa: BLE001 -- a gate bug must not eat the enrichment
+        log("ext-resource gate failed (%r) — enrichment passed through unchanged" % e)
+        return text
+
+
 def _agent_prompt(alerts):
     lines = []
     for a in alerts[:MAX_ALERTS]:
@@ -304,7 +606,7 @@ def _agent_prompt(alerts):
         sev = (" [%s]" % a["severity"]) if a["severity"] else ""
         lines.append("- %s%s%s%s%s: %s" % (a["alertname"], sev, loc, pod, cont, a["text"][:200]))
     listing = "\n".join(lines)
-    evidence = _pregather(alerts)
+    evidence = _pregather(alerts) + _pending_ext_evidence()
     return (
         "An AlertManager group just fired. Triage it with your read-only tools. For each "
         "alert: real signal or transient noise, the likely cause, and the single next step "
@@ -324,7 +626,18 @@ def _agent_prompt(alerts):
         "mem_usage_peak vs limit, NOT working_set and NOT node memory. If mem_usage_peak sits "
         "at the limit while working_set_peak is far below, that is a page-cache-driven OOM "
         "under heavy file I/O (a headroom gap, not a leak) — do not treat it as a "
-        "contradiction to explain away. This is a one-way enrichment note that "
+        "contradiction to explain away. For a Pending pod whose FailedScheduling message "
+        "says `Insufficient <vendor.tld/resource>` (any resource name containing a '/', e.g. "
+        "gpu.intel.com/i915 or nvidia.com/gpu, NOT cpu or memory), or a pod failing "
+        "UnexpectedAdmissionError with 'no healthy devices': the taint and node-affinity "
+        "counts in that message are nodes already excluded, not the cause. First read that "
+        "resource's allocatable on the nodes that DO match the pod's nodeSelector/affinity. "
+        "If it is 0, absent, or below the request, check the device-plugin pod on that node "
+        "(Running? logs show registration with the kubelet? recent Preempted events?) and "
+        "report 'device plugin not advertising <resource>' as the root cause, quoting the "
+        "allocatable you read. Never recommend untainting or relabeling a node until you have "
+        "confirmed the node that already matches is not itself blocked on that resource. "
+        "This is a one-way enrichment note that "
         "rides alongside the page AlertManager already sent — nobody can reply, so never ask "
         "a question. If it's all benign/known noise, say so briefly. Reply in ENGLISH "
         "ONLY — every word, plain ASCII. Keep the whole reply "
@@ -502,6 +815,8 @@ def _handle(payload):
         if _still_active(alerts) is False:
             log("all alerts in [%s] resolved before send — enrichment suppressed" % names)
             return
+        # Extended-resource completeness gate (see _ext_resource_gate). Fails open.
+        text = _ext_resource_gate(text)
         _notify("kagent enrichment: %s" % names, text)
         log("enrichment sent for [%s]" % names)
     finally:

@@ -179,6 +179,38 @@ spec:
         whether sibling workloads on that same chart/image are healthy — a real
         regression in a shared artifact shows up fleet-wide, not on one app alone.
 
+        ## A Pending pod blocked on an extended resource — check allocatable, not labels
+        A `FailedScheduling` message that says `Insufficient <vendor.tld/resource>` — any
+        resource name containing a `/`, such as `gpu.intel.com/i915`, `nvidia.com/gpu`,
+        `devic.es/<name>`, or a USB/coral device-plugin resource, but NOT `cpu`, `memory`,
+        `ephemeral-storage` or `pods` — is a statement about THAT resource on the nodes that
+        otherwise fit the pod. The other counts in the same message ("N node(s) had
+        untolerated taint(s)", "N node(s) didn't match Pod's node affinity/selector") are
+        nodes already excluded, usually on purpose; they are not the cause. A pod failing
+        with `UnexpectedAdmissionError` and `no healthy devices` is the same failure seen
+        from the kubelet. Before you write a root cause, in order:
+        1. Take the nodes that DO match the pod's nodeSelector/affinity and are not
+           excluded by taints.
+        2. Read each one's allocatable for that exact resource — `status.allocatable` via
+           `k8s_get_resources` on nodes, or the Prometheus series
+           `kube_node_status_allocatable{resource="<name with '/' and '.' as '_'>"}`. The
+           series can be ABSENT, not just 0: that is the same finding.
+        3. If allocatable is 0, absent, or below the pod's request, check the device-plugin
+           pod on that node (a DaemonSet pod whose name usually contains `device-plugin` or
+           `gpu-plugin`): is it Running and Ready; do its logs show it registered with the
+           kubelet (a plugin pod can be Ready and still have lost or never made its
+           registration, e.g. after a plugin or operator upgrade or a kubelet restart); and
+           are there recent `Preempted` events on it (a low-priority plugin pod is preempted
+           by a higher-priority workload, which then fails admission with
+           `no healthy devices`).
+        4. If so, the root cause is "device plugin not advertising <resource> on <node(s)>"
+           — not labels, not taints, not cluster capacity. Quote the allocatable value you
+           read, and propose fixing the plugin.
+        Never recommend untainting or relabeling a node, or "finding which nodes carry all
+        the labels", until step 2 shows the node that already matches is not itself blocked
+        on this resource. If allocatable is healthy everywhere and the devices are simply
+        all in use, say that instead — contention, not a plugin fault.
+
         ## Right-sizing a CPU or memory finding — check Goldilocks first
         For ANY CPU- or memory-related finding (OOMKilled, a memory- or CPU-overcommit
         alert, CPU throttling, node CPU/memory pressure, or a "is this workload mis-sized"

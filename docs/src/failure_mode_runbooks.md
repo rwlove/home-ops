@@ -417,6 +417,76 @@ Time budget: 2–3 m of downtime per HR. Pick a maintenance
 window per `CLAUDE.md` if the component is operator- or
 household-facing.
 
+## Pending pod blocked on an extended resource (device plugin not advertising)
+
+**Symptom.** A pod is `Pending` with a `FailedScheduling` event such as
+`0/11 nodes are available: 1 Insufficient gpu.intel.com/i915, 3 node(s) had
+untolerated taint(s), 7 node(s) didn't match Pod's node affinity/selector`. Or a
+pod that was already bound fails on the node with `UnexpectedAdmissionError:
+Allocate failed due to no healthy devices present`. Any resource name with a
+domain and a `/` counts (`gpu.intel.com/*`, `nvidia.com/gpu`, `devic.es/*`, a
+USB/coral device-plugin resource); `Insufficient cpu` / `memory` /
+`ephemeral-storage` / `pods` is ordinary capacity, not this runbook.
+
+**The trap.** The taint and affinity counts are nodes the scheduler already
+ruled out, usually on purpose. Reading them as "a label or taint problem" and
+untainting or relabeling a node is the wrong fix: the one node that *does*
+match is blocked on the resource, and moving the pod elsewhere only hides that.
+The decisive number is that node's **allocatable** for the resource.
+
+**How to confirm.**
+
+```sh
+# Allocatable on the nodes that match the pod's selector (0 or <none> = blocked)
+kubectl get node <node> -o jsonpath='{.status.allocatable}' | tr ',' '\n' | grep -i '<vendor>'
+
+# Same thing across the fleet from Prometheus (kube-state-metrics turns '/' and '.' into '_').
+# A series that is ABSENT now but present over 7d is the same finding as 0.
+#   kube_node_status_allocatable{resource="gpu_intel_com_i915"}
+#   max_over_time(kube_node_status_allocatable{resource="gpu_intel_com_i915"}[7d])
+
+# The device-plugin DaemonSet pod on that node: Running? registered? preempted?
+kubectl -n kube-system get pods -o wide | grep -E 'device-plugin|gpu-plugin'
+kubectl -n kube-system logs <plugin-pod> | grep -i -E 'regist|kubelet|error'
+kubectl -n kube-system get events --field-selector involvedObject.name=<plugin-pod>   # look for Preempted
+```
+
+A plugin pod that is `Running` and `Ready` with zero restarts does **not** prove
+it registered with the kubelet. Check its logs and events.
+
+**Root cause (one of).**
+
+- The plugin stopped registering with the kubelet, for example after a plugin
+  or operator upgrade or a kubelet restart. Allocatable drops to `0` (or the
+  series disappears) on every node the plugin serves.
+- The plugin pod was **preempted** by a higher-priority workload on a tight
+  node, so the node has no plugin at all; the workload then fails admission
+  with `no healthy devices`. The Intel plugin DaemonSet is given an elevated
+  priority by the `intel-gpu-plugin-priority` admission policy (see
+  [Intel iGPU](intel-gpu.md)) to prevent this.
+- Not a plugin fault: allocatable is intact and the devices are simply all in
+  use (shared-device contention). Then the pod is waiting on capacity, and
+  the fix is a smaller request or freeing a share.
+
+**Recovery.** *Touches shared node infrastructure; propose to the operator before
+running.* Fix the plugin, not the labels: restart the plugin pod on the affected
+node(s) so it re-registers, then confirm allocatable recovers and the pod
+schedules.
+
+```sh
+kubectl -n kube-system delete pod <plugin-pod>            # the DaemonSet recreates it
+kubectl get node <node> -o jsonpath='{.status.allocatable}'  # back to the expected count?
+```
+
+If it re-breaks after a restart, roll back the plugin/operator version that
+introduced it rather than restarting repeatedly.
+
+**Detection.** The `alert-agent-bridge` enrichment checks for this on every
+critical alert group: it pre-gathers Pending pods whose extended resource has
+lost allocatable, and flags any enrichment email that cites `Insufficient
+<domain/resource>` or `no healthy devices` without stating that resource's
+allocatable. See [Observability Runbook](observability_runbook.md).
+
 ## CRI-O image-store bloat from Renovate digest churn
 
 **Symptom.** A worker node's root LV climbs toward full with no

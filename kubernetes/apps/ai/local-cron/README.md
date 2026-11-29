@@ -39,10 +39,12 @@ persona):
 
 - `ml-triage` / `ml-doer`
 - `network-triage` — a claimed flow-table / conntrack / BPF-map exhaustion is
-  checked against Prometheus (CT/NAT map pressure, Hubble lost events,
-  map-insertion drops) by `resources/cilium_verify.py` and dropped when
-  contradicted. The `hubble status` "65,535/65,535 flows" figure is the
-  observer ring buffer and always reads 100%.
+  checked against Prometheus (CT/NAT map pressure, Hubble lost events
+  excluding the ring-buffer source, map-insertion drops) by
+  `resources/cilium_verify.py` and dropped, together with the "Proposed fix"
+  chunk that follows it, when contradicted. The `hubble status`
+  "65,535/65,535 flows" figure is the observer ring buffer and always reads
+  100%. Tests: `python3 -m unittest test_cilium_verify` from `resources/`.
 - `observability-triage` / `observability-doer` — `resources/observability_verify.py`
   rewrites a "Kustomizations failing/pending" claim to its real root(s) when
   Prometheus shows a `DependencyNotReady` cascade, and corrects any

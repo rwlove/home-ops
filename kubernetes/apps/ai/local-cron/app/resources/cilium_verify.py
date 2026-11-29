@@ -22,7 +22,12 @@ claim is checked against the real signals here.
 
 Ground truth (all must confirm; any one failing keeps the chunk):
   1. cilium_bpf_map_pressure for CT/NAT maps returns data AND its max < 0.9
-  2. hubble_lost_events_total increase over the window returns a value == 0
+  2. hubble_lost_events_total increase over the window, EXCLUDING
+     source="hubble_ring_buffer", returns a value == 0. Ring-buffer lost
+     events are the observer buffer overwriting entries before a reader
+     drained them -- the very wrap the false claim misreads, never a datapath
+     drop. On 2026-11-28 a stray 3 such events (2 runs) left the gate "not
+     confirmed" and both false pages went out.
   3. cilium_drop_count_total for map-insertion-failure reasons over the window
      is 0 (an empty vector counts as 0 -- only once (1) has proven Prometheus
      answers and the Cilium metrics exist)
@@ -60,15 +65,40 @@ _EXHAUST = re.compile(
 )
 
 Q_PRESSURE = 'max(cilium_bpf_map_pressure{map_name=~"(ct|nat|snat).*"})'
-Q_LOST = "sum(increase(hubble_lost_events_total[%s]))" % WINDOW
+Q_LOST = (
+    'sum(increase(hubble_lost_events_total{source!="hubble_ring_buffer"}[%s]))'
+    % WINDOW
+)
 Q_INSERT_DROPS = (
     'sum(increase(cilium_drop_count_total{reason=~"(?i).*(insertion failed|'
     'map full|no space).*"}[%s]))' % WINDOW
 )
 
 
+# A remediation chunk ("Proposed fix: ...") that directly follows a dropped
+# claim belongs to it; left behind it still emails a config change for a
+# problem that doesn't exist (2026-11-28 replay).
+_FIX_LEAD = re.compile(
+    r"(?i)^[\s*_>#-]*(proposed fix|fix|next step|recommended (fix|action)|"
+    r"remediation|rollback)\b"
+)
+
+
 def is_flow_exhaustion_claim(chunk):
     return bool(_SUBJECT.search(chunk) and _EXHAUST.search(chunk))
+
+
+def _drop_claims(chunks):
+    """Remove claim chunks plus the fix chunk immediately following each."""
+    kept, dropped, prev_dropped = [], 0, False
+    for c in chunks:
+        if is_flow_exhaustion_claim(c) or (prev_dropped and _FIX_LEAD.match(c)):
+            dropped += 1
+            prev_dropped = True
+            continue
+        kept.append(c)
+        prev_dropped = False
+    return kept, dropped
 
 
 def _query(prom_url, expr, timeout=10):
@@ -118,11 +148,11 @@ def suppress_false_exhaustion(body, log=None, query=None):
             return body
         if not maps_confirmed_healthy(prom_url, log=log, query=query):
             return body
-        kept = [c for c in chunks if not is_flow_exhaustion_claim(c)]
+        kept, dropped = _drop_claims(chunks)
         if log:
-            log("cilium-verify: dropped %d flow-exhaustion claim chunk(s) "
+            log("cilium-verify: dropped %d flow-exhaustion claim/fix chunk(s) "
                 "contradicted by live map pressure / lost-event / drop metrics"
-                % len(claims))
+                % dropped)
         return "\n\n".join(kept).rstrip()
     except Exception as e:  # noqa: BLE001
         if log:

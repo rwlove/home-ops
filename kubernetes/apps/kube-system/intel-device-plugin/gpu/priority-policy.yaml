@@ -1,0 +1,46 @@
+---
+# The intel operator builds the GPU plugin DaemonSet with no priorityClassName
+# and the GpuDevicePlugin CR has no field for one, so the plugin pods ran at
+# priority 0. On a CPU-tight node a GPU workload (frigate, 2026-11-29)
+# preempted the plugin to fit, then failed GPU allocation because the plugin
+# was gone, and looped. The operator never patches priorityClassName on update,
+# so setting it at admission does not fight the operator.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: intel-gpu-plugin-priority
+spec:
+  failurePolicy: Ignore
+  reinvocationPolicy: Never
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kube-system
+    objectSelector:
+      matchLabels:
+        app: intel-gpu-plugin
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["daemonsets"]
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          Object{
+            spec: Object.spec{
+              template: Object.spec.template{
+                spec: Object.spec.template.spec{
+                  priorityClassName: "system-node-critical"
+                }
+              }
+            }
+          }
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: intel-gpu-plugin-priority
+spec:
+  policyName: intel-gpu-plugin-priority

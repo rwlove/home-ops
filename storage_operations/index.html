@@ -1275,6 +1275,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#instance-manager-cpu-reservation-guaranteed-instance-manager-cpu" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Instance-manager CPU reservation (guaranteed-instance-manager-cpu)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#capacity_1" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2689,6 +2700,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#instance-manager-cpu-reservation-guaranteed-instance-manager-cpu" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Instance-manager CPU reservation (guaranteed-instance-manager-cpu)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#capacity_1" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3072,9 +3094,30 @@ the last 7 days) has gone &gt;14 days without a completed backup:</p>
 <p>An orphaned or parked volume (no PVC, or no pod using its PVC recently)
 is deliberately excluded from that alert — a frozen volume's last
 backup stays a valid recovery point no matter how old it gets.</p>
+<h3 id="instance-manager-cpu-reservation-guaranteed-instance-manager-cpu">Instance-manager CPU reservation (<code>guaranteed-instance-manager-cpu</code>)<a class="headerlink" href="#instance-manager-cpu-reservation-guaranteed-instance-manager-cpu" title="Permanent link">&para;</a></h3>
+<p>Set in <code>kubernetes/apps/longhorn-system/longhorn/app/helmrelease.yaml</code>
+(<code>defaultSettings.guaranteedInstanceManagerCPU</code>, per-data-engine JSON:
+<code>{"v1":"5","v2":"12"}</code>). It is the percent of node allocatable CPU
+requested by <strong>each</strong> instance-manager pod; it is a request, not a limit.</p>
+<p><strong>Changing it does not restart anything on merge.</strong> It is a Longhorn
+Danger Zone setting: the Setting CR shows <code>status.applied: false</code> until
+every v1 engine in the cluster is stopped (all volumes detached), then
+longhorn-manager deletes every instance-manager pod at once and recreates
+them with the new request. A node-level <code>instanceManagerCPURequest</code>
+overrides it (master1 has one). Apply it only in a full Longhorn
+maintenance window (scale down all Longhorn consumers, including the
+Home Assistant RWX share-managers), or let it ride the next engine-image /
+instance-manager upgrade, where the new instance-manager pod picks it up.</p>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="c1"># Value + applied state</span>
+</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>settings.longhorn.io<span class="w"> </span>guaranteed-instance-manager-cpu<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-10-3"><a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.value}{"  applied="}{.status.applied}{"\n"}'</span>
+</span><span id="__span-10-4"><a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a><span class="c1"># Per-node request actually on the pods</span>
+</span><span id="__span-10-5"><a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>longhorn.io/component<span class="o">=</span>instance-manager<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-10-6"><a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="w">  </span>-o<span class="w"> </span>custom-columns<span class="o">=</span>NODE:.spec.nodeName,CPU:.spec.containers<span class="o">[</span><span class="m">0</span><span class="o">]</span>.resources.requests.cpu
+</span></code></pre></div>
 <h3 id="capacity_1">Capacity<a class="headerlink" href="#capacity_1" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>nodes.longhorn.io<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>-o<span class="w"> </span>yaml<span class="w"> </span><span class="p">|</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="w">  </span>yq<span class="w"> </span><span class="s1">'.items[] | .metadata.name + ": " + (.status.diskStatus | to_entries[] | .value.storageAvailable | tostring)'</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>nodes.longhorn.io<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>-o<span class="w"> </span>yaml<span class="w"> </span><span class="p">|</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="w">  </span>yq<span class="w"> </span><span class="s1">'.items[] | .metadata.name + ": " + (.status.diskStatus | to_entries[] | .value.storageAvailable | tostring)'</span>
 </span></code></pre></div>
 <p>Or use the Longhorn UI (<code>longhorn.${SECRET_DOMAIN}</code>) → Node page, which
 renders per-node/per-disk usage directly.
@@ -3094,20 +3137,20 @@ provisioner.</p>
 health checks below are simple accordingly; there's no multi-node
 quorum to reason about.</p>
 <h3 id="health-and-layout-checks">Health and layout checks<a class="headerlink" href="#health-and-layout-checks" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="c1"># Pod health</span>
-</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>garage
-</span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a>
-</span><span id="__span-11-4"><a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="c1"># Garage's own status — node health, layout, capacity as Garage sees it</span>
-</span><span id="__span-11-5"><a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>sts/garage<span class="w"> </span>--<span class="w"> </span>garage<span class="w"> </span>status
-</span><span id="__span-11-6"><a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a>
-</span><span id="__span-11-7"><a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a><span class="c1"># Bucket listing</span>
-</span><span id="__span-11-8"><a id="__codelineno-11-8" name="__codelineno-11-8" href="#__codelineno-11-8"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>sts/garage<span class="w"> </span>--<span class="w"> </span>garage<span class="w"> </span>bucket<span class="w"> </span>list
-</span><span id="__span-11-9"><a id="__codelineno-11-9" name="__codelineno-11-9" href="#__codelineno-11-9"></a>
-</span><span id="__span-11-10"><a id="__codelineno-11-10" name="__codelineno-11-10" href="#__codelineno-11-10"></a><span class="c1"># Per-bucket size/object count</span>
-</span><span id="__span-11-11"><a id="__codelineno-11-11" name="__codelineno-11-11" href="#__codelineno-11-11"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>sts/garage<span class="w"> </span>--<span class="w"> </span>garage<span class="w"> </span>bucket<span class="w"> </span>info<span class="w"> </span>&lt;bucket-name&gt;
-</span><span id="__span-11-12"><a id="__codelineno-11-12" name="__codelineno-11-12" href="#__codelineno-11-12"></a>
-</span><span id="__span-11-13"><a id="__codelineno-11-13" name="__codelineno-11-13" href="#__codelineno-11-13"></a><span class="c1"># Cluster layout (node roles, assigned capacity)</span>
-</span><span id="__span-11-14"><a id="__codelineno-11-14" name="__codelineno-11-14" href="#__codelineno-11-14"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>sts/garage<span class="w"> </span>--<span class="w"> </span>garage<span class="w"> </span>layout<span class="w"> </span>show
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="c1"># Pod health</span>
+</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>garage
+</span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a>
+</span><span id="__span-12-4"><a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a><span class="c1"># Garage's own status — node health, layout, capacity as Garage sees it</span>
+</span><span id="__span-12-5"><a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>sts/garage<span class="w"> </span>--<span class="w"> </span>garage<span class="w"> </span>status
+</span><span id="__span-12-6"><a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a>
+</span><span id="__span-12-7"><a id="__codelineno-12-7" name="__codelineno-12-7" href="#__codelineno-12-7"></a><span class="c1"># Bucket listing</span>
+</span><span id="__span-12-8"><a id="__codelineno-12-8" name="__codelineno-12-8" href="#__codelineno-12-8"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>sts/garage<span class="w"> </span>--<span class="w"> </span>garage<span class="w"> </span>bucket<span class="w"> </span>list
+</span><span id="__span-12-9"><a id="__codelineno-12-9" name="__codelineno-12-9" href="#__codelineno-12-9"></a>
+</span><span id="__span-12-10"><a id="__codelineno-12-10" name="__codelineno-12-10" href="#__codelineno-12-10"></a><span class="c1"># Per-bucket size/object count</span>
+</span><span id="__span-12-11"><a id="__codelineno-12-11" name="__codelineno-12-11" href="#__codelineno-12-11"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>sts/garage<span class="w"> </span>--<span class="w"> </span>garage<span class="w"> </span>bucket<span class="w"> </span>info<span class="w"> </span>&lt;bucket-name&gt;
+</span><span id="__span-12-12"><a id="__codelineno-12-12" name="__codelineno-12-12" href="#__codelineno-12-12"></a>
+</span><span id="__span-12-13"><a id="__codelineno-12-13" name="__codelineno-12-13" href="#__codelineno-12-13"></a><span class="c1"># Cluster layout (node roles, assigned capacity)</span>
+</span><span id="__span-12-14"><a id="__codelineno-12-14" name="__codelineno-12-14" href="#__codelineno-12-14"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>sts/garage<span class="w"> </span>--<span class="w"> </span>garage<span class="w"> </span>layout<span class="w"> </span>show
 </span></code></pre></div>
 <p><code>garage repair --yes scrub</code> is available for metadata corruption
 symptoms (<code>lmdb error: MDB_CORRUPTED</code> in logs) — that's DR territory,
@@ -3119,11 +3162,11 @@ underlying NFS filesystem capacity</strong> on brain
 (<code>/mnt/mass_storage</code>, RAID6). Garage can report headroom against its
 configured layout capacity while the underlying brain filesystem is
 actually tight, or vice versa. Check both before approving growth:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="c1"># Garage's view</span>
-</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>sts/garage<span class="w"> </span>--<span class="w"> </span>garage<span class="w"> </span>layout<span class="w"> </span>show
-</span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a>
-</span><span id="__span-12-4"><a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a><span class="c1"># The actual filesystem underneath</span>
-</span><span id="__span-12-5"><a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a>ssh<span class="w"> </span>brain<span class="w"> </span><span class="s1">'df -h /mnt/mass_storage'</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="c1"># Garage's view</span>
+</span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>sts/garage<span class="w"> </span>--<span class="w"> </span>garage<span class="w"> </span>layout<span class="w"> </span>show
+</span><span id="__span-13-3"><a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>
+</span><span id="__span-13-4"><a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a><span class="c1"># The actual filesystem underneath</span>
+</span><span id="__span-13-5"><a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a>ssh<span class="w"> </span>brain<span class="w"> </span><span class="s1">'df -h /mnt/mass_storage'</span>
 </span></code></pre></div>
 <h3 id="known-consumers">Known consumers<a class="headerlink" href="#known-consumers" title="Permanent link">&para;</a></h3>
 <p>Per the CiliumNetworkPolicy in
@@ -3135,7 +3178,7 @@ CronJob). External S3 traffic comes in via the internal Envoy gateway
 at <code>s3.${SECRET_DOMAIN}</code>.</p>
 <h2 id="pvc-troubleshooting">PVC troubleshooting<a class="headerlink" href="#pvc-troubleshooting" title="Permanent link">&para;</a></h2>
 <h3 id="pending-pvc">Pending PVC<a class="headerlink" href="#pending-pvc" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>&lt;ns&gt;<span class="w"> </span>describe<span class="w"> </span>pvc<span class="w"> </span>&lt;pvc-name&gt;
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>&lt;ns&gt;<span class="w"> </span>describe<span class="w"> </span>pvc<span class="w"> </span>&lt;pvc-name&gt;
 </span></code></pre></div>
 <p>Check the events at the bottom. Common causes:</p>
 <ul>
@@ -3157,7 +3200,7 @@ at <code>s3.${SECRET_DOMAIN}</code>.</p>
   <code>spec.claimRef</code>.</li>
 </ul>
 <h3 id="pod-stuck-mounting-a-pvc">Pod stuck mounting a PVC<a class="headerlink" href="#pod-stuck-mounting-a-pvc" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>&lt;ns&gt;<span class="w"> </span>describe<span class="w"> </span>pod<span class="w"> </span>&lt;pod&gt;<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-A5<span class="w"> </span>-E<span class="w"> </span><span class="s1">'FailedMount|FailedAttachVolume'</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>&lt;ns&gt;<span class="w"> </span>describe<span class="w"> </span>pod<span class="w"> </span>&lt;pod&gt;<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-A5<span class="w"> </span>-E<span class="w"> </span><span class="s1">'FailedMount|FailedAttachVolume'</span>
 </span></code></pre></div>
 <ul>
 <li><strong>Multi-attach error</strong> (<code>Volume is already exclusively attached to

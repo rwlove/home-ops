@@ -28,6 +28,13 @@ spec:
               > 0
           labels:
             severity: critical
+        # Warning, not critical, and routed to email (alertmanagerconfig.yaml).
+        # At ~1.3 push req/s a handful of slow pushes lifts p99 past 1s, and the
+        # shippers retry, so latency alone is a slow-down that recovers on its
+        # own. The one firing in 30 days (2026-11-30 03:30 EST, 5 min) tracked
+        # shared Ceph write load on Loki's node; 5 of 5,464 pushes failed.
+        # Ingestion breaking is LokiRequestErrors / LokiRequestPanics, which
+        # stay critical.
         - alert: LokiRequestLatency
           annotations:
             message: "{{ $labels.job }} {{ $labels.route }} is experiencing {{ $value }}s 99th percentile latency."
@@ -36,7 +43,7 @@ spec:
               > 1
           for: 15m
           labels:
-            severity: critical
+            severity: warning
         - expr: |
             histogram_quantile(0.99, sum(rate(loki_request_duration_seconds_bucket[1m]))
             by (le, job))

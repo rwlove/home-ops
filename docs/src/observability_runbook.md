@@ -448,8 +448,10 @@ kubectl -n observability logs -l app.kubernetes.io/name=loki --tail=200
 Loki ships its own alerting rules (`kubernetes/apps/observability/loki/app/prometheus-rule.yaml`):
 `LokiRequestErrors` (>10% 5xx over 5m, `for: 15m`), `LokiRequestPanics`
 (any panic, no `for:` — a panic is never transient-noise), and
-`LokiRequestLatency` (p99 >1s, `for: 15m`, excludes tail routes). If
-none of those are firing but Grafana shows no log data:
+`LokiRequestLatency` (p99 >1s, `for: 15m`, excludes tail routes;
+`warning`, routed to email rather than Pushover, because slow pushes are
+retried and recover on their own). If none of those are firing but
+Grafana shows no log data:
 
 1. Check the aggregator is actually receiving from agents — the agent
    sink is a `vector`-native TCP sink to `vector-aggregator-app:6000`,

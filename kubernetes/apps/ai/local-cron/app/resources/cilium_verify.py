@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Deterministic flow-table-exhaustion backstop for the network-triage watcher.
+"""Deterministic backstops for the network-triage watcher: flow-table
+exhaustion claims (CILIUM_VERIFY_FLOWS) and BGP-authentication claims
+(CILIUM_VERIFY_BGP, at the bottom of this file).
 
 Opt-in (CILIUM_VERIFY_FLOWS=true, set only on cronjob-network-triage.yaml):
 before the shared triage_run.py send-gate emails a PROBLEM body, any chunk that
@@ -88,11 +90,12 @@ def is_flow_exhaustion_claim(chunk):
     return bool(_SUBJECT.search(chunk) and _EXHAUST.search(chunk))
 
 
-def _drop_claims(chunks):
+def _drop_claims(chunks, is_claim=None):
     """Remove claim chunks plus the fix chunk immediately following each."""
+    is_claim = is_claim or is_flow_exhaustion_claim
     kept, dropped, prev_dropped = [], 0, False
     for c in chunks:
-        if is_flow_exhaustion_claim(c) or (prev_dropped and _FIX_LEAD.match(c)):
+        if is_claim(c) or (prev_dropped and _FIX_LEAD.match(c)):
             dropped += 1
             prev_dropped = True
             continue
@@ -157,5 +160,87 @@ def suppress_false_exhaustion(body, log=None, query=None):
     except Exception as e:  # noqa: BLE001
         if log:
             log("cilium-verify: suppress failed (%s) -- passing body through "
+                "unchanged" % e)
+        return body
+
+
+# --- BGP authentication claims (CILIUM_VERIFY_BGP=true) ---------------------
+#
+# Lovenet's eBGP sessions to the gateway are unauthenticated BY DESIGN (a
+# single-homed peer on the trusted management LAN). The network-operator has
+# twice paged that as a problem: 2026-11-09 it read `cilium.io/MissingAuthSecret`
+# `status: "False"` + message "Auth Secret is not configured" as firing, and
+# 2026-11-30 an ungrounded retry repeated it ("all 4 peers MissingAuthSecret
+# True"). The shared GROUNDING contract (home-ops#15956) did not stop it.
+#
+# Ground truth: Prometheus `cilium_bgp_control_plane_session_state` (1 =
+# established) has series AND every one stayed 1 across the window. Healthy
+# sessions on a no-auth design mean an auth claim has nothing to fix: a real
+# MD5 mismatch would never reach established. Any non-1 sample, an empty
+# vector, or a query failure keeps the chunk. If BGP auth is ever introduced,
+# delete this check: a missing secret could then coexist with a live session.
+_BGP = re.compile(r"(?i)\bbgp\b")
+_AUTH = re.compile(
+    r"(?i)missing[ \t_-]*auth[ \t_-]*secret|auth(?:entication)?[ \t_-]*secret|"
+    r"\bmd5\b|\bunauthenticated\b|"
+    r"auth(?:entication)?[ \t]+(?:is[ \t]+)?(?:not[ \t]+)?configured|"
+    r"auth(?:entication)?[ \t]+posture|\bpassword\b|tcp[ \t-]*ao"
+)
+# A chunk that ALSO describes a routing/session symptom is not purely an auth
+# claim -- healthy session state does not prove routes are advertised -- so it
+# is never dropped here.
+_BGP_SYMPTOM = re.compile(
+    r"(?i)advertis|\broutes?\b|prefix|not[ \t]+established|\bidle\b|"
+    r"\bflap|\bdown\b|withdraw|unreachable"
+)
+Q_BGP_SESSIONS = (
+    "min_over_time(cilium_bgp_control_plane_session_state[%s])" % WINDOW
+)
+
+
+def is_bgp_auth_claim(chunk):
+    return bool(_BGP.search(chunk) and _AUTH.search(chunk)
+                and not _BGP_SYMPTOM.search(chunk))
+
+
+def bgp_sessions_confirmed_healthy(prom_url, log=None, query=None):
+    """True only when at least one BGP session series exists and none dropped
+    below established (1) over the window."""
+    q = query or (lambda expr: _query(prom_url, expr))
+    try:
+        states = q(Q_BGP_SESSIONS)
+    except Exception as e:  # noqa: BLE001 -- any fetch/parse failure: don't confirm
+        if log:
+            log("cilium-verify: prometheus BGP query failed (%s) -- not confirmed" % e)
+        return False
+    ok = bool(states) and min(states) == 1
+    if log:
+        log("cilium-verify: bgp sessions=%d min_state(%s)=%s -> %s"
+            % (len(states), WINDOW, states and min(states),
+               "HEALTHY" if ok else "not confirmed"))
+    return ok
+
+
+def suppress_false_bgp_auth(body, log=None, query=None):
+    """Drop every chunk claiming a BGP authentication problem, plus the fix
+    chunk that follows it, when Prometheus confirms every session stayed
+    established. On ANY failure the body is returned UNCHANGED."""
+    try:
+        prom_url = os.environ.get("PROM_URL", "").rstrip("/")
+        if not prom_url and query is None:
+            return body
+        chunks = longhorn_verify._split_chunks(body)
+        if not any(is_bgp_auth_claim(c) for c in chunks):
+            return body
+        if not bgp_sessions_confirmed_healthy(prom_url, log=log, query=query):
+            return body
+        kept, dropped = _drop_claims(chunks, is_bgp_auth_claim)
+        if log:
+            log("cilium-verify: dropped %d BGP-auth claim/fix chunk(s) -- "
+                "unauthenticated by design, every session established" % dropped)
+        return "\n\n".join(kept).rstrip()
+    except Exception as e:  # noqa: BLE001
+        if log:
+            log("cilium-verify: BGP suppress failed (%s) -- passing body through "
                 "unchanged" % e)
         return body

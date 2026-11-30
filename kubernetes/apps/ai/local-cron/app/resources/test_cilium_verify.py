@@ -93,5 +93,72 @@ class Suppress(unittest.TestCase):
             cilium_verify.suppress_false_exhaustion(EMAIL_2, query=boom), EMAIL_2)
 
 
+# The BGP item of the 2026-11-30 12:45 ET network-triage email (an ungrounded
+# retry) and the 2026-11-09 misread of the same condition.
+BGP_1130 = (
+    "- Cilium BGP: 4 peers listed but all 4 show `MissingAuthSecret` condition "
+    "status `True` — no authentication configured on any peer. While this is "
+    "likely intentional on a trusted LAN, the CRs report a firing condition. "
+    "Propose: human to confirm auth posture; if intentional, add a comment to "
+    "the BGP config to suppress the alert."
+)
+BGP_1109 = (
+    "**BGP PeerConfig lacks auth** — status MissingAuthSecret on 10 nodes.\n\n"
+    "**Proposed fix:** add an MD5 authSecretRef to the peer config."
+)
+OMADA = "- Omada: one AP offline for 3h. Propose: power-cycle it (human-only)."
+
+
+def _bgp(states=(1.0,) * 11):
+    return lambda expr: list(states)
+
+
+class BgpAuth(unittest.TestCase):
+    def test_session_query_spans_window(self):
+        self.assertIn("min_over_time", cilium_verify.Q_BGP_SESSIONS)
+
+    def test_1130_item_dropped_rest_kept(self):
+        body = "PROBLEM:\n\n" + BGP_1130 + "\n\n" + OMADA
+        out = cilium_verify.suppress_false_bgp_auth(body, query=_bgp())
+        self.assertNotIn("MissingAuthSecret", out)
+        self.assertIn("Omada", out)
+
+    def test_1109_claim_and_fix_dropped(self):
+        out = cilium_verify.suppress_false_bgp_auth(
+            "PROBLEM:\n\n" + BGP_1109, query=_bgp())
+        self.assertNotIn("MD5", out)
+        self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_session_down_keeps_body(self):
+        body = "PROBLEM:\n\n" + BGP_1130
+        out = cilium_verify.suppress_false_bgp_auth(
+            body, query=_bgp((1.0,) * 10 + (0.0,)))
+        self.assertEqual(out, body)
+
+    def test_no_series_keeps_body(self):
+        body = "PROBLEM:\n\n" + BGP_1130
+        self.assertEqual(
+            cilium_verify.suppress_false_bgp_auth(body, query=_bgp(())), body)
+
+    def test_prom_failure_keeps_body(self):
+        def boom(expr):
+            raise OSError("unreachable")
+        body = "PROBLEM:\n\n" + BGP_1130
+        self.assertEqual(
+            cilium_verify.suppress_false_bgp_auth(body, query=boom), body)
+
+    def test_routing_symptom_never_dropped(self):
+        body = ("PROBLEM:\n\n- BGP: the LB pool route is not advertised to the "
+                "gateway; MD5 is not configured. Propose: check the "
+                "advertisement selector.")
+        self.assertEqual(
+            cilium_verify.suppress_false_bgp_auth(body, query=_bgp()), body)
+
+    def test_non_bgp_untouched(self):
+        body = "PROBLEM:\n\n- Omada: admin password expires in 3 days."
+        self.assertEqual(
+            cilium_verify.suppress_false_bgp_auth(body, query=_bgp()), body)
+
+
 if __name__ == "__main__":
     unittest.main()

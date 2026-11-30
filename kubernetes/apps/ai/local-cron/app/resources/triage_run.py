@@ -7,6 +7,7 @@ domain for ACTIONABLE PROBLEMS ONLY, then applies the fleet's positive send-gate
 
   PROBLEM: (actionable problem + proposed fix)   -> themed HTML email (notify-mcp)
   ALL CLEAR / empty / non-terminal / malformed   -> silent (exit 0, NEVER notifies)
+  PROBLEM: from a turn with ZERO tool calls      -> silent (`ungrounded`)
 
 Watchers report problems-with-fixes, never healthy status or benign artifacts —
 "all green" is simply silence. There is intentionally ONE sink (email): a problem
@@ -135,6 +136,50 @@ def strip_roster(text):
     No marker → text unchanged."""
     m = _ROSTER_CUT.search(text)
     return text[:m.start()].rstrip() if m else text
+
+
+# PER-ITEM ROSTER BACKSTOP. `_ROSTER_CUT` only fires on a standalone section
+# header, so a model that writes its healthy roster as ordinary list items —
+# "- cert-manager: … All clear." / "- CNP drops: … No action needed." — ships
+# every one of them (network-triage, 2026-11-30: 4 of 7 bullets). An item is
+# dropped only when its LAST sentence is a bare benign verdict AND it proposes
+# nothing; an item that also carries "Propose"/"next step"/URGENT stays, so a
+# real finding that merely mentions a healthy neighbour is never cut.
+_ITEM_START = re.compile(r"^[ \t]*(?:[-*]\s|\d+[.)]\s|\*\*\S)")
+_BENIGN_VERDICT = re.compile(
+    r"(?i)(?:^|[.;:!)\u2014\u2013-]\s*)[*_`]*(?:all[ \t]+clear|no[ \t]+action[ \t]+"
+    r"(?:is[ \t]+)?(?:needed|required)|not[ \t]+actionable|nothing[ \t]+to[ \t]+do|"
+    r"no[ \t]+issues?(?:[ \t]+(?:found|detected))?)[ \t*_`]*[.!]?[ \t*_`]*$"
+)
+_ITEM_KEEP = re.compile(r"(?i)propos|next[ \t]+step|\burgent\b|\bfix\b")
+
+
+def strip_benign_items(text, log=None):
+    """Drop list items whose closing verdict is benign ("All clear.", "No action
+    needed.") and that propose nothing. Line-preserving; non-item lines (the
+    tag line, prose) are never touched. No benign item -> text unchanged."""
+    items, cur = [], []
+    for line in text.split("\n"):
+        if (_ITEM_START.match(line) or not line.strip()) and cur:
+            items.append(cur)
+            cur = []
+        cur.append(line)
+    if cur:
+        items.append(cur)
+    kept, dropped = [], 0
+    for lines in items:
+        body = "\n".join(lines)
+        if (_ITEM_START.match(lines[0]) and _BENIGN_VERDICT.search(body.rstrip())
+                and not _ITEM_KEEP.search(body)):
+            dropped += 1
+            continue
+        kept.append(body)
+    if not dropped:
+        return text
+    if log:
+        log("dropped %d benign roster item(s) (closing verdict all-clear / "
+            "no-action, nothing proposed)" % dropped)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
 
 
 # A real finding states each problem as its own itemized line -- a markdown
@@ -313,16 +358,42 @@ CONTRACT = (
 )
 
 # Prepended to the prompt on the single retry after an unproductive first reply.
+# It used to end "Output only that report", which a fresh Session (no prior tool
+# results) read as "skip the tools": the 2026-11-30 network retry wrote a full
+# PROBLEM report in 7 s with zero tool calls. The grounding gate in main() is
+# the enforcement; this wording just stops inviting it.
 RETRY_PREFACE = (
     "NOTE: an earlier attempt this run returned no usable report. Do NOT ask any "
-    "question or request input. Reply in English only. Begin your reply with exactly "
-    "PROBLEM: (then each actionable problem and its one proposed fix) or exactly "
-    "ALL CLEAR if nothing is actionable. Output only that report.\n\n"
+    "question or request input. Reply in English only. Run your targeted read-only "
+    "tool checks again first: a report not based on tool results read in THIS "
+    "conversation is discarded. Then begin your reply with exactly PROBLEM: (then "
+    "each actionable problem and its one proposed fix) or exactly ALL CLEAR if "
+    "nothing is actionable.\n\n"
 )
 
 
 def log(m):
     print(m, flush=True)
+
+
+# GROUNDING GATE. A PROBLEM reply from a turn that made ZERO tool calls read
+# nothing this run, so every figure in it is invented. Seen live 2026-11-30
+# (network-triage): the first pass overflowed its context on an all-namespace
+# Service dump and came back empty; the corrective re-ask runs in a FRESH
+# Session (call_agent's per-call message_id nonce) with no tool results, and the
+# model answered in 7 s with no tool calls — BGP "MissingAuthSecret True",
+# "Omada listDevices returned 0 devices" (it returned 12), "NetBox no response"
+# (never called). Every claim false; the tag gate emailed it. FAIL OPEN: only a
+# turn POSITIVELY read back as zero calls is suppressed; unknown (missing ids,
+# get_session failure, clipped turn) sends as before.
+def is_ungrounded(turn, tool_calls=None):
+    n = (tool_calls or a2a_client.turn_tool_calls)(
+        AGENT_URL, (turn or {}).get("session_id"), (turn or {}).get("task_id"))
+    if n is None:
+        log("grounding: tool-call count unavailable — not gating (fail-open)")
+        return False
+    log("grounding: replying turn made %d tool call(s)" % n)
+    return n == 0
 
 
 def _post(url, data, ctype, timeout=30):
@@ -362,7 +433,8 @@ def main():
     # `TRIAGE_RESULT=` line. Productive: sent (problem emailed) / allclear (nothing
     # actionable). Unproductive and SILENT (a watcher must never notify just because
     # it couldn't conclude): empty (reachable but slow/non-terminal), malformed
-    # (reachable but broke the tag contract — local-model drift), error (backend/GPU
+    # (reachable but broke the tag contract — local-model drift), ungrounded (a
+    # PROBLEM reply from a turn with zero tool calls), error (backend/GPU
     # unavailable through the whole requeue window). Only `error`, recurring, pages —
     # see the kagent-triage LogQL rule; empty/malformed stay log-only.
     result = None
@@ -370,7 +442,8 @@ def main():
     while True:
         prompt = prompt_retry if drift_retry_used else prompt_first
         mid = "triage-cron-retry" if drift_retry_used else "triage-cron"
-        text, state = a2a_client.call_agent(AGENT_URL, AGENT, prompt, budget=per_call, message_id=mid)
+        text, state, turn = a2a_client.call_agent_detail(
+            AGENT_URL, AGENT, prompt, budget=per_call, message_id=mid)
 
         # Missing GPU / unreachable model backend → requeue: wait and retry the same
         # agent until the model is back or the window is spent.
@@ -410,14 +483,22 @@ def main():
             if tag == "allclear":
                 result = "allclear"
                 log("ALL CLEAR — nothing sent")
+            elif tag == "problem" and is_ungrounded(turn):
+                result = "ungrounded"
+                log("PROBLEM reply made zero tool calls (session %s task %s) — "
+                    "nothing in it was read this run; not notifying"
+                    % (turn.get("session_id"), turn.get("task_id")))
             elif tag == "problem":
                 # Deterministic backstop: drop any trailing healthy/"not actionable"
-                # roster the model appended despite the contract (adherence wall).
-                body = strip_roster(strip_preamble(text))
+                # roster the model appended despite the contract (adherence wall),
+                # then any roster written as ordinary benign list items.
+                body = strip_benign_items(strip_roster(strip_preamble(text)), log=log)
                 if os.environ.get("LONGHORN_VERIFY_BACKUPS") == "true":
                     body = longhorn_verify.suppress_confirmed(body, log=log)
                 if os.environ.get("CILIUM_VERIFY_FLOWS") == "true":
                     body = cilium_verify.suppress_false_exhaustion(body, log=log)
+                if os.environ.get("CILIUM_VERIFY_BGP") == "true":
+                    body = cilium_verify.suppress_false_bgp_auth(body, log=log)
                 if os.environ.get("OBS_VERIFY") == "true":
                     body = observability_verify.verify(body, log=log)
                 if os.environ.get("HA_VERIFY") == "true":

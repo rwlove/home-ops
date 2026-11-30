@@ -35,11 +35,20 @@ spec:
             image:
               repository: ghcr.io/recyclarr/recyclarr
               tag: 9.0.0@sha256:4973d11b18b5ef09fb226f4161eecb16434ff7e6b43c56d50fceb52fb22c66c7
-            args:
+            # v9 runs a persistent server and ignores container args, so `args:
+            # [sync]` no longer syncs (https://recyclarr.dev/guide/upgrade-guide/v9.0/#docker-run-args).
+            # Run the CLI instead. The image sets RECYCLARR_SERVER_URL to a local
+            # server that isn't running here; with it empty, the CLI starts a
+            # temporary server for this one sync and exits with the sync's status.
+            command:
+              - /sbin/tini
+              - --
+              - recyclarr
               - sync
 
             env:
               COMPlus_EnableDiagnostics: "0"
+              RECYCLARR_SERVER_URL: ""
 
             envFrom:
               - secretRef:

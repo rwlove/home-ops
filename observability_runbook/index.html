@@ -3064,10 +3064,15 @@ other routes sit above the <code>pushover</code> fallthrough:</p>
   the <code>alert-agent-bridge</code> webhook for root-cause enrichment. <code>continue</code>
   keeps evaluation going so the raw page still reaches <code>pushover</code> exactly
   as before — enrichment is additive, not a replacement. The enrichment
-  email is suppressed (log-only) if every alert in the group has
-  cleared by send time — the bridge waits 60s, then re-evaluates each
-  rule's own expression — so a self-resolved alert never gets a
-  stale "real signal" note. A second send-gate covers <strong>device-plugin
+  email is suppressed (log-only) unless some alert in the group is
+  still firing at send time. The bridge waits 60s, then requires both
+  that the rule's own expression still matches and that <code>ALERTS</code> still
+  shows it <code>firing</code>, so an alert that resolved, or resolved and went
+  back to pending, never gets a stale note. The agent's reply also
+  opens with <code>VERDICT: ACTIONABLE</code> or <code>VERDICT: NOISE</code>. A <code>NOISE</code>
+  reply is not emailed, and a reply with no verdict line is sent
+  unchanged (fail-open). This keeps all-clear and "no action needed"
+  notes out of the inbox. A third send-gate covers <strong>device-plugin
   resources</strong>: a Pending pod whose scheduler message says
   <code>Insufficient &lt;domain/resource&gt;</code> (or a pod failing admission with
   <code>no healthy devices</code>) is blocked on that resource's node <em>allocatable</em>,

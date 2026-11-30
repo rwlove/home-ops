@@ -3084,8 +3084,9 @@ other routes sit above the <code>pushover</code> fallthrough:</p>
   the agent's text unchanged). The same rule is in the observability-operator
   system prompt. Runbook:
   <a href="../failure_mode_runbooks/#pending-pod-blocked-on-an-extended-resource-device-plugin-not-advertising">Pending pod blocked on an extended resource</a>.</li>
-<li><strong><code>email</code></strong> — a small, explicit set of <code>alertname</code>s (a <code>=~</code> regex;
-  five warning alertnames + <code>CPUThrottlingHigh</code>) routes to the <code>email</code>
+<li><strong><code>email</code></strong> — a small, explicit set of <code>alertname</code>s (a <code>=~</code> regex:
+  the agent-ops and Windmill watchdog warnings, <code>NodeXfsShutdown</code>,
+  <code>CPUThrottlingHigh</code>, and <code>LokiRequestLatency</code>) routes to the <code>email</code>
   receiver <em>instead of</em> <code>pushover</code>, to de-noise the pager.</li>
 <li><strong><code>agent-ops-ingest</code></strong> (<code>continue: true</code>) — alerts carrying
   <code>queue: agent-ops</code> are forwarded to the Windmill agent-ops work queue.
@@ -3288,8 +3289,10 @@ the cluster.</p>
 <p>Loki ships its own alerting rules (<code>kubernetes/apps/observability/loki/app/prometheus-rule.yaml</code>):
 <code>LokiRequestErrors</code> (&gt;10% 5xx over 5m, <code>for: 15m</code>), <code>LokiRequestPanics</code>
 (any panic, no <code>for:</code> — a panic is never transient-noise), and
-<code>LokiRequestLatency</code> (p99 &gt;1s, <code>for: 15m</code>, excludes tail routes). If
-none of those are firing but Grafana shows no log data:</p>
+<code>LokiRequestLatency</code> (p99 &gt;1s, <code>for: 15m</code>, excludes tail routes;
+<code>warning</code>, routed to email rather than Pushover, because slow pushes are
+retried and recover on their own). If none of those are firing but
+Grafana shows no log data:</p>
 <ol>
 <li>Check the aggregator is actually receiving from agents — the agent
    sink is a <code>vector</code>-native TCP sink to <code>vector-aggregator-app:6000</code>,

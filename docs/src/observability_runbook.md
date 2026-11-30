@@ -232,8 +232,9 @@ other routes sit above the `pushover` fallthrough:
   the agent's text unchanged). The same rule is in the observability-operator
   system prompt. Runbook:
   [Pending pod blocked on an extended resource](failure_mode_runbooks.md#pending-pod-blocked-on-an-extended-resource-device-plugin-not-advertising).
-- **`email`** — a small, explicit set of `alertname`s (a `=~` regex;
-  five warning alertnames + `CPUThrottlingHigh`) routes to the `email`
+- **`email`** — a small, explicit set of `alertname`s (a `=~` regex:
+  the agent-ops and Windmill watchdog warnings, `NodeXfsShutdown`,
+  `CPUThrottlingHigh`, and `LokiRequestLatency`) routes to the `email`
   receiver *instead of* `pushover`, to de-noise the pager.
 - **`agent-ops-ingest`** (`continue: true`) — alerts carrying
   `queue: agent-ops` are forwarded to the Windmill agent-ops work queue.

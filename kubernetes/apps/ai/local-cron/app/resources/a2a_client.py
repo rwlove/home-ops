@@ -151,6 +151,17 @@ def call_agent(agent_mcp_url, agent_name, prompt, budget=600, poll_interval=10,
     unused: invoke_agent blocks until the task is terminal, there is nothing to
     poll.
     """
+    text, state, _ = call_agent_detail(agent_mcp_url, agent_name, prompt,
+                                       budget=budget, message_id=message_id,
+                                       agent_namespace=agent_namespace)
+    return text, state
+
+
+def call_agent_detail(agent_mcp_url, agent_name, prompt, budget=600,
+                      message_id="local-cron", agent_namespace="ai"):
+    """`call_agent`, plus the ids of the turn that produced the reply:
+    (final_text, state, {"session_id": ..., "task_id": ...}). The ids dict is
+    empty on a transport/JSON-RPC failure or when kagent omits them."""
     # The A2A `message_id` is a STICKY SESSION KEY: invoke_agent maps a given
     # message_id to the FIRST Session created with it and reuses that Session on
     # every later call — and a Session freezes its resolved tool wiring (e.g. a
@@ -183,17 +194,51 @@ def call_agent(agent_mcp_url, agent_name, prompt, budget=600, poll_interval=10,
     try:
         d = _post(agent_mcp_url, call, timeout=max(30, budget))
     except Exception as e:
-        return "", "transport-error: %r" % e
+        return "", "transport-error: %r" % e, {}
 
     if d.get("error"):
         # JSON-RPC-level failure (bad agent name/namespace, malformed call) —
         # never a backend/model issue, but still a non-productive terminal.
-        return "", "transport-error: %r" % d["error"]
+        return "", "transport-error: %r" % d["error"], {}
 
     result = d.get("result") or {}
     text = _extract_text(result)
     state = _state_of(result)
-    return text, state
+    sc = result.get("structuredContent") or {}
+    ids = {k: sc[k] for k in ("session_id", "task_id") if sc.get(k)}
+    return text, state, ids
+
+
+def turn_tool_calls(agent_mcp_url, session_id, task_id, timeout=30):
+    """How many tool calls the agent made in the turn `task_id` of Session
+    `session_id`, read back with the controller's `get_session` tool. None when
+    that can't be established: missing ids, any transport/parse failure, the
+    turn not among those returned, or kagent clipping it. A clipped turn drops
+    its `tool_calls` list, so it must never read as zero — at 4 KiB the 9-call
+    network-triage turn of 2026-11-30 came back with none."""
+    if not (session_id and task_id):
+        return None
+    call = {
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {
+            "name": "get_session",
+            # Turns carry the prompt, reply and tool-call NAMES only (no tool
+            # output), ~11 KiB for a triage turn; 256 KiB leaves wide margin.
+            "arguments": {"session_id": session_id, "last_turns": 3,
+                          "max_bytes": 262144},
+        },
+    }
+    try:
+        d = _post(agent_mcp_url, call, timeout=timeout)
+        sc = (d.get("result") or {}).get("structuredContent") or {}
+        for turn in sc.get("turns") or []:
+            if turn.get("task_id") == task_id:
+                if turn.get("clipped"):
+                    return None
+                return len(turn.get("tool_calls") or [])
+    except Exception:  # noqa: BLE001 -- unknown, never zero
+        return None
+    return None
 
 
 # Substrings that mean the agent's MODEL BACKEND was unreachable — the GPU-backed

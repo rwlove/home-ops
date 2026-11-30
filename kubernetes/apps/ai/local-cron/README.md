@@ -44,7 +44,11 @@ persona):
   `resources/cilium_verify.py` and dropped, together with the "Proposed fix"
   chunk that follows it, when contradicted. The `hubble status`
   "65,535/65,535 flows" figure is the observer ring buffer and always reads
-  100%. Tests: `python3 -m unittest test_cilium_verify` from `resources/`.
+  100%. A claimed BGP authentication problem (`MissingAuthSecret`, "no auth
+  configured", MD5) is dropped the same way when every
+  `cilium_bgp_control_plane_session_state` series stayed established over the
+  window: the sessions are unauthenticated by design. Tests:
+  `python3 -m unittest test_cilium_verify` from `resources/`.
 - `observability-triage` / `observability-doer` — `resources/observability_verify.py`
   rewrites a "Kustomizations failing/pending" claim to its real root(s) when
   Prometheus shows a `DependencyNotReady` cascade, and corrects any
@@ -73,6 +77,17 @@ persona):
 Every triage email body starts at the first `PROBLEM:` line: anything the
 model wrote before it (alert rosters, "Let me check …" working notes) and any
 later first-person narration lines are stripped by `triage_run.strip_preamble`.
+A list item whose closing verdict is "All clear" / "No action needed" and that
+proposes nothing is dropped by `triage_run.strip_benign_items`.
+
+**Grounding gate.** Before a `PROBLEM:` reply is sent, `triage_run` reads the
+replying turn back with the controller's `get_session` tool. A turn with zero
+tool calls read nothing this run, so the reply is discarded silently
+(`TRIAGE_RESULT=ungrounded`). This matters most on the corrective re-ask, which
+runs in a fresh Session with no earlier tool results: on 2026-11-30 it produced
+a fully invented network report in 7 s. If the count can't be read (ids
+missing, controller error, clipped turn) the reply is sent as before. Tests:
+`cd resources && PYTHONPATH=. python3 -m unittest test_triage_run`.
 
 **Concierge digests** — scheduled per-persona life-admin jobs:
 

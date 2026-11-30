@@ -30,6 +30,12 @@ Design points:
     a send-gate (_ext_resource_gate) flags any reply that cites such a failure without
     checking allocatable, prepending the live per-node values. Same fail-open,
     deterministic-backstop pattern as the *_verify.py gates in local-cron.
+  * Problems-only send-gates. Before sending, the bridge waits, then re-checks that at
+    least one alert in the group is still FIRING (_still_active): its expression still
+    matches AND Prometheus still has it firing, so an alert that resolved and went back
+    to pending is not enriched as if it were live. The agent also opens its reply with a
+    VERDICT line, and a NOISE verdict is not emailed (_split_verdict). The page already
+    went out via AlertManager, so both gates drop only supplemental context.
   * Enrichment is best-effort: any failure (incl. every Prometheus query) is logged and
     degrades gracefully — the agent still gets the alert, never a crash.
 
@@ -162,17 +168,33 @@ def _generator_expr(url):
         return ""
 
 
-def _still_active(alerts):
-    """Re-evaluate each alert's own rule expression NOW and report whether any alert
-    in the group still matches. Returns True / False, or None when it can't tell (no
-    Prometheus, no expr, a query failure) — callers fail OPEN on None.
+def _matches(series, alert_labels, ignore=("__name__",)):
+    """True when every label on a result series is on the alert with the same value. The
+    alert carries the series' labels plus rule labels (and any external labels), so the
+    series side is the subset."""
+    return all(alert_labels.get(k) == v for k, v in series.items() if k not in ignore)
 
-    Why re-evaluate the expr rather than read ALERTS: ALERTS lags the underlying series
-    by a rule-evaluation interval, and the race here is seconds wide (2026-11-21: the pod
-    went Ready 48s before the email, the series flipped ~10s AFTER it, ALERTS later still).
-    The alert's labels are the series' labels plus rule labels, so a result series whose
-    labels all match the alert's means that alert is still active (the rule's `for:` is
-    not re-applied — a still-true condition counts as active)."""
+
+def _promql_str(value):
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _still_active(alerts):
+    """Re-check each alert NOW and report whether any alert in the group is still firing.
+    Returns True / False, or None when it can't tell (no Prometheus, no expr, a query
+    failure) — callers fail OPEN on None.
+
+    An alert counts as active only when BOTH hold:
+      * Its rule expression still matches. ALERTS lags the underlying series by a
+        rule-evaluation interval, and the race here is seconds wide (2026-11-21: the pod
+        went Ready 48s before the email, the series flipped ~10s AFTER it, ALERTS later
+        still), so a cleared expression is the fastest "resolved" signal.
+      * ALERTS still has it firing. A true expression alone is not enough: an alert that
+        resolved and whose condition came back is pending again, with its `for:`
+        restarted (2026-11-30 LokiRequestLatency: resolved ~03:35, condition true again at
+        03:36, so the email went out while the alert was not firing). If it fires again,
+        AlertManager sends a new group and that one is enriched.
+    If the expression still matches but ALERTS can't be read, the alert counts as active."""
     if not PROM_URL:
         return None
     known = False
@@ -180,22 +202,39 @@ def _still_active(alerts):
         expr = a.get("expr")
         if not expr:
             continue
-        try:
-            url = PROM_URL.rstrip("/") + "/api/v1/query?" + urllib.parse.urlencode({"query": expr})
-            with urllib.request.urlopen(url, timeout=PREGATHER_TIMEOUT) as r:
-                d = json.loads(r.read().decode())
-            if d.get("status") != "success":
-                continue
-        except Exception as e:  # noqa: BLE001
-            log("recheck query failed for %s: %r" % (a["alertname"], e))
+        series = _prom_opt(expr)
+        if series is None:
+            log("recheck query failed for %s" % a["alertname"])
             continue
         known = True
         lbl = a.get("labels") or {}
-        for x in (d.get("data", {}) or {}).get("result", []):
-            m = x.get("metric", {}) or {}
-            if all(lbl.get(k) == v for k, v in m.items() if k != "__name__"):
-                return True
+        if not any(_matches(m, lbl) for m, _ in series):
+            continue
+        firing = _prom_opt('ALERTS{alertname="%s",alertstate="firing"}'
+                           % _promql_str(a["alertname"]))
+        if firing is None or any(_matches(m, lbl, ("__name__", "alertstate"))
+                                 for m, _ in firing):
+            return True
     return False if known else None
+
+
+# Verdict send-gate. Rob's rule for watcher/triage email: problems only, never an
+# all-clear roster or a "no action needed" note; no problem means no email. The agent
+# opens its reply with a VERDICT line. NOISE is not sent (the page already went out via
+# AlertManager), ACTIONABLE is sent with the line stripped, and a missing or garbled line
+# sends the reply unchanged (fail open). Tolerates stray markdown around the line.
+_VERDICT = re.compile(
+    r"\A[\s*_#>`]*VERDICT[\s*_`]*:[\s*_`]*(ACTIONABLE|NOISE)\b[^\n]*(?:\n|\Z)",
+    re.IGNORECASE)
+
+
+def _split_verdict(text):
+    """(verdict, body). verdict is 'actionable' or 'noise', or None when the reply does not
+    open with a VERDICT line, in which case body is the reply unchanged."""
+    m = _VERDICT.match(text or "")
+    if not m:
+        return None, text
+    return m.group(1).lower(), text[m.end():].lstrip()
 
 
 def _prom_opt(query):
@@ -639,7 +678,12 @@ def _agent_prompt(alerts):
         "confirmed the node that already matches is not itself blocked on that resource. "
         "This is a one-way enrichment note that "
         "rides alongside the page AlertManager already sent — nobody can reply, so never ask "
-        "a question. If it's all benign/known noise, say so briefly. Reply in ENGLISH "
+        "a question. The FIRST line of your reply must be exactly VERDICT: ACTIONABLE if at "
+        "least one listed alert needs a human to do something, or VERDICT: NOISE if none "
+        "does (already resolved, expected, or self-healing); a NOISE reply is not sent. "
+        "Cover only the alerts listed under 'Firing alerts' below: never list or explain "
+        "other firing alerts, never mention the Watchdog alert, and never add all-clear or "
+        "'no action needed' lines. Reply in ENGLISH "
         "ONLY — every word, plain ASCII. Keep the whole reply "
         "under 1400 characters, plain text, no markdown.\n\nFiring alerts:\n" + listing + evidence
     )
@@ -805,19 +849,29 @@ def _handle(payload):
                 log("reply still non-English after re-ask for [%s] — enrichment "
                     "suppressed (English-only; AlertManager paged independently)" % names)
                 return
+        verdict, body = _split_verdict(text)
+        if verdict is None:
+            log("no VERDICT line from agent for [%s] — sending as-is (fail open)" % names)
         # Resolved-before-send gate. The agent call takes minutes; an alert that cleared
         # meanwhile (a slow cold start, a self-healing blip) would otherwise get an email
         # calling it "real signal" after it is already gone (2026-11-21
         # SparkVllmDriverPodDown: pod Ready 10:17:16, enrichment sent 10:18:04).
-        # Settle first so the exporter scrape catches up, then re-evaluate. Suppressing
-        # loses only supplemental context — AlertManager sends its own resolved notice.
+        # Settle first so the exporter scrape catches up, then re-check (_still_active).
+        # Suppressing loses only supplemental context — AlertManager sends its own
+        # resolved notice.
         time.sleep(RECHECK_DELAY)
         if _still_active(alerts) is False:
-            log("all alerts in [%s] resolved before send — enrichment suppressed" % names)
+            log("no alert in [%s] still firing at send time — enrichment suppressed" % names)
             return
         # Extended-resource completeness gate (see _ext_resource_gate). Fails open.
-        text = _ext_resource_gate(text)
-        _notify("kagent enrichment: %s" % names, text)
+        gated = _ext_resource_gate(body)
+        # Verdict gate (see _split_verdict). If the extended-resource gate flagged the
+        # reply, the agent missed a real problem, so that outranks a NOISE verdict.
+        if verdict == "noise" and gated == body:
+            log("agent judged [%s] noise — enrichment suppressed (AlertManager paged "
+                "independently)" % names)
+            return
+        _notify("kagent enrichment: %s" % names, gated)
         log("enrichment sent for [%s]" % names)
     finally:
         _sem.release()

@@ -1,4 +1,5 @@
-"""Tests for bridge.py's extended-resource evidence + completeness gate.
+"""Tests for bridge.py's send-gates: the extended-resource evidence + completeness gate,
+the still-firing recheck, and the VERDICT gate.
 
 Run from this directory: python3 -m unittest test_bridge
 
@@ -12,6 +13,7 @@ message plus the live node allocatable (0 on every Intel node, peak 3 over 7d).
 import os
 import pathlib
 import unittest
+import urllib.parse
 from unittest import mock
 
 import bridge
@@ -299,6 +301,175 @@ class FailOpen(unittest.TestCase):
         reply = "KubePodCrashLooping: restarts=4, OOMKilled, raise the limit."
         sent, _ = run_handle(reply, FakeProm())
         self.assertEqual(sent[0][1], reply)
+
+
+# Regression case: the 2026-11-30 "kagent enrichment: LokiRequestLatency" email. The
+# alert fired 03:30-03:34 EST, resolved, and its condition was true again at 03:36 (pending,
+# `for:` restarted). The recheck re-evaluated only the expression, saw it true, and sent an
+# email whose agent text said the alert was not firing and listed unrelated alerts.
+LOKI_EXPR = 'namespace_job_route:loki_request_duration_seconds:99quantile{route!~"(?i).*tail.*"} > 1'
+LOKI_LABELS = {
+    "alertname": "LokiRequestLatency", "severity": "critical", "namespace": "observability",
+    "job": "observability/loki", "route": "loki_api_v1_push",
+    # An external label AlertManager carries but the ALERTS series does not.
+    "prometheus": "observability/kube-prometheus-stack-prometheus",
+}
+LOKI_PAYLOAD = {"alerts": [{
+    "status": "firing",
+    "labels": LOKI_LABELS,
+    "annotations": {"message": "observability/loki loki_api_v1_push is experiencing 3.6s "
+                               "99th percentile latency."},
+    "generatorURL": "http://prometheus.example.test/graph?" + urllib.parse.urlencode(
+        {"g0.expr": LOKI_EXPR, "g0.tab": "1"}),
+}]}
+STALE_REPLY = (
+    "VERDICT: NOISE\nLokiRequestLatency is NOT currently firing; ALERTS returns zero firing "
+    "series. The notification appears stale. No action needed."
+)
+REAL_REPLY = (
+    "VERDICT: ACTIONABLE\nLokiRequestLatency: push p99 3.6s for 20m on loki_api_v1_push. "
+    "Next step: check Ceph write latency on Loki's node."
+)
+
+
+class RecheckProm:
+    """bridge._prom_opt replacement for the recheck. `expr_true`: the rule expression still
+    returns the alert's series. `state`: the alert's ALERTS state now (firing / pending /
+    None for absent). `expr_down` / `alerts_down`: that query fails (None)."""
+
+    def __init__(self, expr_true=True, state="firing", expr_down=False, alerts_down=False):
+        self.expr_true, self.state = expr_true, state
+        self.expr_down, self.alerts_down = expr_down, alerts_down
+        self.queries = []
+
+    def __call__(self, query):
+        self.queries.append(query)
+        if query.startswith("ALERTS{"):
+            if self.alerts_down:
+                return None
+            if self.state is None or 'alertstate="%s"' % self.state not in query:
+                return []
+            series = {k: v for k, v in LOKI_LABELS.items() if k != "prometheus"}
+            series.update({"__name__": "ALERTS", "alertstate": self.state})
+            return [(series, "1")]
+        if query == LOKI_EXPR:
+            if self.expr_down:
+                return None
+            if not self.expr_true:
+                return []
+            base = {"namespace": "observability", "job": "observability/loki"}
+            return [(dict(base, route="loki_api_v1_push"), "3.6"),
+                    (dict(base, route="/logproto.Pusher/Push"), "3.6")]
+        return []
+
+
+def handle(payload, reply, prom):
+    """Drive _handle() with Prometheus 'configured'; return the emails sent."""
+    sent = []
+    bridge._sem.acquire()  # _handle() releases it in its finally
+    with mock.patch.object(bridge, "_call_agent", return_value=reply), \
+            mock.patch.object(bridge, "_prom_opt", prom), \
+            mock.patch.object(bridge, "PROM_URL", "http://prometheus.example.test"), \
+            mock.patch.object(bridge, "_notify", lambda subj, body: sent.append((subj, body))), \
+            mock.patch.object(bridge.time, "sleep"):
+        bridge._handle(payload)
+    return sent
+
+
+class StillActive(unittest.TestCase):
+    """_still_active: expression still true AND ALERTS still firing."""
+
+    def check(self, prom):
+        alerts = bridge._firing(LOKI_PAYLOAD)
+        with mock.patch.object(bridge, "_prom_opt", prom), \
+                mock.patch.object(bridge, "PROM_URL", "http://prometheus.example.test"):
+            return bridge._still_active(alerts)
+
+    def test_still_firing_is_active(self):
+        self.assertIs(self.check(RecheckProm()), True)
+
+    def test_resolved_then_pending_again_is_not_active(self):
+        self.assertIs(self.check(RecheckProm(state="pending")), False)
+
+    def test_expression_cleared_is_not_active_even_while_alerts_lags(self):
+        self.assertIs(self.check(RecheckProm(expr_true=False, state="firing")), False)
+
+    def test_expression_query_failure_is_unknown(self):
+        self.assertIsNone(self.check(RecheckProm(expr_down=True)))
+
+    def test_alerts_query_failure_fails_open(self):
+        self.assertIs(self.check(RecheckProm(alerts_down=True)), True)
+
+    def test_firing_series_for_another_route_does_not_count(self):
+        prom = RecheckProm()
+        real = prom.__call__
+
+        def other_route(query):
+            rows = real(query)
+            if query.startswith("ALERTS{") and rows:
+                return [(dict(rows[0][0], route="/logproto.Pusher/Push"), "1")]
+            return rows
+        self.assertIs(self.check(other_route), False)
+
+    def test_no_prometheus_is_unknown(self):
+        with mock.patch.object(bridge, "PROM_URL", ""):
+            self.assertIsNone(bridge._still_active(bridge._firing(LOKI_PAYLOAD)))
+
+
+class Verdict(unittest.TestCase):
+    """_split_verdict parses the agent's leading VERDICT line."""
+
+    def test_actionable_line_is_stripped(self):
+        self.assertEqual(bridge._split_verdict("VERDICT: ACTIONABLE\nDisk full on x."),
+                         ("actionable", "Disk full on x."))
+
+    def test_noise(self):
+        self.assertEqual(bridge._split_verdict("VERDICT: NOISE\nExpected.")[0], "noise")
+
+    def test_markdown_and_case_are_tolerated(self):
+        self.assertEqual(bridge._split_verdict("**Verdict: noise**\nx")[0], "noise")
+        self.assertEqual(bridge._split_verdict("`VERDICT: ACTIONABLE`")[0], "actionable")
+
+    def test_missing_line_returns_the_reply_unchanged(self):
+        reply = "Disk full on x. VERDICT: NOISE appears later, which does not count."
+        self.assertEqual(bridge._split_verdict(reply), (None, reply))
+
+    def test_prompt_asks_for_the_verdict_and_forbids_the_roster(self):
+        prompt = bridge._agent_prompt(bridge._firing(LOKI_PAYLOAD))
+        for needle in ("VERDICT: ACTIONABLE", "VERDICT: NOISE", "never mention the Watchdog",
+                       "never list or explain other firing alerts"):
+            self.assertIn(needle, prompt)
+        self.assertNotIn("say so briefly", prompt)
+
+
+class SendGates(unittest.TestCase):
+    """Both gates through the real _handle()."""
+
+    def test_loki_regression_resolved_then_pending_sends_nothing(self):
+        # Even an ACTIONABLE reply is dropped: the alert is no longer firing.
+        self.assertEqual(handle(LOKI_PAYLOAD, REAL_REPLY, RecheckProm(state="pending")), [])
+
+    def test_noise_verdict_on_a_firing_alert_sends_nothing(self):
+        self.assertEqual(handle(LOKI_PAYLOAD, STALE_REPLY, RecheckProm()), [])
+
+    def test_actionable_verdict_sends_without_the_verdict_line(self):
+        sent = handle(LOKI_PAYLOAD, REAL_REPLY, RecheckProm())
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][0], "kagent enrichment: LokiRequestLatency")
+        self.assertTrue(sent[0][1].startswith("LokiRequestLatency: push p99"))
+        self.assertNotIn("VERDICT", sent[0][1])
+
+    def test_missing_verdict_fails_open(self):
+        reply = "LokiRequestLatency: push p99 3.6s. Next step: check Ceph."
+        self.assertEqual(handle(LOKI_PAYLOAD, reply, RecheckProm())[0][1], reply)
+
+    def test_ext_resource_flag_outranks_a_noise_verdict(self):
+        body = run_handle("VERDICT: NOISE\n" + MISS_REPLY, FakeProm())[0][0][1]
+        self.assertIn("INCOMPLETE DIAGNOSIS", body)
+        self.assertNotIn("VERDICT", body)
+
+    def test_noise_verdict_without_ext_resource_problem_is_suppressed(self):
+        self.assertEqual(run_handle("VERDICT: NOISE\nAll benign.", FakeProm())[0], [])
 
 
 class AgentInstructions(unittest.TestCase):

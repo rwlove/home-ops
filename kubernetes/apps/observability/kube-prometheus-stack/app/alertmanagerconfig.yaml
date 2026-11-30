@@ -91,10 +91,16 @@ spec:
       # added: both are custom-authored specifically to page (see the
       # corrected note in ../helmrelease.yaml's defaultRules.disabled
       # comment), so routing is still by ALERTNAME, never by severity.
+      #
+      # LokiRequestLatency (added 2026-11-30) — Loki push p99 >1s for 15m.
+      # Latency without errors recovers on its own (shippers retry), so it
+      # shouldn't wake anyone; it paged at 03:30 EST on 2026-11-30 for a
+      # 5-minute firing caused by shared Ceph write load. Ingestion failure
+      # still pages via LokiRequestErrors / LokiRequestPanics.
       - receiver: "email"
         matchers:
           - name: alertname
-            value: AgentOpsQueueUnhealthy|AgentOpsWatchdogStale|AgentOpsWatchdogMissing|WindmillFailureDetectionStale|WindmillWatchdogMissing|WindmillScheduleStale|WindmillScheduleWatchdogMissing|NodeXfsShutdown|CPUThrottlingHigh
+            value: AgentOpsQueueUnhealthy|AgentOpsWatchdogStale|AgentOpsWatchdogMissing|WindmillFailureDetectionStale|WindmillWatchdogMissing|WindmillScheduleStale|WindmillScheduleWatchdogMissing|NodeXfsShutdown|CPUThrottlingHigh|LokiRequestLatency
             matchType: "=~"
       # DORMANT by design (Rob-approved 2026-10-03). Forwards firing alerts
       # carrying `queue: agent-ops` to the Windmill agent-ops work-queue

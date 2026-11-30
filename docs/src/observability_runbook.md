@@ -237,8 +237,9 @@ other routes sit above the `pushover` fallthrough:
   the agent's text unchanged). The same rule is in the observability-operator
   system prompt. Runbook:
   [Pending pod blocked on an extended resource](failure_mode_runbooks.md#pending-pod-blocked-on-an-extended-resource-device-plugin-not-advertising).
-- **`email`** — a small, explicit set of `alertname`s (a `=~` regex;
-  five warning alertnames + `CPUThrottlingHigh`) routes to the `email`
+- **`email`** — a small, explicit set of `alertname`s (a `=~` regex:
+  the agent-ops and Windmill watchdog warnings, `NodeXfsShutdown`,
+  `CPUThrottlingHigh`, and `LokiRequestLatency`) routes to the `email`
   receiver *instead of* `pushover`, to de-noise the pager.
 - **`agent-ops-ingest`** (`continue: true`) — alerts carrying
   `queue: agent-ops` are forwarded to the Windmill agent-ops work queue.
@@ -453,8 +454,10 @@ kubectl -n observability logs -l app.kubernetes.io/name=loki --tail=200
 Loki ships its own alerting rules (`kubernetes/apps/observability/loki/app/prometheus-rule.yaml`):
 `LokiRequestErrors` (>10% 5xx over 5m, `for: 15m`), `LokiRequestPanics`
 (any panic, no `for:` — a panic is never transient-noise), and
-`LokiRequestLatency` (p99 >1s, `for: 15m`, excludes tail routes). If
-none of those are firing but Grafana shows no log data:
+`LokiRequestLatency` (p99 >1s, `for: 15m`, excludes tail routes;
+`warning`, routed to email rather than Pushover, because slow pushes are
+retried and recover on their own). If none of those are firing but
+Grafana shows no log data:
 
 1. Check the aggregator is actually receiving from agents — the agent
    sink is a `vector`-native TCP sink to `vector-aggregator-app:6000`,

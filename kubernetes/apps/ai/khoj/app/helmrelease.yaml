@@ -232,19 +232,14 @@ spec:
               - ports:
                   - port: "8080"
                     protocol: TCP
-          # HuggingFace model downloads (embedding/search models cached to
-          # khoj-models PVC on first run + on model config changes).
-          #
-          # huggingface.co, hf.co, and their subdomains (cdn-lfs-*.hf.co,
-          # cas-bridge.xethub.hf.co, cdn-thumbnails.huggingface.co, etc.) all
-          # resolve to A-records only (no CNAME chain). Cilium 1.19's
-          # toFQDNs.matchPattern only walks one label per `.*` and follows
-          # CNAME canonical names — so `*.huggingface.co` / `*.hf.co` are
-          # inert against A-only FQDNs. Coverage is provided by the
-          # toEntities: [world]:443 rule below.
-          #
-          # See project_cilium_matchpattern_fqdn_limits.md for the cluster-
-          # wide audit.
+          # Intentionally broad: arbitrary HTTPS egress is a feature here,
+          # not an FQDN-matching workaround. With no scraper API keys set,
+          # khoj's online search reads each SearXNG result URL (and any
+          # user-supplied URL) straight from the pod, so the destination
+          # set is open-ended. The same rule covers HuggingFace model
+          # downloads to the khoj-models PVC (huggingface.co, hf.co and
+          # their CDN subdomains). Re-audited for #13642 (2026-12-03): an
+          # FQDN allowlist would break web reading, so keep world:443.
           - toEntities:
               - world
             toPorts:

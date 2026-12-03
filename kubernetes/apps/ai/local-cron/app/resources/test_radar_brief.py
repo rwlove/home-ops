@@ -1,7 +1,9 @@
-"""Tests for radar_brief.py's runner-side calendar splice -- run:
-python3 -m unittest test_radar_brief (from this directory; stdlib only, also
-collected by pytest). NOT shipped in the local-cron ConfigMap. Fixtures are
-built from the 2026-11-29 brief, which dropped a Monday recurring event."""
+"""Tests for radar_brief.py's runner-built brief (todo + calendar lines) --
+run: python3 -m unittest test_radar_brief (from this directory; stdlib only,
+also collected by pytest). NOT shipped in the local-cron ConfigMap. Fixtures
+are built from the 2026-11-29 brief, which dropped a Monday recurring event,
+and the 2026-12-02 brief, which missed every overdue todo and emailed a
+malformed end marker. Titles are generic: this repo is public."""
 import datetime
 import json
 import os
@@ -24,18 +26,6 @@ EVENTS = [
     {"id": "c", "start": "2026-12-07T12:00:00-05:00", "persona": "crusher", "summary": PT},
     {"id": "d", "start": "2026-12-21T12:00:00-05:00", "persona": "crusher", "summary": PT},
 ]
-
-# The model's actual 2026-11-29 reply (after _clean), Friday line included.
-MODEL_1129 = """### Today
-Replace beast's failing quad-NVMe carrier card (PCIe bus errors; P4) · storage-operator, robert-action
-Promote worker3 to control-plane/etcd voter (P3) · storage-operator
-
-### This week
-Friday — Standing appointment (12:00 PM) · calendar · crusher
-
-### Open PRs awaiting you
-No open PRs found."""
-
 
 class CalendarLines(unittest.TestCase):
     def test_same_title_sessions_all_kept(self):
@@ -67,76 +57,215 @@ class CalendarLines(unittest.TestCase):
         self.assertEqual(week[0][1], "next Sunday — X · calendar")
 
 
-class Splice(unittest.TestCase):
-    def test_1129_regression_monday_restored(self):
-        today, week = rb.calendar_lines(EVENTS, SUN, SUN_END)
-        out = rb.splice_calendar(MODEL_1129, SUN, SUN_END, today, week)
-        wk = out.split("### This week")[1].split("###")[0].strip().splitlines()
-        self.assertEqual(wk, [
-            "Monday — Standing appointment (12:00 PM) · calendar · crusher",
-            "Friday — Standing appointment (12:00 PM) · calendar · crusher",
+def task(tid, title, due=None, prio=0, labels=(), done=False, done_at=None):
+    return {"id": tid, "title": title, "priority": prio, "done": done,
+            "due_date": due or "0001-01-01T00:00:00Z",
+            "done_at": done_at or "0001-01-01T00:00:00Z",
+            "labels": [{"title": lb} for lb in labels]}
+
+
+# Shaped like the 2026-12-02 backlog (titles generic): overdue work at mixed
+# priorities, two items due in the Thu-Sun window, undated high-priority
+# tasks that only belong in the fallback, and a done task.
+TASKS = [
+    task(2, "[storage-operator] Undated big job", prio=4, labels=["storage-operator", "robert-action"]),
+    task(3, "Undated chore", prio=3, labels=["network-operator"]),
+    task(103, "[ledger] Renew a document", "2026-11-23T14:00:00Z", 3, ["ledger"]),
+    task(105, "[Crusher] Book an appointment", "2026-11-25T14:00:00Z", 3, ["crusher", "robert-action"]),
+    task(117, "[storage-operator] Verify a cleanup", "2026-11-24T14:00:00Z", 1, ["storage-operator"]),
+    task(150, "[network-operator] Late-evening check", "2026-11-24T02:00:00Z", 3, ["network-operator"]),
+    task(155, "[observability-operator] Headroom check", "2026-11-29T14:00:00Z", 2, ["observability-operator"]),
+    task(115, "[observability-operator] Fix a false alert", "2026-12-05T14:00:00Z", 2, ["observability-operator"]),
+    task(168, "[tarantino] Read out a fix", "2026-12-06T14:00:00Z", 2, ["tarantino"]),
+    task(147, "[cypher] Next-week item", "2026-12-12T14:00:00Z", 1, ["cypher"]),
+    task(99, "[vila] Already done", "2026-11-20T14:00:00Z", 5, ["vila"], done=True,
+         done_at="2026-11-25T15:00:00Z"),
+]
+THU = datetime.date(2026, 12, 3)
+
+
+class TodoLines(unittest.TestCase):
+    def test_1202_regression_overdue_listed_by_priority(self):
+        today, week, fell_back = rb.todo_lines(TASKS, WED, WED_END)
+        self.assertFalse(fell_back)
+        self.assertEqual(today, [
+            "overdue — Renew a document (P3) · ledger",
+            "overdue — Late-evening check (P3) · network-operator",
+            "overdue — Book an appointment (P3, robert-action) · crusher",
+            "overdue — Headroom check (P2) · observability-operator",
+            "overdue — Verify a cleanup (P1) · storage-operator",
         ])
-        self.assertIn("### Open PRs awaiting you\nNo open PRs found.", out)
-        self.assertEqual(out.count("Friday — Standing"), 1)
 
-    def test_tasks_and_events_merge_chronologically(self):
-        model = ("### Today\nfallback task · vila\n\n### This week\n"
-                 "Thursday — Rotate key (P2) · cypher\nMonday — Swap disk (P3) · storage-operator")
-        _, week = rb.calendar_lines(EVENTS, SUN, SUN_END)
-        out = rb.splice_calendar(model, SUN, SUN_END, [], week)
-        wk = out.split("### This week")[1].strip().splitlines()
-        self.assertEqual([ln.split(" — ")[0] for ln in wk], ["Monday", "Monday", "Thursday", "Friday"])
-        self.assertTrue(wk[0].startswith("Monday — Swap disk"))
+    def test_week_window_and_labels(self):
+        _, week, _ = rb.todo_lines(TASKS, WED, WED_END)
+        self.assertEqual(week, [
+            (datetime.date(2026, 12, 5), "Saturday — Fix a false alert (P2) · observability-operator"),
+            (datetime.date(2026, 12, 6), "Sunday — Read out a fix (P2) · tarantino"),
+        ])
 
-    def test_creates_this_week_when_model_has_none(self):
-        _, week = rb.calendar_lines(EVENTS, SUN, SUN_END)
-        out = rb.splice_calendar("### Today\nsome task · vila", SUN, SUN_END, [], week)
+    def test_due_today_leads_with_today(self):
+        today, week, _ = rb.todo_lines(TASKS, datetime.date(2026, 12, 5), datetime.date(2026, 12, 6))
+        self.assertIn("today — Fix a false alert (P2) · observability-operator", today)
+        self.assertEqual([d for d, _ in week], [datetime.date(2026, 12, 6)])
+
+    def test_utc_due_converted_to_et_date(self):
+        # 02:00 UTC Nov 24 is 21:00 ET Nov 23: overdue on Nov 24, not due today.
+        today, _, _ = rb.todo_lines([TASKS[5]], datetime.date(2026, 11, 24), datetime.date(2026, 11, 29))
+        self.assertEqual(today, ["overdue — Late-evening check (P3) · network-operator"])
+
+    def test_done_tasks_never_listed(self):
+        today, week, _ = rb.todo_lines(TASKS, WED, WED_END)
+        self.assertFalse(any("Already done" in ln for ln in today + [ln for _, ln in week]))
+
+    def test_fallback_when_nothing_due(self):
+        open_undue = [t for t in TASKS if t["id"] in (2, 3, 115, 147)]
+        today, week, fell_back = rb.todo_lines(open_undue, WED, WED_END)
+        self.assertTrue(fell_back)
+        # Next-week P1 still ranks under the undated P4/P3; This-week tasks stay out.
+        self.assertEqual(today, [
+            "Undated big job (P4, robert-action) · storage-operator",
+            "Undated chore (P3) · network-operator",
+            "Next-week item (P1) · cypher",
+        ])
+        self.assertEqual(len(week), 1)
+
+    def test_fallback_capped(self):
+        many = [task(i, "Task %d" % i, prio=3, labels=["vila"]) for i in range(10)]
+        today, _, _ = rb.todo_lines(many, WED, WED_END)
+        self.assertEqual(today, ["Task %d (P3) · vila" % i for i in range(rb.FALLBACK_CAP)])
+
+    def test_owner_from_label_when_title_untagged(self):
+        t = task(1, "No tag here", "2026-11-30T14:00:00Z", 0, ["robert-action", "network-operator"])
+        today, _, _ = rb.todo_lines([t], WED, WED_END)
+        self.assertEqual(today, ["overdue — No tag here (robert-action) · network-operator"])
+
+    def test_no_owner_invented(self):
+        today, _, _ = rb.todo_lines([task(1, "Orphan", "2026-11-30T14:00:00Z")], WED, WED_END)
+        self.assertEqual(today, ["overdue — Orphan"])
+
+
+class BuildBrief(unittest.TestCase):
+    FOOTER = "### Open PRs awaiting you\n\n- PR #1 (CI state not available) — https://example/pull/1"
+
+    def brief(self, today=WED, end=WED_END, tasks=TASKS, events=EVENTS, **kw):
+        tt, wt, fb = rb.todo_lines(tasks, today, end)
+        tc, wc = rb.calendar_lines(events, today, end)
+        return rb.build_brief(tt, wt, tc, wc, self.FOOTER, fell_back=fb, **kw)
+
+    def section(self, out, name):
+        return out.split("### " + name)[1].split("###")[0].strip().splitlines()
+
+    def test_1202_brief_shape(self):
+        out = self.brief()
+        self.assertEqual(self.section(out, "This week"), [
+            "- Friday — Standing appointment (12:00 PM) · calendar · crusher",
+            "- Saturday — Fix a false alert (P2) · observability-operator",
+            "- Sunday — Read out a fix (P2) · tarantino",
+        ])
+        self.assertEqual(len(self.section(out, "Today")), 5)
+        self.assertTrue(out.endswith(self.FOOTER))
         self.assertLess(out.index("### Today"), out.index("### This week"))
-        self.assertIn("Monday — Standing", out)
 
-    def test_calendar_only_week_section_removed_when_no_events(self):
-        out = rb.splice_calendar(MODEL_1129, WED, WED_END, [], [])
-        self.assertNotIn("### This week", out)
-        self.assertNotIn("calendar", out)
-        self.assertIn("### Open PRs", out)
+    def test_tasks_before_events_same_day(self):
+        ev = [{"id": "e", "start": "2026-12-05T08:00:00-05:00", "persona": "vila", "summary": "Visit"}]
+        out = self.brief(events=ev)
+        self.assertEqual(self.section(out, "This week")[:2], [
+            "- Saturday — Fix a false alert (P2) · observability-operator",
+            "- Saturday — Visit · calendar · vila",
+        ])
+
+    def test_1129_same_title_events_both_kept(self):
+        out = self.brief(today=SUN, end=SUN_END, tasks=[])
+        wk = [ln for ln in self.section(out, "This week") if "Standing" in ln]
+        self.assertEqual(wk, [
+            "- Monday — Standing appointment (12:00 PM) · calendar · crusher",
+            "- Friday — Standing appointment (12:00 PM) · calendar · crusher",
+        ])
 
     def test_today_events_follow_tasks(self):
-        out = rb.splice_calendar("### Today\noverdue — X (P3) · vila\n\n### Open PRs awaiting you\nnone",
-                                 SUN, SUN_END, ["12:00 ET — Appointment · calendar · crusher"], [])
-        body = out.split("### Today")[1].split("###")[0].strip().splitlines()
-        self.assertEqual(body, ["overdue — X (P3) · vila", "12:00 ET — Appointment · calendar · crusher"])
+        out = self.brief(today=datetime.date(2026, 11, 30), end=SUN_END)
+        body = self.section(out, "Today")
+        self.assertTrue(body[0].startswith("- overdue — "))
+        self.assertEqual(body[-1], "- 12:00 ET — Standing appointment (12:00 PM) · calendar · crusher")
 
-    def test_unreachable_note(self):
-        out = rb.splice_calendar("### Today\ntask · vila", SUN, SUN_END, [], [], cal_ok=False)
-        self.assertIn(rb._CANNED_CAL_UNREACHABLE, out)
+    def test_fallback_note(self):
+        out = self.brief(tasks=[TASKS[0]], events=[])
+        body = self.section(out, "Today")
+        self.assertTrue(body[0].startswith("_Nothing due today or overdue"))
+        self.assertEqual(body[-1], "- Undated big job (P4, robert-action) · storage-operator")
+        self.assertNotIn("### This week", out)
+
+    def test_nothing_at_all(self):
+        out = rb.build_brief([], [], [], [], "", fell_back=True)
+        self.assertEqual(out, "### Today\n_Nothing due today or overdue — top open tasks by priority:_")
+
+    def test_unreachable_notes(self):
+        out = rb.build_brief([], [], [], [], self.FOOTER, todos_ok=False, cal_ok=False)
+        body = self.section(out, "Today")
+        self.assertIn(rb._CANNED_TODOS_UNREACHABLE, body)
+        self.assertIn(rb._CANNED_CAL_UNREACHABLE, body)
 
 
-class Tidy(unittest.TestCase):
-    def test_nothing_due_line_dropped_when_events_added(self):
-        model = ("### Today\ntask · vila\n\n### This week\nNothing due in 2026-11-30 through "
-                 "2026-12-06 — all open tasks have no due date set.\n\n### Open PRs awaiting you\nnone")
-        _, week = rb.calendar_lines(EVENTS, SUN, SUN_END)
-        out = rb.splice_calendar(model, SUN, SUN_END, [], week)
-        self.assertNotIn("Nothing due", out)
-        wk = out.split("### This week")[1].split("###")[0].strip().splitlines()
-        self.assertEqual([ln.split(" — ")[0] for ln in wk], ["Monday", "Friday"])
+class ModelReply(unittest.TestCase):
+    # The model's actual 2026-12-02 reply, titles genericized: a malformed
+    # end marker, plus Today / This-week sections it no longer owns.
+    RAW_1202 = """<<<DIGEST>>>
+### Today
 
-    def test_nothing_due_line_kept_without_events(self):
-        model = "### Today\ntask · vila\n\n### This week\nNo tasks due this week."
-        out = rb.splice_calendar(model, SUN, SUN_END, [], [])
-        self.assertIn("No tasks due this week.", out)
+No tasks due today or overdue. Falling back to highest-priority open tasks.
 
-    def test_fallback_capped_to_five(self):
-        tasks = "\n".join("- Task %d (P%d) · vila" % (i, 4 - i // 3) for i in range(10))
-        out = rb.cap_fallback("### Today\n" + tasks + "\n\n### Open PRs awaiting you\nnone")
-        body = out.split("### Today")[1].split("###")[0].strip().splitlines()
-        self.assertEqual(body, ["- Task %d (P%d) · vila" % (i, 4 - i // 3) for i in range(5)])
-        self.assertIn("### Open PRs awaiting you\nnone", out)
+- Undated big job (P4, robert-action) · storage-operator
 
-    def test_due_and_overdue_never_capped(self):
-        tasks = "\n".join("overdue — Task %d · vila" % i for i in range(8))
-        text = "### Today\n" + tasks
-        self.assertEqual(rb.cap_fallback(text), text)
+### This week
+No tasks with due dates in this week window.
+
+### Open PRs awaiting you
+
+- PR #16579 (CI state not available) — https://github.com/rwlove/home-ops/pull/16579
+<<<END>>"""
+
+    def test_1202_malformed_end_marker_stripped(self):
+        out = rb._clean(self.RAW_1202)
+        self.assertNotIn("END", out)
+        self.assertNotIn("DIGEST", out)
+        self.assertTrue(out.endswith("pull/16579"))
+
+    def test_exact_markers_still_work(self):
+        self.assertEqual(rb._clean("noise\n<<<DIGEST>>>\nbody\n<<<END>>>\ntrailer"), "body")
+
+    def test_no_markers_strips_stray_marker_lines(self):
+        self.assertEqual(rb._clean("Let me check.\nbody line\n<<END>>>"), "body line")
+
+    def test_footer_keeps_only_pr_section(self):
+        out = rb.model_footer(rb._clean(self.RAW_1202))
+        self.assertEqual(out, "### Open PRs awaiting you\n\n"
+                         "- PR #16579 (CI state not available) — https://github.com/rwlove/home-ops/pull/16579")
+
+    def test_footer_drops_calendar_lines(self):
+        out = rb.model_footer("### Open PRs awaiting you\n- PR #1\nFriday — X · calendar · crusher")
+        self.assertEqual(out, "### Open PRs awaiting you\n- PR #1")
+
+    def test_footer_empty_when_model_writes_only_todos(self):
+        self.assertEqual(rb.model_footer("### Today\n- x · vila"), "")
+
+
+class AwaitingReview(unittest.TestCase):
+    def setUp(self):
+        os.environ["REVIEW_SINCE"] = "2026-11-21T00:00:00Z"
+
+    def tearDown(self):
+        os.environ.pop("REVIEW_SINCE", None)
+
+    def test_counts_unreviewed_completions(self):
+        self.assertIn("review:** 1 (", rb.awaiting_review_line(TASKS))
+
+    def test_reviewed_or_old_not_counted(self):
+        reviewed = task(1, "x", done=True, done_at="2026-11-25T00:00:00Z", labels=["followup-reviewed"])
+        old = task(2, "y", done=True, done_at="2026-11-01T00:00:00Z")
+        self.assertEqual(rb.awaiting_review_line([reviewed, old]), "")
+
+    def test_fetch_failed(self):
+        self.assertEqual(rb.awaiting_review_line(None), "")
 
 
 class ResultShapes(unittest.TestCase):

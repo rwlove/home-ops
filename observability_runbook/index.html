@@ -3291,8 +3291,39 @@ the cluster.</p>
 (any panic, no <code>for:</code> — a panic is never transient-noise), and
 <code>LokiRequestLatency</code> (p99 &gt;1s, <code>for: 15m</code>, excludes tail routes;
 <code>warning</code>, routed to email rather than Pushover, because slow pushes are
-retried and recover on their own). If none of those are firing but
-Grafana shows no log data:</p>
+retried and recover on their own).</p>
+<p>Those only see Loki's own request path. A broken shipping hop upstream
+of Loki is silent to them: a scheme-less Vector sink address dropped
+every pod log for 15+ days with no alert (#16134). Three rules in
+<code>kube-prometheus-stack/app/prometheusrule-vector-log-ingestion.yaml</code>
+(unit-tested by the sibling <code>.test.yaml</code>) cover the pipeline:</p>
+<table>
+<thead>
+<tr>
+<th>Alert</th>
+<th>Fires when</th>
+<th>Severity</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>VectorSinkErrors</code></td>
+<td>a vector-agent sink reports component errors for 10m</td>
+<td>warning</td>
+</tr>
+<tr>
+<td><code>VectorAgentSinkStalled</code></td>
+<td>one agent's <code>kubernetes</code> sink delivers &lt;0.1 events/s for 15m (every agent normally ships &gt;1.6/s; this catches both dropped sends and a blocked sink back-pressuring its source)</td>
+<td>warning</td>
+</tr>
+<tr>
+<td><code>LokiIngestStalled</code></td>
+<td>Loki receives &lt;10 lines/s for 15m (normal floor ~266/s), or the metric is absent; the only view of the aggregator → Loki hop, which is not scraped</td>
+<td>critical</td>
+</tr>
+</tbody>
+</table>
+<p>If none of those are firing but Grafana shows no log data:</p>
 <ol>
 <li>Check the aggregator is actually receiving from agents — the agent
    sink is a <code>vector</code>-native TCP sink to <code>vector-aggregator-app:6000</code>,

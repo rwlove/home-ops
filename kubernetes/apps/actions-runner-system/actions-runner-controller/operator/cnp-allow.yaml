@@ -15,20 +15,17 @@ spec:
     egress: false
     ingress: false
   egress:
-    # GitHub API: the operator authenticates as a GitHub App, polls for
-    # the registration token, and reconciles runner-scale-set state.
-    #
-    # api.github.com, github.com, and *.githubusercontent.com subdomains
-    # all resolve to A-records only (no CNAME chain). Cilium 1.19's
-    # toFQDNs.matchPattern only walks one label per `.*` and follows
-    # CNAME canonical names — so wildcards against these A-only zones
-    # are inert. Coverage is provided by the toEntities: [world]:443
-    # rule below.
-    #
-    # See project_cilium_matchpattern_fqdn_limits.md for the cluster-
-    # wide audit.
-    - toEntities:
-        - world
+    # GitHub API + Actions service. The controller authenticates as a
+    # GitHub App against api.github.com (canonical, A-only), then talks to
+    # the Actions service one label under actions.githubusercontent.com:
+    # broker.* (observed), pipelines*.* and token hosts (used when it
+    # mints runner JIT configs). Re-audited for #13642 (2026-12-03): no
+    # other external destination seen. toFQDNs binds on the queried name
+    # now that CoreDNS autopath is off (#12482); DNS visibility comes
+    # from the baseline allow-dns policy.
+    - toFQDNs:
+        - matchName: api.github.com
+        - matchPattern: "*.actions.githubusercontent.com"
       toPorts:
         - ports:
             - port: "443"

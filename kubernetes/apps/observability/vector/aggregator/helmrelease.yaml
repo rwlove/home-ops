@@ -203,12 +203,15 @@ spec:
           # init container shares pod identity with `app`, so the policy
           # has to permit it.
           #
-          # updates.maxmind.com is canonical (no CNAME chain). Cilium 1.19
-          # matchPattern silently fails for canonical FQDNs through K8s DNS
-          # search-domain augmentation — per memory
-          # project_cilium_matchpattern_fqdn_limits.md. Use toEntities:world+443,
-          # matches the precedent in PRs #11498/#11512/#11517/#11533.
-          - toEntities: [world]
+          # updates.maxmind.com redirects the database download to a
+          # Cloudflare R2 bucket host. That host has two labels before `r2`,
+          # so it's matched exactly: `*.` would miss it and `**.` would open
+          # all of R2. toFQDNs binds on the queried name now that CoreDNS
+          # autopath is off (#12482); DNS visibility comes from the baseline
+          # allow-dns policy.
+          - toFQDNs:
+              - matchName: updates.maxmind.com
+              - matchName: mm-prod-geoip-databases.a2649acb697e2c09b632799562c076f2.r2.cloudflarestorage.com
             toPorts:
               - ports:
                   - port: "443"

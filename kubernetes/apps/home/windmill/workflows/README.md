@@ -54,6 +54,17 @@ compiled case-insensitive), not from env. It lives only in Windmill so the
 restricted-tier name list never lands in this public repo; edit it in the
 Windmill UI / API.
 
+## External egress
+
+Windmill pods reach the internet only through an FQDN allowlist in
+`../app/cnp-allow.yaml`: `api.github.com`, `registry.npmjs.org`,
+`hub.windmill.dev` and `bucket.windmillhub.com`. A workflow that calls any
+other external API needs its hostname added there in the same PR.
+Otherwise the job fails with a connect timeout, and
+`windmill-failure-watcher` emails about it. In-cluster services
+(smtp-relay, paperless, lightrag, kagent) have their own rules in that
+file.
+
 ## Notifications
 
 The watcher workflows (`windmill-failure-watcher`, `workaround-watcher`,

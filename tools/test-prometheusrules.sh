@@ -5,16 +5,19 @@
 #    document under kubernetes/ (override the search root with $1), whatever
 #    the file is called. Most alerts live in addons/alerts/<name>.yaml or
 #    prometheus-rule.yaml, not *prometheusrule.yaml.
-# 2. `promtool test rules` for every `*prometheusrule.test.yaml`. Each test's
-#    sibling rule file is the same name without `.test`
-#    (`prometheusrule.test.yaml` -> `prometheusrule.yaml`). The rule is a
+# 2. `promtool test rules` for every `*prometheusrule.test.yaml` or
+#    `prometheusrule-*.test.yaml`. Each test's sibling rule file is the same
+#    name without `.test` (`prometheusrule.test.yaml` -> `prometheusrule.yaml`,
+#    `prometheusrule-foo.test.yaml` -> `prometheusrule-foo.yaml`). The rule is a
 #    PrometheusRule CR, but promtool reads plain rule files, so `.spec` is
 #    extracted to `rules.generated.yaml` next to a copy of the test in a
 #    scratch dir — test files therefore declare
 #    `rule_files: [rules.generated.yaml]`.
 #
 # Adding a rule or a test needs no CI edit: drop
-# `<name>prometheusrule.test.yaml` next to `<name>prometheusrule.yaml`.
+# `<name>prometheusrule.test.yaml` next to `<name>prometheusrule.yaml`, or
+# `prometheusrule-<name>.test.yaml` next to `prometheusrule-<name>.yaml` (the
+# naming kube-prometheus-stack/app uses).
 # Wired into .github/workflows/promtool.yaml.
 #
 # Requires yq (mikefarah) and docker or podman. promtool comes from the
@@ -61,7 +64,7 @@ for f in "${rulefiles[@]}"; do
 done
 
 # Pass 2 staging: the unit tests.
-mapfile -t tests < <(find "$root" -type f -name '*prometheusrule.test.yaml' | sort)
+mapfile -t tests < <(find "$root" -type f \( -name '*prometheusrule.test.yaml' -o -name 'prometheusrule-*.test.yaml' \) | sort)
 declare -a test_dirs=()
 for t in "${tests[@]}"; do
   rule="${t%.test.yaml}.yaml"

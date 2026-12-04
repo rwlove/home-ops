@@ -1,0 +1,77 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: vector-log-ingestion-rules
+spec:
+  groups:
+    # Pod logs flow vector-agent (DaemonSet) -> vector-aggregator -> Loki.
+    # A scheme-less agent sink address silently dropped every pod log for
+    # 15+ days with zero alerts (#16134). Three independent signals:
+    #
+    #   - VectorSinkErrors: an agent sink is reporting component errors.
+    #   - VectorAgentSinkStalled: an agent's `kubernetes` sink delivers
+    #     ~nothing. Every agent ships at least its node's DaemonSet logs;
+    #     the 7-day per-pod minimum was 1.6 events/s (2026-12-04), so
+    #     < 0.1/s is a broken hop, not a quiet node. Catches both failure
+    #     shapes: events dropped after failed sends, and a blocked sink
+    #     back-pressuring the source to zero (a sink/source ratio would
+    #     miss the latter, since both sides go to zero).
+    #   - LokiIngestStalled: cluster-wide ingest collapse, the only view of
+    #     the aggregator -> Loki hop (the aggregator is not scraped). The
+    #     7-day minimum was ~266 lines/s.
+    #
+    # No `vector_component_errors_total` series exists until a component
+    # first errors, so VectorSinkErrors evaluates empty when healthy.
+    # Unit tests: prometheusrule-vector-log-ingestion.test.yaml.
+    - name: vector-log-ingestion
+      rules:
+        - alert: VectorSinkErrors
+          annotations:
+            description: |-
+              vector-agent {{ $labels.pod }} sink {{ $labels.component_id }}
+              has reported component errors for 10m
+              ({{ $value | humanize }}/s). Pod logs from that node may not be
+              reaching Loki. Check `kubectl -n observability logs {{ $labels.pod }}`
+              and the sink address/scheme in vector/agent/resources/vector.yaml.
+            summary: Vector sink {{ $labels.component_id }} erroring on {{ $labels.pod }}
+          expr: |-
+            sum by (pod, component_id) (
+              rate(vector_component_errors_total{job="observability/vector-agent", component_kind="sink"}[5m])
+            ) > 0
+          for: 10m
+          labels:
+            severity: warning
+        - alert: VectorAgentSinkStalled
+          annotations:
+            description: |-
+              vector-agent {{ $labels.pod }} has delivered <0.1 events/s from
+              its `kubernetes` sink for 15m ({{ $value | humanize }}/s; every
+              agent normally ships >1.6/s). That node's pod logs are not
+              reaching the aggregator, the #16134 failure mode. Check the
+              agent logs, the vector-aggregator-app Service and its CNP, and
+              the sink address scheme.
+            summary: vector-agent {{ $labels.pod }} is not shipping pod logs
+          expr: |-
+            sum by (pod) (
+              rate(vector_component_sent_events_total{job="observability/vector-agent", component_id="kubernetes", component_kind="sink"}[10m])
+            ) < 0.1
+          for: 15m
+          labels:
+            severity: warning
+        - alert: LokiIngestStalled
+          annotations:
+            description: |-
+              Loki has received <10 log lines/s for 15m (normal floor is
+              ~266/s), or the metric is missing. Cluster-wide log loss: check
+              VectorSinkErrors / VectorAgentSinkStalled, the vector-aggregator
+              pod, and Loki itself (see observability_runbook.md, "Loki
+              ingestion stalled").
+            summary: Loki log ingestion has collapsed
+          expr: |-
+            sum(rate(loki_distributor_lines_received_total{job="observability/loki"}[10m])) < 10
+            or absent(loki_distributor_lines_received_total{job="observability/loki"})
+          for: 15m
+          labels:
+            severity: critical

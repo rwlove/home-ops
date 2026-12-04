@@ -1,0 +1,30 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: smtp-relay-rules
+spec:
+  groups:
+    - name: smtp-relay.queue
+      rules:
+        # maddy queues outbound mail and retries when Mailgun is unreachable,
+        # so a broken egress path (or a Mailgun outage) is otherwise silent:
+        # Authelia/LLDAP mail, notify-mcp and Windmill email, and the
+        # Alertmanager email route all just stop arriving. 30m keeps normal
+        # retry bursts quiet: in the 14 days before 2026-12-04 the queue was
+        # non-empty for 88 minutes total, with one sustained backlog (peak 15
+        # on 2026-11-26). This routes to Pushover, which doesn't depend on
+        # the relay.
+        - alert: SmtpRelayQueueStuck
+          annotations:
+            summary: smtp-relay has {{ $value }} message(s) queued for 30m — outbound email is not leaving
+            description: |
+              maddy's remote queue on {{ $labels.pod }} has held mail for 30 minutes.
+              Check the relay's logs for the Mailgun error, Hubble for POLICY_DENIED drops
+              from smtp-relay to smtp.mailgun.org:465, and Mailgun status.
+          expr: |
+            max by (namespace, pod) (maddy_queue_length{namespace="home",pod=~"smtp-relay-.*"}) > 0
+          for: 30m
+          labels:
+            severity: warning

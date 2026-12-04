@@ -2627,9 +2627,9 @@ in the same operation so ESO refetches immediately instead of waiting out its 1h
 (matthewhand, streamable-http) bridge, federated through the Kuadrant
 <code>mcp-gateway</code> (<code>kubernetes/apps/mcp-system/vikunja-mcp/</code>, prefix <code>vikunja_</code>) and
 scoped into the kagent-tier <code>MCPVirtualServer</code>. It gives the in-cluster kagent
-fleet (currently: the <code>radar</code> morning-brief agent) read access to the "Fleet
-Todos" project without reaching for the laptop's curl-based
-<code>_shared/vikunja.py</code> helper.</p>
+fleet read access to the "Fleet Todos" project without reaching for the
+laptop's curl-based <code>_shared/vikunja.py</code> helper. No agent is wired to it
+today (see <strong>Consumers</strong> below).</p>
 <ul>
 <li><strong>Read-only by construction</strong> — the bridge's hand-authored OpenAPI spec
   (<code>app/resources/vikunja.json</code>) declares <strong>GET-only</strong> paths: <code>getProjects</code>,
@@ -2650,13 +2650,17 @@ Todos" project without reaching for the laptop's curl-based
   (<code>ai</code>, :8080) → Vikunja (<code>collab</code>, :3456). The Vikunja HelmRelease's
   <code>networkpolicies.allow.ingress</code> has an <code>ai</code>-namespace rule on :3456 for this
   (mirrors <code>homebox</code>/<code>grocy</code>'s ingress rule for their bridges).</li>
-<li><strong>Consumer:</strong> the <code>radar</code> kagent <code>Agent</code> CR
-  (<code>kubernetes/apps/ai/kagent/app/agent-radar.yaml</code>) lists all five tools in
-  its <code>tools[]</code>, and the Fleet Todos backlog is the morning brief's primary
-  content (wired in #15965). The brief's cron runner
-  (<code>local-cron/app/resources/radar_brief.py</code>) also reads Vikunja directly
-  with its own read token, to count completed todos still awaiting follow-up
-  review.</li>
+<li><strong>Paging limit:</strong> <code>vikunja_get_v1_projects_by_id_tasks</code> returns one page
+  of 50 tasks in id order. A model that calls it once sees only the oldest
+  50 tasks. On 2026-12-02 that page held none of the backlog's dated tasks,
+  and the morning brief reported nothing due while ~20 todos were overdue.
+  Anything that needs the whole backlog must page (<code>page</code>, <code>per_page</code>).</li>
+<li><strong>Consumers:</strong> none today. The <code>radar</code> agent was the only one, and it
+  dropped these tools on 2026-12-03 because of the paging limit above. The
+  morning brief's cron runner (<code>local-cron/app/resources/radar_brief.py</code>)
+  now reads Vikunja directly with its own read token, pages the whole
+  project, and builds every todo line itself (plus the count of completed
+  todos awaiting follow-up review).</li>
 </ul>
 <h2 id="spof-note">SPOF note<a class="headerlink" href="#spof-note" title="Permanent link">&para;</a></h2>
 <p>Vikunja + its CNPG cluster become a dependency for the fleet's task read/write path.

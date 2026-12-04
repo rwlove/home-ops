@@ -42,6 +42,53 @@ spec:
 
         type: statefulset
 
+        # Some Wi-Fi ESP32s on the IoT VLAN answer ARP only for their gateway,
+        # never for a same-subnet peer, so the dashboard can't reach them over
+        # its macvlan (net1) for OTA or logs. node-tuning pins them on the
+        # hosts, but net1 has its own neighbor table. Pin the same list here.
+        # PERMANENT entries never age out and live as long as the pod netns, so
+        # one pass per pod start is enough. A failed pin never blocks startup.
+        initContainers:
+          pin-neighbors:
+            image:
+              repository: ghcr.io/home-operations/busybox
+              tag: 1.38@sha256:ff88728f0d5fe50a9984f6cc04d7d1185590b628f29ef4e6a3ec8cae7169e0c8
+            args:
+              - |
+                for pair in $${NEIGH:-}; do
+                  host="$${pair%%=*}"
+                  mac="$${pair#*=}"
+                  ip="$(nslookup "$host" 2>/dev/null \
+                    | awk '/^Name:/{n=1} n && /^Address/{print $NF; exit}')"
+                  [ -n "$ip" ] && arp -i net1 -s "$ip" "$mac" || true
+                done
+                arp -n -a -i net1 || true
+                exit 0
+            command: ["/bin/sh", "-c"]
+            # NEIGH. Optional, so a missing Secret skips pinning instead of
+            # failing the pod with CreateContainerConfigError.
+            envFrom:
+              - secretRef:
+                  name: esphome-neigh
+                  optional: true
+            resources:
+              requests:
+                cpu: 1m
+                memory: 8Mi
+              limits:
+                memory: 32Mi
+            # Root is required: without ambient capabilities, an added
+            # NET_ADMIN only reaches the effective set for uid 0. Everything
+            # else is dropped, and this container exits before the app starts.
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              runAsGroup: 0
+              runAsNonRoot: false
+              runAsUser: 0
+              capabilities: {drop: ["ALL"], add: ["NET_ADMIN"]}
+              seccompProfile: {type: RuntimeDefault}
+
         containers:
           app:
             image:

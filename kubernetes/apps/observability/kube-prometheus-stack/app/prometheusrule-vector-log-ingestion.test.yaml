@@ -1,0 +1,187 @@
+---
+# promtool unit tests for prometheusrule-vector-log-ingestion.yaml
+# (VectorSinkErrors, VectorAgentSinkStalled, LokiIngestStalled). Not a
+# Kubernetes manifest: deliberately absent from kustomization.yaml.
+#
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+# Locally, from the repo root (needs yq + docker or podman):
+#
+#   tools/test-prometheusrules.sh
+#
+# Counters are sampled every 1m. `+Nx` adds N per minute, so the per-second
+# rate is N/60: 600 -> 10/s, 3 -> 0.05/s.
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Healthy: agents ship 10 events/s, Loki ingests 300 lines/s, no
+  # errors series exists at all. Nothing fires.
+  - name: healthy pipeline fires nothing
+    interval: 1m
+    input_series:
+      - series: 'vector_component_sent_events_total{job="observability/vector-agent", pod="vector-agent-a", component_id="kubernetes", component_kind="sink"}'
+        values: "0+600x60"
+      - series: 'loki_distributor_lines_received_total{job="observability/loki"}'
+        values: "0+18000x60"
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: VectorSinkErrors
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: VectorAgentSinkStalled
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: LokiIngestStalled
+        exp_alerts: []
+
+  # One agent's sink stops delivering at t=20m while another stays healthy.
+  # Rate is computed over 10m, so it reaches <0.1 by ~t=30m; fires after
+  # `for: 15m`, i.e. by t=46m, and not at t=35m.
+  - name: one agent sink stalls
+    interval: 1m
+    input_series:
+      - series: 'vector_component_sent_events_total{job="observability/vector-agent", pod="vector-agent-a", component_id="kubernetes", component_kind="sink"}'
+        values: "0+600x20 12000+0x40"
+      - series: 'vector_component_sent_events_total{job="observability/vector-agent", pod="vector-agent-b", component_id="kubernetes", component_kind="sink"}'
+        values: "0+600x60"
+      - series: 'loki_distributor_lines_received_total{job="observability/loki"}'
+        values: "0+18000x60"
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: VectorAgentSinkStalled
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: VectorAgentSinkStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              pod: vector-agent-a
+            exp_annotations:
+              summary: vector-agent vector-agent-a is not shipping pod logs
+              description: |-
+                vector-agent vector-agent-a has delivered <0.1 events/s from
+                its `kubernetes` sink for 15m (0/s; every
+                agent normally ships >1.6/s). That node's pod logs are not
+                reaching the aggregator, the #16134 failure mode. Check the
+                agent logs, the vector-aggregator-app Service and its CNP, and
+                the sink address scheme.
+
+  # A trickle just under the floor (0.05/s) still counts as stalled.
+  - name: sink trickle below floor fires
+    interval: 1m
+    input_series:
+      - series: 'vector_component_sent_events_total{job="observability/vector-agent", pod="vector-agent-a", component_id="kubernetes", component_kind="sink"}'
+        values: "0+3x60"
+      - series: 'loki_distributor_lines_received_total{job="observability/loki"}'
+        values: "0+18000x60"
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: VectorAgentSinkStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              pod: vector-agent-a
+            exp_annotations:
+              summary: vector-agent vector-agent-a is not shipping pod logs
+              description: |-
+                vector-agent vector-agent-a has delivered <0.1 events/s from
+                its `kubernetes` sink for 15m (50m/s; every
+                agent normally ships >1.6/s). That node's pod logs are not
+                reaching the aggregator, the #16134 failure mode. Check the
+                agent logs, the vector-aggregator-app Service and its CNP, and
+                the sink address scheme.
+
+  # A sink starts erroring at t=10m (1 error/s). Fires after `for: 10m`.
+  - name: sink errors fire
+    interval: 1m
+    input_series:
+      - series: 'vector_component_errors_total{job="observability/vector-agent", pod="vector-agent-a", component_id="kubernetes", component_kind="sink", error_type="request_failed", stage="sending"}'
+        values: "_x10 0+60x50"
+      - series: 'vector_component_sent_events_total{job="observability/vector-agent", pod="vector-agent-a", component_id="kubernetes", component_kind="sink"}'
+        values: "0+600x60"
+      - series: 'loki_distributor_lines_received_total{job="observability/loki"}'
+        values: "0+18000x60"
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: VectorSinkErrors
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: VectorSinkErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              pod: vector-agent-a
+              component_id: kubernetes
+            exp_annotations:
+              summary: Vector sink kubernetes erroring on vector-agent-a
+              description: |-
+                vector-agent vector-agent-a sink kubernetes
+                has reported component errors for 10m
+                (1/s). Pod logs from that node may not be
+                reaching Loki. Check `kubectl -n observability logs vector-agent-a`
+                and the sink address/scheme in vector/agent/resources/vector.yaml.
+
+  # Source-side errors are not sink errors.
+  - name: source errors do not fire the sink alert
+    interval: 1m
+    input_series:
+      - series: 'vector_component_errors_total{job="observability/vector-agent", pod="vector-agent-a", component_id="kubernetes_source", component_kind="source"}'
+        values: "0+60x60"
+      - series: 'vector_component_sent_events_total{job="observability/vector-agent", pod="vector-agent-a", component_id="kubernetes", component_kind="sink"}'
+        values: "0+600x60"
+      - series: 'loki_distributor_lines_received_total{job="observability/loki"}'
+        values: "0+18000x60"
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: VectorSinkErrors
+        exp_alerts: []
+
+  # Loki ingest drops to 1 line/s at t=20m: fires critical.
+  - name: loki ingest collapse fires
+    interval: 1m
+    input_series:
+      - series: 'loki_distributor_lines_received_total{job="observability/loki"}'
+        values: "0+18000x20 360000+60x40"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LokiIngestStalled
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: LokiIngestStalled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: Loki log ingestion has collapsed
+              description: |-
+                Loki has received <10 log lines/s for 15m (normal floor is
+                ~266/s), or the metric is missing. Cluster-wide log loss: check
+                VectorSinkErrors / VectorAgentSinkStalled, the vector-aggregator
+                pod, and Loki itself (see observability_runbook.md, "Loki
+                ingestion stalled").
+
+  # Loki's metric disappears entirely (Loki down / scrape gone): fires
+  # through absent().
+  - name: loki metric absent fires
+    interval: 1m
+    input_series:
+      - series: 'vector_component_sent_events_total{job="observability/vector-agent", pod="vector-agent-a", component_id="kubernetes", component_kind="sink"}'
+        values: "0+600x60"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LokiIngestStalled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: observability/loki
+            exp_annotations:
+              summary: Loki log ingestion has collapsed
+              description: |-
+                Loki has received <10 log lines/s for 15m (normal floor is
+                ~266/s), or the metric is missing. Cluster-wide log loss: check
+                VectorSinkErrors / VectorAgentSinkStalled, the vector-aggregator
+                pod, and Loki itself (see observability_runbook.md, "Loki
+                ingestion stalled").

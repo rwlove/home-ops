@@ -33,13 +33,22 @@ model_list:
     litellm_params:
       model: ollama_chat/qwen2.5:7b
       api_base: http://ollama.ai.svc.cluster.local:11434
-      # The 7B's real context window. Ollama does NOT enforce this — given an
-      # oversized prompt it silently truncates to num_ctx and returns garbage.
-      # Declaring it here lets LiteLLM's pre-call check (enable_pre_call_checks
-      # below) REJECT an over-window prompt with ContextWindowExceededError
-      # instead of forwarding it to be silently truncated. See the fix note in
-      # router_settings.fallbacks.
-      max_input_tokens: 32768
+    # Input cap for the 7B as Ollama actually serves it. Ollama does NOT
+    # enforce a window: given an oversized prompt it silently truncates to
+    # num_ctx and returns garbage. Declaring the cap lets LiteLLM's pre-call
+    # check (enable_pre_call_checks below) REJECT an over-window prompt with
+    # ContextWindowExceededError instead. It must track OLLAMA_CONTEXT_LENGTH
+    # (8192, ollama helmrelease), which holds prompt AND output: 6144 leaves
+    # ~2k for the reply plus margin for LiteLLM's token count not matching
+    # qwen's tokenizer.
+    #
+    # It must sit under model_info. Until 2026-12-04 it was
+    # litellm_params.max_input_tokens: 32768, which litellm 1.110.4's pre-call
+    # check ignores (tested: even a 40k-token prompt was forwarded), so the
+    # guard never fired and over-window prompts pinned the P40 until the 600s
+    # timeout. See the fix note in router_settings.fallbacks.
+    model_info:
+      max_input_tokens: 6144
   - model_name: fast
     litellm_params:
       model: ollama_chat/qwen2.5:7b
@@ -85,17 +94,17 @@ router_settings:
   # Strict primary -> fallback (not load-balancing): `strong` always tries the Spark
   # 35B first and only uses Ollama if it errors; `fast` is the inverse.
   #
-  # FAIL-CLEAN ON OVERFLOW (2026-09-29): `strong-fallback` (qwen2.5:7b, 32k window)
+  # FAIL-CLEAN ON OVERFLOW (2026-09-29): `strong-fallback` (qwen2.5:7b, 8k num_ctx)
   # cannot hold an over-131k prompt any more than the 35B can. Before this change,
   # when a heavy operator persona overflowed the 35B's 131072-token window, the
   # `strong` chain fell back to the 7B, which SILENTLY TRUNCATED to num_ctx and
   # returned garbage — the agent then looped/emitted malformed output and was
   # SIGKILLed at the cron's 600s deadline (KubeJobFailed, no useful logs). With
-  # `enable_pre_call_checks` + the 7B's `max_input_tokens: 32768`, an over-window
+  # `enable_pre_call_checks` + the 7B's `max_input_tokens` cap, an over-window
   # prompt now raises ContextWindowExceededError at the fallback instead of being
   # truncated: the run fails with a diagnosable error, not silent garbage. The
   # fallback is DELIBERATELY KEPT in the chain — for a genuine Spark/vLLM outage
-  # with a normal-sized (sub-32k) request it still serves degraded on the 7B,
+  # with a normal-sized (under-cap) request it still serves degraded on the 7B,
   # which is the whole point of the failover. The real fix for the overflow is
   # trimming the persona tool footprint (see the kagent agent-*.yaml trims in the
   # same PR); this change just makes the failure mode honest if a persona ever

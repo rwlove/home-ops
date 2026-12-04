@@ -53,6 +53,13 @@ spec:
               # https://github.com/ollama/ollama/blob/main/docs/faq.md#how-can-i-set-the-quantization-type-for-the-kv-cache
               OLLAMA_KV_CACHE_TYPE: q8_0
               OLLAMA_FLASH_ATTENTION: 1
+              # Local-only: no Ollama Cloud. With cloud on (the default), the
+              # server polls ollama.com every ~4-5h, and a `*-cloud` model
+              # request could proxy prompts off-network if the instance were
+              # ever signed in. This server has no auth and `OLLAMA_ORIGINS: *`,
+              # so that path stays closed (HOMELAB-SPEC L2 #1). The egress
+              # allowlist below no longer includes ollama.com.
+              OLLAMA_NO_CLOUD: 1
               # ROOT CAUSE of the 2026-09-01 OOMKills (exit 137, ~every 1.5d):
               # ollama has NO ollama-level cache cap, but each per-model
               # llama-server runner is a llama.cpp binary that reads
@@ -315,8 +322,6 @@ spec:
           #   dd20bb891979d25aebc8bec07b2b3bbc.r2.cloudflarestorage.com
           #                        (Ollama's R2 bucket, matched exactly so
           #                        the rule doesn't admit every R2 bucket)
-          #   ollama.com           polled every ~4-5h while Ollama Cloud is
-          #                        enabled (the server default)
           # All six stored models are registry.ollama.ai/library/*, and
           # these were the only external names in 14 days of Hubble DNS
           # metrics (re-audited 2026-12-04). An `hf.co/...` pull needs the
@@ -327,7 +332,6 @@ spec:
           - toFQDNs:
               - matchName: registry.ollama.ai
               - matchName: dd20bb891979d25aebc8bec07b2b3bbc.r2.cloudflarestorage.com
-              - matchName: ollama.com
             toPorts:
               - ports:
                   - port: "443"

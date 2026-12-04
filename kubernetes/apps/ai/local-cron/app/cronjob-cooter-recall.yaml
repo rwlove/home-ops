@@ -79,6 +79,7 @@ spec:
                     | jq -r '.[] | [((.year // .Year)|tostring), (.make // .Make), (.model // .Model)] | @tsv' \
                     > /tmp/fleet.tsv
                   : > /tmp/findings.txt
+                  FAILED=0
 
                   TAB="$$(printf '\t')"
                   while IFS="$$TAB" read -r YEAR MAKE MODEL; do
@@ -90,6 +91,7 @@ spec:
                           --data-urlencode "model=$$MODEL" \
                           --data-urlencode "modelYear=$$YEAR")" || {
                       echo "WARN: NHTSA query failed for $$YEAR $$MAKE $$MODEL"
+                      FAILED=$$((FAILED+1))
                       continue
                     }
                     # Campaigns whose ReportReceivedDate (DD/MM/YYYY) is within
@@ -109,6 +111,14 @@ spec:
                   done < /tmp/fleet.tsv
 
                   echo "----- cooter recall watch ($$N vehicles, last $$WINDOW days) -----"
+                  # A failed lookup must not read as "no recalls". With nothing
+                  # to report, fail the run (OnFailure retries; KubeJobFailed if
+                  # it persists). With findings, mail them and note the gap
+                  # instead, so a retry can't send a duplicate email.
+                  if [ "$$FAILED" -gt 0 ] && [ ! -s /tmp/findings.txt ]; then
+                    echo "FATAL: $$FAILED of $$N NHTSA lookups failed; recall status unknown"
+                    exit 1
+                  fi
                   if [ ! -s /tmp/findings.txt ]; then
                     echo "ALL CLEAR — no recalls reported in the last $$WINDOW days; no email sent"
                     exit 0
@@ -121,6 +131,10 @@ spec:
                   # jq -n escapes the field values safely.
                   BODY="$$(printf 'New/recent recall campaigns (last %s days):\n\n%s' \
                           "$$WINDOW" "$$(cat /tmp/findings.txt)")"
+                  if [ "$$FAILED" -gt 0 ]; then
+                    BODY="$$(printf '%s\n\n(%s vehicle lookup(s) failed this run, so their recall status is unknown.)' \
+                            "$$BODY" "$$FAILED")"
+                  fi
                   REQ="$$(jq -n --arg s "cooter recall watch $${DAY}" --arg b "$$BODY" --arg a "cooter" \
                             '{subject:$$s, body:$$b, agent:$$a}')"
                   HTTP="$$(curl -sS --max-time 30 -o /tmp/send.out -w '%{http_code}' \

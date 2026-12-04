@@ -47,14 +47,21 @@ spec:
           - name: severity
             value: critical
             matchType: "="
-      # Alertmanager delivery failures (added 2026-12-04). These fire on the
-      # root pushover receiver, so a broken Pushover path couldn't report
-      # itself. `continue: true` also sends them to email, an independent
-      # egress path (smtp-relay -> Mailgun), and they still fall through to
-      # pushover as before. Pushover egress is a single FQDN rule
-      # (cnp-allow.yaml), so this is its out-of-band alarm.
+      # Alertmanager delivery failures (added 2026-12-04). On Pushover alone,
+      # a broken Pushover path couldn't report itself, so these go to email
+      # too, an independent egress path (smtp-relay -> Mailgun). Pushover
+      # egress is a single FQDN rule (cnp-allow.yaml), so email is its
+      # out-of-band alarm. Two routes, not one: Alertmanager only uses the
+      # root receiver when NO child route matches, and a `continue: true`
+      # match counts. So the pushover leg must be explicit. Check with
+      # `amtool config routes test` (expect email + pushover).
       - receiver: "email"
         continue: true
+        matchers:
+          - name: alertname
+            value: AlertmanagerFailedToSendAlerts|AlertmanagerClusterFailedToSendAlerts
+            matchType: "=~"
+      - receiver: "pushover"
         matchers:
           - name: alertname
             value: AlertmanagerFailedToSendAlerts|AlertmanagerClusterFailedToSendAlerts

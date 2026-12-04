@@ -42,15 +42,16 @@ spec:
     # below — bumping the cap without real requests just dogpiles one node.
     maxRunners: 16
 
+    # The work dir is an emptyDir (template.spec.volumes below), not the chart's
+    # default kubernetesModeWorkVolumeClaim. That claim was an openebs-hostpath
+    # PVC (WaitForFirstConsumer), so each runner's PV pinned it to whichever node
+    # it first landed on; when that node filled, the runner sat Pending and CI
+    # queued silently (2026-11-23). An emptyDir follows the pod. Caveat:
+    # kubernetes mode shares the work volume with separate job pods for
+    # `container:`/`services:` jobs — an emptyDir can't be shared across pods, so
+    # adding such a job here needs containerMode.type: kubernetes-novolume.
     containerMode:
       type: kubernetes
-      kubernetesModeWorkVolumeClaim:
-        accessModes:
-          - ReadWriteOnce
-        storageClassName: openebs-hostpath
-        resources:
-          requests:
-            storage: 25Gi
 
     controllerServiceAccount:
       name: actions-runner-controller
@@ -106,6 +107,13 @@ spec:
               limits:
                 cpu: "2"
                 memory: 2Gi
+        volumes:
+          # Genuine scratch (storage rule 6): checkout + lint/docs build, wiped
+          # with the ephemeral runner. Bounded so a runaway job can't fill the
+          # node's root filesystem (evicts the runner instead).
+          - name: work
+            emptyDir:
+              sizeLimit: 25Gi
 
   valuesFrom:
     - kind: Secret

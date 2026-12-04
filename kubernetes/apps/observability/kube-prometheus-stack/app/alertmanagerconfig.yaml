@@ -47,6 +47,18 @@ spec:
           - name: severity
             value: critical
             matchType: "="
+      # Alertmanager delivery failures (added 2026-12-04). These fire on the
+      # root pushover receiver, so a broken Pushover path couldn't report
+      # itself. `continue: true` also sends them to email, an independent
+      # egress path (smtp-relay -> Mailgun), and they still fall through to
+      # pushover as before. Pushover egress is a single FQDN rule
+      # (cnp-allow.yaml), so this is its out-of-band alarm.
+      - receiver: "email"
+        continue: true
+        matchers:
+          - name: alertname
+            value: AlertmanagerFailedToSendAlerts|AlertmanagerClusterFailedToSendAlerts
+            matchType: "=~"
       # Local-watcher / agent-ops health + dead-man's-switch alerts
       # (Rob-approved 2026-10-03). All five are `severity: warning` —
       # non-paging by design — so route them to email instead of

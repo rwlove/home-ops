@@ -67,6 +67,14 @@ bash rolling-upgrade.sh          # runs in the foreground; long — background i
 - **Stalled replica rebuild** (progress frozen, 0 MB/s) when the rebuild source
   was on an evicted node → **delete the stuck replica** to re-rebuild from a
   healthy one.
+- **Stale operator kubeconfig:** `kubeadm upgrade` renews `admin.conf` on the
+  masters, but not the `~/.kube/config` copy `init/create-cluster.sh` pulled at
+  bring-up. That copy expires one year after bring-up and
+  `KubeClientCertificateExpiration` fires about 7 days before. After the final
+  verify, `refresh_kubeconfig` re-pulls master1's `admin.conf`, checks it
+  against `/readyz`, then swaps it in and keeps the old file as
+  `config.pre-<version>.bak`. If the copy fails, it prints a WARN and leaves the
+  existing kubeconfig in place.
 - **GPU/containerd appliance (DGX):** driver is firmware-coupled — do **not**
   let a blanket `apt upgrade` move it. Hold the driver + kernel packages;
   upgrade k8s only; handle driver currency via the vendor tool separately.

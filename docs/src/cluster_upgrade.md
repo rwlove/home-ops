@@ -743,6 +743,12 @@ longer than necessary.
 - Flux reconciled: `flux get all -A | grep -v True`
 - `ceph -s` is `HEALTH_OK`
 - Run `tools/etcd-defrag.sh` (etcd grew during the upgrade)
+- **Laptop kubeconfig is fresh.** `kubeadm upgrade` renews `admin.conf` on the
+  masters but not the laptop's `~/.kube/config` copy. That copy expires one year
+  after it was pulled, and `KubeClientCertificateExpiration` fires about 7 days
+  before. `tools/cluster-upgrade/rolling-upgrade.sh` re-pulls it at the end. After a
+  manual upgrade, re-pull it yourself:
+  `scp root@master1.${SECRET_DOMAIN}:/etc/kubernetes/admin.conf ~/.kube/config.new && kubectl --kubeconfig ~/.kube/config.new get --raw /readyz && mv ~/.kube/config.new ~/.kube/config`
 - **Resume descheduler**: `git revert <disable-descheduler sha>` and
   push. Same for any hardware-pinned `disable-<app>` commits made
   along the way.

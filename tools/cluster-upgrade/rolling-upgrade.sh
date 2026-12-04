@@ -41,6 +41,9 @@
 #   - A replica rebuilding from a source on an evicted node stalls (progress
 #     frozen, 0 MBps). Delete the stuck replica so it re-rebuilds from a healthy
 #     one. longhorn_clear_node avoids this by deleting, not rebuilding.
+#   - kubeadm renews admin.conf on the masters but not the operator's
+#     ~/.kube/config copy, which then expires 1 year after bring-up.
+#     refresh_kubeconfig re-pulls it after the final verify.
 # ============================================================================
 set -uo pipefail
 : "${SECRET_DOMAIN:?export SECRET_DOMAIN=your.cluster.domain}"
@@ -214,6 +217,25 @@ upgrade_master_light(){ # control-plane node with no OSD/mon/CNPG/Longhorn workl
   echo ">>> [$(ts)] MASTER $m DONE"
 }
 
+refresh_kubeconfig(){ # re-pull $KHOST's admin.conf to this host's ~/.kube/config (the copy init/create-cluster.sh made).
+  # kubeadm upgrade renews admin.conf on the masters but never this copy, so it ages out 1 year after bring-up
+  # (KubeClientCertificateExpiration fires ~7d before). The upgrade is already done here, so a failure WARNs
+  # and leaves the existing kubeconfig untouched instead of die()ing.
+  local cfg="$HOME/.kube/config" new="$HOME/.kube/config.new" exp
+  mkdir -p "$HOME/.kube"
+  if ! scp -q -o ConnectTimeout=8 -o BatchMode=yes "root@$KHOST.$D:/etc/kubernetes/admin.conf" "$new"; then
+    rm -f "$new"; echo "!!!!! WARN: could not copy admin.conf from $KHOST - $cfg NOT refreshed !!!!!"; return 0
+  fi
+  chmod 600 "$new"
+  if ! kubectl --kubeconfig "$new" get --raw /readyz >/dev/null 2>&1; then
+    rm -f "$new"; echo "!!!!! WARN: admin.conf from $KHOST failed /readyz - $cfg NOT refreshed !!!!!"; return 0
+  fi
+  [ -f "$cfg" ] && cp -p "$cfg" "$HOME/.kube/config.pre-$VER.bak"
+  mv "$new" "$cfg"
+  exp=$(kubectl --kubeconfig "$cfg" config view --raw -o jsonpath='{.users[0].user.client-certificate-data}' | base64 -d | openssl x509 -noout -enddate 2>/dev/null)
+  echo "  [$(ts)] $cfg refreshed from $KHOST (client cert ${exp:-expiry unknown})"
+}
+
 upgrade_worker(){ # $1 short, $2 optional dnf exclude
   local w=$1 excl="${2:-}"; echo ">>> [$(ts)] WORKER $w"
   already_done $w && { echo "  [$(ts)] $w already $VER, ensuring uncordoned"; kc uncordon $w.$D >/dev/null 2>&1; longhorn_restore $w; return 0; }
@@ -250,4 +272,5 @@ echo "########## FINAL VERIFY $(ts) ##########"
 KHOST=master1; ETCDHOST=master1
 kc get nodes -o custom-columns=NAME:.metadata.name,STATUS:.status.conditions[-1].type,VERSION:.status.nodeInfo.kubeletVersion --no-headers 2>/dev/null
 ceph_gate none; longhorn_wait_healthy; verify_quorum
+refresh_kubeconfig
 echo "########## ROLLING UPGRADE COMPLETE $(ts) — restore Longhorn settings + resume descheduler (Phase 5) ##########"

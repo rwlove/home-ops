@@ -3757,6 +3757,12 @@ longer than necessary.</p>
 <li>Flux reconciled: <code>flux get all -A | grep -v True</code></li>
 <li><code>ceph -s</code> is <code>HEALTH_OK</code></li>
 <li>Run <code>tools/etcd-defrag.sh</code> (etcd grew during the upgrade)</li>
+<li><strong>Laptop kubeconfig is fresh.</strong> <code>kubeadm upgrade</code> renews <code>admin.conf</code> on the
+  masters but not the laptop's <code>~/.kube/config</code> copy. That copy expires one year
+  after it was pulled, and <code>KubeClientCertificateExpiration</code> fires about 7 days
+  before. <code>tools/cluster-upgrade/rolling-upgrade.sh</code> re-pulls it at the end. After a
+  manual upgrade, re-pull it yourself:
+  <code>scp root@master1.${SECRET_DOMAIN}:/etc/kubernetes/admin.conf ~/.kube/config.new &amp;&amp; kubectl --kubeconfig ~/.kube/config.new get --raw /readyz &amp;&amp; mv ~/.kube/config.new ~/.kube/config</code></li>
 <li><strong>Resume descheduler</strong>: <code>git revert &lt;disable-descheduler sha&gt;</code> and
   push. Same for any hardware-pinned <code>disable-&lt;app&gt;</code> commits made
   along the way.</li>

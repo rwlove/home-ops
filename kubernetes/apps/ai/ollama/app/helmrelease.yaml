@@ -311,21 +311,23 @@ spec:
         egress:
           # Model registry — ollama pulls model blobs on first invocation
           # (`ollama pull <model>`) and on Modelfile changes.
-          # Intended endpoints:
-          #   - ollama.com, registry.ollama.ai, *.ollama.ai (canonical)
-          #   - *.cloudflarestorage.com (R2 blob host, e.g.
-          #     dd20bb891979d25aebc8bec07b2b3bbc.r2.cloudflarestorage.com)
-          #   - huggingface.co, *.huggingface.co, cdn-lfs.huggingface.co
-          #
-          # The ollama.* family is canonical-only (no CNAME chain) and
-          # matchPattern silently fails on it (per memory
-          # project_cilium_matchpattern_fqdn_limits.md). Since we'd have
-          # to fall back to toEntities:[world]+443 to cover those, the
-          # whole rule collapses to world:443 — adding matchPattern allows
-          # for the CNAME-fronted ones (HF, R2) would be redundant
-          # (world:443 already covers them). Matches the precedent in
-          # PRs #11498/#11512/#11517/#11533.
-          - toEntities: [world]
+          #   registry.ollama.ai   manifests; blob requests 307-redirect to
+          #   dd20bb891979d25aebc8bec07b2b3bbc.r2.cloudflarestorage.com
+          #                        (Ollama's R2 bucket, matched exactly so
+          #                        the rule doesn't admit every R2 bucket)
+          #   ollama.com           polled every ~4-5h while Ollama Cloud is
+          #                        enabled (the server default)
+          # All six stored models are registry.ollama.ai/library/*, and
+          # these were the only external names in 14 days of Hubble DNS
+          # metrics (re-audited 2026-12-04). An `hf.co/...` pull needs the
+          # HuggingFace hosts added here first; a pull fails loudly at the
+          # client. toFQDNs binds on the queried name now that CoreDNS
+          # autopath is off (#12482); DNS visibility comes from the baseline
+          # allow-dns policy.
+          - toFQDNs:
+              - matchName: registry.ollama.ai
+              - matchName: dd20bb891979d25aebc8bec07b2b3bbc.r2.cloudflarestorage.com
+              - matchName: ollama.com
             toPorts:
               - ports:
                   - port: "443"

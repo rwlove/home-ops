@@ -148,12 +148,14 @@ spec:
               - ports:
                   - port: "6052"
                     protocol: TCP
-          # get_esphome_schema downloads the component schema zip from GitHub
-          # releases (github.com → codeload / objects.githubusercontent.com), which
-          # are A-only FQDNs where Cilium toFQDNs.matchPattern silently fails — use
-          # world:443, same rationale as the github-mcp CNP.
-          - toEntities:
-              - world
+          # get_esphome_schema downloads schema.zip from GitHub releases:
+          # github.com 302s to release-assets.githubusercontent.com. The asset
+          # host has moved before, so keep the one-label wildcard. toFQDNs
+          # binds on the queried name now that CoreDNS autopath is off
+          # (#12482); DNS visibility comes from the baseline allow-dns policy.
+          - toFQDNs:
+              - matchName: github.com
+              - matchPattern: "*.githubusercontent.com"
             toPorts:
               - ports:
                   - port: "443"

@@ -288,13 +288,14 @@ spec:
                     protocol: TCP
           # tiktoken downloads its BPE vocab (o200k_base) from
           # openaipublic.blob.core.windows.net on first startup, or LightRAG
-          # CrashLoops at import. Azure blob is an A-record FQDN where Cilium's
-          # toFQDNs.matchPattern silently fails (see
-          # project_cilium_matchpattern_fqdn_limits.md), so world:443 per the
-          # github-mcp / khoj precedent. The vocab is cached to the data PVC
+          # CrashLoops at import. The vocab is cached to the data PVC
           # (TIKTOKEN_CACHE_DIR) so this fires once, not every cold start.
-          - toEntities:
-              - world
+          # toFQDNs binds on the queried name now that CoreDNS autopath is off
+          # (#12482); the blob host CNAMEs into Azure storage, and matching the
+          # queried name is enough. DNS visibility comes from the baseline
+          # allow-dns policy.
+          - toFQDNs:
+              - matchName: openaipublic.blob.core.windows.net
             toPorts:
               - ports:
                   - port: "443"

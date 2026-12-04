@@ -119,21 +119,14 @@ spec:
           egress: false
           ingress: false
         egress:
-          # External: clones github.com/recyclarr/config-templates (trash-guides
-          # JSON snapshots) at the start of each `recyclarr sync` run; also
-          # fetches raw content from raw./codeload./objects.githubusercontent.com.
-          #
-          # github.com, *.github.com subdomains, and *.githubusercontent.com
-          # subdomains all resolve to A-records only (no CNAME chain). Cilium
-          # 1.19's toFQDNs.matchPattern only walks one label per `.*` and
-          # follows CNAME canonical names — so wildcards and bare
-          # matchPatterns against these A-only zones are inert. Coverage is
-          # provided by the toEntities: [world]:443 rule below.
-          #
-          # See project_cilium_matchpattern_fqdn_limits.md for the cluster-
-          # wide audit.
-          - toEntities:
-              - world
+          # External: the daily profile sync clones/fetches its guide and
+          # template repos from github.com over HTTPS (git smart-HTTP, no
+          # redirect). Only github.com was queried across 14 runs (re-audited
+          # 2026-12-04). toFQDNs binds on the queried name now that CoreDNS
+          # autopath is off (#12482); DNS visibility comes from the baseline
+          # allow-dns policy.
+          - toFQDNs:
+              - matchName: github.com
             toPorts:
               - ports:
                   - port: "443"

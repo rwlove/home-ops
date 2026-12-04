@@ -1648,6 +1648,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#status-update-2026-12-04-prevention-is-back-on-the-table" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Status update (2026-12-04): prevention is back on the table
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#implementation-notes-2026-05-18" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2582,6 +2593,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#status-update-2026-12-04-prevention-is-back-on-the-table" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Status update (2026-12-04): prevention is back on the table
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#implementation-notes-2026-05-18" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2854,7 +2876,46 @@
 (approach E) live; per-app narrowing (approach F) is opportunistic and
 ongoing. Tier 3 of the network security roadmap.
 Owner: home-ops
-Last updated: 2026-05-18</p>
+Last updated: 2026-12-04</p>
+<h2 id="status-update-2026-12-04-prevention-is-back-on-the-table">Status update (2026-12-04): prevention is back on the table<a class="headerlink" href="#status-update-2026-12-04-prevention-is-back-on-the-table" title="Permanent link">&para;</a></h2>
+<p>The premise behind approach E, that <code>toFQDNs.matchPattern</code> silently fails
+on canonical FQDNs, turned out to be a CoreDNS problem, not a Cilium one.
+CoreDNS <code>autopath @kubernetes</code> answered the search-expanded query, so
+Cilium's DNS proxy never saw the canonical name. Autopath was removed in
+June 2026 (#12482). Since then, <code>toFQDNs</code> <code>matchName</code> and <code>matchPattern</code>
+bind on the queried name, and DNS visibility comes from the baseline
+<code>allow-dns</code> policy.</p>
+<p>A narrowing pass on 2026-12-03/04 (the follow-up to #13642) replaced most
+of the <code>world</code> egress rules that carried the old rationale. Each one was
+sized from 14 days of <code>hubble_dns_queries_total{source_namespace,source_pod,query}</code>
+(the <code>labelsContext</code> added under Implementation notes below makes this
+possible) and validated after merge from the app's own policy identity:</p>
+<ul>
+<li><strong>FQDN allowlists:</strong> the ARC controller (#16633), lightrag and
+  lightrag-finance (#16651), github-mcp and esphome-mcp (#16652), the media
+  profile sync (#16653), jellyfin (#16655), vector's geoipupdate (#16657),
+  Alertmanager's Pushover path (#16659), Windmill (#16660), local-cron
+  (#16662), ollama (#16663).</li>
+<li><strong>cert-manager (#16661):</strong> FQDNs for ACME and the Cloudflare API, plus
+  <code>toCIDR</code> for the DNS-01 self-check, which is DoH to IP literals.</li>
+<li><strong>Prometheus (#16657):</strong> <code>toCIDR</code> /32s for the three off-cluster
+  node-exporters.</li>
+<li><strong>Longhorn (#16656):</strong> the dead telemetry rule was removed.</li>
+<li><strong>Kept on <code>world</code> on purpose:</strong> khoj (#16632), whose web reading fetches
+  arbitrary result URLs.</li>
+</ul>
+<p>Approach E's detection stays in place. Every pod's DNS query still goes
+through the proxy, so novel-destination alerting covers whatever remains
+broad. Paging-path changes got an out-of-band alarm in the same pass:
+Alertmanager delivery failures also go to email (#16659, #16664), and
+smtp-relay has a stuck-queue alert (#16666).</p>
+<p>Rules of thumb for new policies:</p>
+<ul>
+<li><code>toFQDNs</code> (<code>matchName</code> first) for internet names.</li>
+<li><code>toCIDR</code> for fixed LAN hosts and IP-literal destinations.</li>
+<li><code>world</code> only for genuinely open-ended destinations, with the reason in
+  the comment.</li>
+</ul>
 <h2 id="implementation-notes-2026-05-18">Implementation notes (2026-05-18)<a class="headerlink" href="#implementation-notes-2026-05-18" title="Permanent link">&para;</a></h2>
 <p>The Hubble metrics in this cluster don't expose what the original
 design assumed:</p>

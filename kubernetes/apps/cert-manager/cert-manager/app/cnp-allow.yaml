@@ -25,14 +25,25 @@ spec:
     # ./issuers/letsencrypt-production.yaml + letsencrypt-staging.yaml,
     # both use the cloudflare DNS-01 solver against `cloudflare-token-secret`).
     #
-    # acme-v02.api.letsencrypt.org, acme-staging-v02.api.letsencrypt.org,
-    # and api.cloudflare.com are canonical FQDNs (no CNAME chain). Cilium
-    # 1.19 matchPattern silently fails for canonical FQDNs going through
-    # K8s DNS search-domain augmentation — see memory
-    # project_cilium_matchpattern_fqdn_limits.md. Use toEntities:world +
-    # port:443, the broad-but-reliable pattern matching PRs
-    # #11498/#11512/#11517/#11533.
-    - toEntities: [world]
+    # toFQDNs binds on the queried name now that CoreDNS autopath is off
+    # (#12482); DNS visibility comes from the baseline allow-dns policy.
+    # Observed over 14 days (re-audited 2026-12-04): exactly these three.
+    - toFQDNs:
+        - matchName: acme-v02.api.letsencrypt.org
+        - matchName: acme-staging-v02.api.letsencrypt.org
+        - matchName: api.cloudflare.com
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+    # DNS-01 propagation self-check: DNS-over-HTTPS to IP literals
+    # (values.yaml dns01RecursiveNameservers, with ...Only=true). There's no
+    # DNS lookup, so toFQDNs can't match it. Keep these in sync with
+    # values.yaml. Without this rule, issuance stalls silently at the
+    # self-check.
+    - toCIDR:
+        - 1.1.1.1/32
+        - 1.0.0.1/32
       toPorts:
         - ports:
             - port: "443"

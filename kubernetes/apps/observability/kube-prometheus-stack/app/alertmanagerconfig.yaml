@@ -35,9 +35,10 @@ spec:
       # Additive enrichment (Rob-approved 2026-09-25, a knowing override of the
       # 2026-07-06 enrichment removal noted below). Forward FIRING criticals to
       # the in-cluster kagent observability-operator via the alert-agent-bridge
-      # webhook. `continue: true` keeps evaluation going so the alert STILL
-      # falls through to the root pushover receiver and pages exactly as before
-      # — the bridge note is a parallel, priority-0 enrichment, never a
+      # webhook. `continue: true` keeps evaluation going, and the catch-all
+      # pushover route at the END of this list pages exactly as before (a
+      # continue match alone would NOT reach the root receiver; see there).
+      # The bridge note is a parallel, priority-0 enrichment, never a
       # replacement for the page. Placed AFTER the null routes so Watchdog /
       # InfoInhibitor / KubePodPendingBrief terminate first and are never
       # forwarded. Scoped to severity=critical to bound enrichment volume.
@@ -51,17 +52,10 @@ spec:
       # a broken Pushover path couldn't report itself, so these go to email
       # too, an independent egress path (smtp-relay -> Mailgun). Pushover
       # egress is a single FQDN rule (cnp-allow.yaml), so email is its
-      # out-of-band alarm. Two routes, not one: Alertmanager only uses the
-      # root receiver when NO child route matches, and a `continue: true`
-      # match counts. So the pushover leg must be explicit. Check with
-      # `amtool config routes test` (expect email + pushover).
+      # out-of-band alarm. They still page through the catch-all pushover
+      # route at the end of this list.
       - receiver: "email"
         continue: true
-        matchers:
-          - name: alertname
-            value: AlertmanagerFailedToSendAlerts|AlertmanagerClusterFailedToSendAlerts
-            matchType: "=~"
-      - receiver: "pushover"
         matchers:
           - name: alertname
             value: AlertmanagerFailedToSendAlerts|AlertmanagerClusterFailedToSendAlerts
@@ -128,9 +122,8 @@ spec:
       # alerts — it exists to validate the receiver/CNP/secret plumbing
       # without putting a single alert through the live path. `continue:
       # true` so that whenever a rule DOES opt in (by adding
-      # `queue: agent-ops` to its labels), the alert still falls through to
-      # root `pushover` / the email route above and pages/notifies exactly
-      # as it does today — this is a parallel ingestion hook, never a
+      # `queue: agent-ops` to its labels), the alert still reaches the
+      # catch-all pushover route below and pages exactly as it does today — this is a parallel ingestion hook, never a
       # replacement for the human-facing notification. sendResolved:false
       # on the receiver (see below) — ingest firing onset only, not clears.
       # To opt an alert in: add `labels: {queue: agent-ops}` to its
@@ -143,10 +136,23 @@ spec:
           - name: queue
             value: agent-ops
             matchType: "="
+      # Catch-all pushover (added 2026-12-04, Rob-approved). Alertmanager
+      # uses the root receiver only when NO child route matches, and a
+      # `continue: true` match counts. Without this, anything matched only
+      # by the continue routes above never paged: every severity=critical
+      # (agent-bridge), Alertmanager*FailedToSendAlerts (email) and
+      # queue=agent-ops. Anything a terminal route above already handled
+      # (null, the email list) never gets here. Keep this LAST, and check
+      # routing edits with `amtool config routes test`.
+      - receiver: "pushover"
+        matchers:
+          - name: alertname
+            value: ".+"
+            matchType: "=~"
   # Routing is by ALERTNAME, not by severity. The routes above are the
   # only suppression/redirection: everything else — critical, warning,
-  # and info alike — falls through to the root `pushover` receiver and
-  # notifies. If you want an alert to page, no severity label change is
+  # and info alike — reaches `pushover` (the root receiver, or the catch-all
+  # route when a continue route also matched) and notifies. If you want an alert to page, no severity label change is
   # needed; if you want one silenced, add an alertname route here; if you
   # want one redirected to a non-paging channel, add it to the email
   # route's regex above (or a new receiver, following the same shape).

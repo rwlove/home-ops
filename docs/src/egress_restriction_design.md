@@ -4,7 +4,49 @@ Status: **Phases 1–3 implemented 2026-05-18.** Detection-first hybrid
 (approach E) live; per-app narrowing (approach F) is opportunistic and
 ongoing. Tier 3 of the network security roadmap.
 Owner: home-ops
-Last updated: 2026-05-18
+Last updated: 2026-12-04
+
+## Status update (2026-12-04): prevention is back on the table
+
+The premise behind approach E, that `toFQDNs.matchPattern` silently fails
+on canonical FQDNs, turned out to be a CoreDNS problem, not a Cilium one.
+CoreDNS `autopath @kubernetes` answered the search-expanded query, so
+Cilium's DNS proxy never saw the canonical name. Autopath was removed in
+June 2026 (#12482). Since then, `toFQDNs` `matchName` and `matchPattern`
+bind on the queried name, and DNS visibility comes from the baseline
+`allow-dns` policy.
+
+A narrowing pass on 2026-12-03/04 (the follow-up to #13642) replaced most
+of the `world` egress rules that carried the old rationale. Each one was
+sized from 14 days of `hubble_dns_queries_total{source_namespace,source_pod,query}`
+(the `labelsContext` added under Implementation notes below makes this
+possible) and validated after merge from the app's own policy identity:
+
+- **FQDN allowlists:** the ARC controller (#16633), lightrag and
+  lightrag-finance (#16651), github-mcp and esphome-mcp (#16652), the media
+  profile sync (#16653), jellyfin (#16655), vector's geoipupdate (#16657),
+  Alertmanager's Pushover path (#16659), Windmill (#16660), local-cron
+  (#16662), ollama (#16663).
+- **cert-manager (#16661):** FQDNs for ACME and the Cloudflare API, plus
+  `toCIDR` for the DNS-01 self-check, which is DoH to IP literals.
+- **Prometheus (#16657):** `toCIDR` /32s for the three off-cluster
+  node-exporters.
+- **Longhorn (#16656):** the dead telemetry rule was removed.
+- **Kept on `world` on purpose:** khoj (#16632), whose web reading fetches
+  arbitrary result URLs.
+
+Approach E's detection stays in place. Every pod's DNS query still goes
+through the proxy, so novel-destination alerting covers whatever remains
+broad. Paging-path changes got an out-of-band alarm in the same pass:
+Alertmanager delivery failures also go to email (#16659, #16664), and
+smtp-relay has a stuck-queue alert (#16666).
+
+Rules of thumb for new policies:
+
+- `toFQDNs` (`matchName` first) for internet names.
+- `toCIDR` for fixed LAN hosts and IP-literal destinations.
+- `world` only for genuinely open-ended destinations, with the reason in
+  the comment.
 
 ## Implementation notes (2026-05-18)
 

@@ -248,6 +248,11 @@ from an idealized in-cluster path that bypasses the failure mode.
   s3.${SECRET_DOMAIN}, etc.) the K8s search-domain augmentation
   makes matchPattern silently fail. Use `toEntities: [world] + port`
   instead. Audited and fixed across 8 namespaces in PRs #11535–11542.
+  **Superseded:** the real cause was CoreDNS `autopath @kubernetes`,
+  removed in #12482 (June 2026). With autopath off, use `toFQDNs` for
+  internet names, `toCIDR` for fixed LAN or IP-literal targets, and `world`
+  only for open-ended destinations. See the 2026-12-04 status update in
+  `egress_restriction_design.md`.
 - **`policy-audit-mode: enabled` in cilium-config disables policy
   enforcement entirely WITHOUT capturing audit verdicts** in Cilium
   1.19 with this stack. Don't use as a discovery mechanism. Use

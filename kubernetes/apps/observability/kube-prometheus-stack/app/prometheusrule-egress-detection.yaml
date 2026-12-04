@@ -9,14 +9,14 @@ spec:
     # Egress detection-first hardening per
     # docs/src/egress_restriction_design.md (approach E + F).
     #
-    # The cluster's CNP posture is `toEntities: [world]` on ~50 of 51
-    # rules — every workload that needs any outbound HTTPS today can
-    # exfiltrate anywhere on 443. The design recommends detection
-    # rather than prevention because Cilium 1.19's matchPattern
-    # silently fails on canonical FQDNs (memory:
-    # project_cilium_matchpattern_fqdn_limits.md), and the 2026-05-18
-    # rollback established that any control that fails silently is
-    # operationally unacceptable.
+    # When this shipped, ~50 of 51 CNP egress rules were
+    # `toEntities: [world]`, because toFQDNs appeared to fail silently on
+    # canonical FQDNs, so the design chose detection over prevention. That
+    # failure was CoreDNS autopath (removed in #12482). The 2026-12
+    # narrowing pass turned most of those rules into FQDN/CIDR
+    # allowlists (see the status update in the design doc). Detection
+    # still matters: DNS queries go through the proxy whatever the L3
+    # rule says, so these alerts cover what remains broad.
     #
     # Source metric for Phase 1+2: `hubble_dns_queries_total` enriched
     # with `labelsContext=source_namespace,source_pod` (added in

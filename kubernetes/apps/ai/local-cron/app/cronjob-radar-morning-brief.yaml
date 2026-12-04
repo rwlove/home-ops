@@ -12,14 +12,14 @@ spec:
   # (observability-triage 06:00, smart-home-triage 06:15, ml-triage 06:30,
   # network-triage 06:45 — see cronjob-*-triage.yaml) and the 06:30 ET
   # crusher-weight-sync, so this never collides with them on the shared
-  # kagent-controller MCP endpoint. It invokes the in-cluster `radar`
-  # chief-of-staff agent over A2A (local model, qwen3.6-35b-a3b on the Spark
-  # via LiteLLM, modelConfig `strong`) and asks it to assemble, from its
-  # READ-ONLY tools (vikunja-mcp for the Fleet Todos backlog — this brief's
-  # primary content — and github-mcp for open home-ops PRs as an
-  # informational footer), ONE ranked morning brief. The RUNNER then splices
-  # in today's + this week's concierge-calendar events it fetched itself
-  # from calendar-mcp (deterministic, not model output) and DELIVERS it to Robert as a
+  # kagent-controller MCP endpoint. It invokes the in-cluster `radar` agent
+  # over A2A (local model, qwen3.6-35b-a3b on the Spark via LiteLLM,
+  # modelConfig `strong`) for the open home-ops PRs footer (github-mcp,
+  # read-only). The RUNNER builds the rest itself, deterministically: the
+  # Vikunja Fleet Todos lines (Today = due today/overdue, or a top-priority
+  # fallback; This week = due tomorrow through Sunday) and today's + this
+  # week's concierge-calendar events from calendar-mcp. It then DELIVERS the
+  # brief to Robert as a
   # themed HTML email via notify-mcp (/send) — the same private sink the
   # sibling local-cron digests use; notify-mcp holds the recipient-lock, so
   # it can only email Robert. Unlike the problem-only triage crons this
@@ -30,13 +30,13 @@ spec:
   # model. No memory-mcp tool is wired to this agent (see agent-radar.yaml's
   # header comment) — don't reintroduce a "check memory-mcp" instruction here.
   #
-  # Vikunja wiring (2026-11-16, home-ops #15962 + this PR): the Fleet Todos
-  # store is now federated via vikunja-mcp and is the brief's lead content —
-  # Today/This week rank Vikunja tasks ahead of calendar/PRs; open PRs moved
-  # to a plain, unranked footer section. Local plan files (the laptop
-  # `whats-next` skill's Source 2) remain laptop-only with no in-cluster MCP
-  # tool, but that source never fed `whats-next --brief` mode either, so
-  # there is no gap to carry for it.
+  # Vikunja: the Fleet Todos store is the brief's lead content. Until
+  # 2026-12-03 the model read it through vikunja-mcp, which returned only
+  # the first 50-task page, so the 2026-12-02 brief missed every overdue
+  # todo. The runner now pages the whole project with VIKUNJA_TOKEN (below).
+  # Local plan files (the laptop `whats-next` skill's Source 2) remain
+  # laptop-only with no in-cluster MCP tool, but that source never fed
+  # `whats-next --brief` mode either, so there is no gap to carry for it.
   #
   # LIVE on merge (2026-11-16, Robert's call — approved shipping directly
   # rather than the suspended-then-unsuspend staging crusher-review used,
@@ -100,10 +100,11 @@ spec:
                   value: morning brief
                 - name: BUDGET_SECONDS
                   value: "800"
-                # Runner-side count of completed Fleet Todos still awaiting
-                # their Claude-persona follow-up review (done since
-                # REVIEW_SINCE, no `followup-reviewed` label). Appended as one
-                # deterministic line; the agent never computes it.
+                # The runner reads the Fleet Todos project directly (all
+                # pages) and writes every todo line, plus one line counting
+                # completed todos still awaiting their Claude-persona
+                # follow-up review (done since REVIEW_SINCE, no
+                # `followup-reviewed` label). The agent never touches either.
                 - name: VIKUNJA_URL
                   value: http://vikunja.collab.svc.cluster.local:3456/api/v1
                 - name: VIKUNJA_TOKEN
@@ -120,16 +121,10 @@ spec:
                   value: "2026-11-21T00:00:00Z"
                 - name: PROMPT
                   value: >-
-                    This is today's morning brief. Follow your systemPrompt's
-                    gather/rank method exactly: pull the Vikunja Fleet Todos
-                    backlog (your primary content — tasks due today/overdue,
-                    then due in the This-week window) and pull open home-ops
-                    PRs (CI state where available) for the footer. Do NOT
-                    pull or list calendar events — this job adds them. Rank
-                    per your systemPrompt (Today: Vikunja due-today/overdue;
-                    This week: Vikunja due tomorrow through Sunday; Open PRs
-                    awaiting you: a plain unranked footer list). If nothing
-                    is actionable today, say so in one line.
+                    Write the open-PRs footer for today's morning brief: pull
+                    the open home-ops PRs (CI state where available) and list
+                    them under one `### Open PRs awaiting you` heading. Do NOT
+                    write any todo or calendar line — this job adds them.
               resources:
                 requests:
                   cpu: 50m

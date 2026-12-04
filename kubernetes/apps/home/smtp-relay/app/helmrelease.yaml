@@ -204,12 +204,14 @@ spec:
           # memory project_smtp_relay_broken_since_day1.md — must be
           # `tls://` on 465, NOT starttls.
           #
-          # smtp.mailgun.org is a canonical FQDN. Per memory
-          # project_cilium_matchpattern_fqdn_limits.md, Cilium 1.19
-          # matchPattern silently fails for canonical FQDNs through K8s DNS
-          # search-domain augmentation. Use toEntities:world+465, matches the
-          # precedent in PRs #11498/#11512/#11517/#11533.
-          - toEntities: [world]
+          # maddy targets smtp.mailgun.org directly (`targets` in maddy.conf,
+          # no MX lookup), and it is the only external name queried in 14 days
+          # (re-audited 2026-12-04). toFQDNs binds on the queried name now that
+          # CoreDNS autopath is off (#12482); DNS visibility comes from the
+          # baseline allow-dns policy. A missed destination queues mail rather
+          # than failing; SmtpRelayQueueStuck (prometheusrule.yaml) catches it.
+          - toFQDNs:
+              - matchName: smtp.mailgun.org
             toPorts:
               - ports:
                   - port: "465"

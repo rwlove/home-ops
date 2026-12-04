@@ -121,7 +121,7 @@ automatic failover. Source of truth: `kubernetes/apps/ai/litellm/app/config.yaml
 
 | Group | Primary | Fallback | Used by |
 |---|---|---|---|
-| `strong` | Spark vLLM `qwen3.6-35b-a3b` (`vllm-driver-spark`) | P40 Ollama `qwen2.5:7b` (32k input cap, pre-call checked) | all 18 kagent agents (`ModelConfig` `strong`) |
+| `strong` | Spark vLLM `qwen3.6-35b-a3b` (`vllm-driver-spark`) | P40 Ollama `qwen2.5:7b` (6144-token input cap, pre-call checked; must track `OLLAMA_CONTEXT_LENGTH` 8192) | all 18 kagent agents (`ModelConfig` `strong`) |
 | `fast` | P40 Ollama `qwen2.5:7b` | Spark vLLM `qwen3.6-35b-a3b` | `ModelConfig` `fast` exists; no agent uses it today |
 | `decompile` | Spark vLLM `llm4decompile-9b-v2` (4096 ctx) | **none, deliberately** — a general model is not a safe substitute | re-toolbox |
 

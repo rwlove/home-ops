@@ -4,9 +4,9 @@ Status: **Phases 1–3 implemented 2026-05-18.** Detection-first hybrid
 (approach E) live; per-app narrowing (approach F) is opportunistic and
 ongoing. Tier 3 of the network security roadmap.
 Owner: home-ops
-Last updated: 2026-12-04
+Last updated: 2026-12-05
 
-## Status update (2026-12-04): prevention is back on the table
+## Status update (2026-12-05): prevention is back on the table
 
 The premise behind approach E, that `toFQDNs.matchPattern` silently fails
 on canonical FQDNs, turned out to be a CoreDNS problem, not a Cilium one.
@@ -16,8 +16,8 @@ June 2026 (#12482). Since then, `toFQDNs` `matchName` and `matchPattern`
 bind on the queried name, and DNS visibility comes from the baseline
 `allow-dns` policy.
 
-A narrowing pass on 2026-12-03/04 (the follow-up to #13642) replaced most
-of the `world` egress rules that carried the old rationale. Each one was
+Three narrowing waves on 2026-12-03..05 (the follow-up to #13642) replaced
+most of the cluster's `world` egress rules. Each one was
 sized from 14 days of `hubble_dns_queries_total{source_namespace,source_pod,query}`
 (the `labelsContext` added under Implementation notes below makes this
 possible) and validated after merge from the app's own policy identity:
@@ -32,14 +32,39 @@ possible) and validated after merge from the app's own policy identity:
 - **Prometheus (#16657):** `toCIDR` /32s for the three off-cluster
   node-exporters.
 - **Longhorn (#16656):** the dead telemetry rule was removed.
-- **Kept on `world` on purpose:** khoj (#16632), whose web reading fetches
-  arbitrary result URLs.
+- **Wave 1, continued:** smtp-relay to `smtp.mailgun.org` (#16668);
+  kodi-playback-watcher to its Kodi box as a `toCIDR` /32 (#16654).
+- **Wave 2 (`ai`):** local-cron internet egress made opt-in per job by pod
+  label (#16675); calendar-mcp, kagent-evals, owl-mcp, rick-gonic-mcp
+  (#16676); feature-advisor (#16677); the six Spark inference apps,
+  HuggingFace as `**.hf.co` because the download CDN is three labels deep
+  and has been renamed twice, plus ComfyUI's install hosts (#16679); Ollama
+  Cloud disabled and `ollama.com` dropped (#16672).
+- **Wave 3:** owl (rule removed: no outbound calls), pr-mcp, rick-library-mcp,
+  esphome-reconciler, medikeep-ingest (#16688); Frigate and HA config-sync
+  SSH pinned to `github.com:22` (#16689); the paperless and immich offsite
+  backups pinned to their S3 bucket hosts (#16690); Paperless Gmail IMAP
+  (#16691); SNMP and Omada exporters as LAN `/32`s (#16700); blackbox as
+  its LAN target CIDRs (#16701); external-dns and cloudflare-ddns (#16702);
+  1Password Connect as `**.1password.com` / `**.1passwordusercontent.com`
+  (#16704).
+- **Kept on `world` on purpose:**
+  - khoj (#16632), whose web reading fetches arbitrary result URLs.
+  - Other open-ended apps: searxng and searxng-mcp, glance, HA core,
+    node-red, Open WebUI, chrome-mcp, and the media-library metadata
+    fetchers.
+  - Recovery paths: cloudflared, wg-easy.
 
 Approach E's detection stays in place. Every pod's DNS query still goes
 through the proxy, so novel-destination alerting covers whatever remains
-broad. Paging-path changes got an out-of-band alarm in the same pass:
-Alertmanager delivery failures also go to email (#16659, #16664), and
-smtp-relay has a stuck-queue alert (#16666).
+broad. Paths that could now fail silently got alarms in the same pass:
+
+- Alertmanager delivery failures also go to email (#16659), plus a
+  catch-all Pushover route so `continue: true` matches still page (#16673).
+- smtp-relay stuck-queue alert (#16666).
+- Offsite backup staleness (#16690).
+- iDRAC SNMP polling (#16700).
+- ExternalSecrets not Ready (#16703).
 
 Rules of thumb for new policies:
 

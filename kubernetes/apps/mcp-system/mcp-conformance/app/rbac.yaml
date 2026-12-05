@@ -18,6 +18,13 @@ automountServiceAccountToken: false
 # longhorn-system/longhorn/config/rbac-storage-triage-read.yaml's shape --
 # the mate for the api.kagent.dev/remotemcpservers half lives in `ai`,
 # see ../config-ai/rbac-ai.yaml.
+#
+# Backend pod health (2026-12-05): a finding about one backend follows
+# registration -> HTTPRoute -> Service selector -> pods and reads the pods'
+# status and metrics.k8s.io memory, so the email names the real cause (pod
+# at its memory limit / OOMKilled) instead of guessing. Backends live in
+# mcp-system, ai and media; ../config-ai and ../config-media grant the
+# same pod/service/metrics read there. No secrets verb anywhere.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -26,6 +33,18 @@ rules:
   - apiGroups: ["mcp.kuadrant.io"]
     resources: ["mcpvirtualservers", "mcpserverregistrations"]
     verbs: ["get", "list"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["get"]
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/rolebinding-rbac-v1.json
 apiVersion: rbac.authorization.k8s.io/v1

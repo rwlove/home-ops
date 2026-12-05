@@ -88,7 +88,9 @@ def _owns(ev: dict, persona: str) -> bool:
     return ev.get("extendedProperties", {}).get("private", {}).get("persona", "") == persona
 
 
-mcp = FastMCP("calendar-mcp", host="0.0.0.0", port=8080)
+# Stateless: the gateway broker never DELETEs backend sessions, and each
+# stateful session held ~73 KB that idle reaping did not return to the OS.
+mcp = FastMCP("calendar-mcp", host="0.0.0.0", port=8080, stateless_http=True)
 
 
 @mcp.tool()

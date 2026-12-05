@@ -30,8 +30,8 @@ spec:
     # recall-watch reads /api/vehicles, and the weekly service-due digest reads
     # /api/vehicles + /api/vehicle/reminders/all. Both pull vehicle facts at
     # RUNTIME (Viewer API key, x-api-key) so nothing private lives in this
-    # public repo. NHTSA recall lookups go out over the external FQDN rule
-    # below.
+    # public repo. NHTSA recall lookups use the opt-in egress-nhtsa policy
+    # in cnp-egress-external.yaml.
     # The INGRESS side is punched through in
     # selfhosted/lubelogger/app/helmrelease.yaml.
     - toEndpoints:
@@ -136,23 +136,7 @@ spec:
     # pods are in `ai` — so it needs no rule here. Reasoning stays on the local
     # model, NOT Claude/Anthropic (HOMELAB-SPEC L6).
     #
-    # External HTTPS, as an allowlist: the set observed over 14 days of
-    # Hubble DNS metrics across all 19 CronJobs (re-audited 2026-12-04).
-    #   api.github.com          renovate-pr-digest (unauth); doer PR lookup/create
-    #   github.com              doer git clone/push of rwlove/home-ops
-    #   pypi.org                doer runtime `pip install ruamel.yaml`
-    #   files.pythonhosted.org  (the wheel download pypi.org points at)
-    #   api.nhtsa.gov           cooter recall watch
-    # A new job that calls another external host must add it here. toFQDNs
-    # binds on the queried name now that CoreDNS autopath is off (#12482);
-    # DNS visibility comes from the baseline allow-dns policy.
-    - toFQDNs:
-        - matchName: api.github.com
-        - matchName: github.com
-        - matchName: pypi.org
-        - matchName: files.pythonhosted.org
-        - matchName: api.nhtsa.gov
-      toPorts:
-        - ports:
-            - port: "443"
-              protocol: TCP
+    # External HTTPS is NOT granted here: each job opts in per host group
+    # with a pod label (local-cron/egress-github, -pypi, -nhtsa), and the
+    # matching policy lives in cnp-egress-external.yaml. Jobs without a
+    # label (health, finance, triage, digests) get no internet egress.

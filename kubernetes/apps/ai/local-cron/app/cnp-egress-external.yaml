@@ -1,0 +1,77 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumnetworkpolicy_v2.json
+# Per-job internet egress for local-cron. A CronJob opts in by adding the
+# matching label to its pod template; a job without one gets no internet
+# egress at all. Host sets come from 14 days of Hubble DNS metrics across
+# all 19 CronJobs (re-audited 2026-12-04). toFQDNs binds on the queried name
+# now that CoreDNS autopath is off (#12482); DNS visibility comes from the
+# baseline allow-dns policy. Additive (enableDefaultDeny false) on top of
+# the namespace default-deny and local-cron-allow.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: local-cron-egress-github
+spec:
+  # Doers (clone and PR branches of rwlove/home-ops, PR lookup/create) and
+  # renovate-pr-digest (unauthenticated REST).
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: local-cron
+      local-cron/egress-github: "true"
+  enableDefaultDeny:
+    egress: false
+    ingress: false
+  egress:
+    - toFQDNs:
+        - matchName: api.github.com
+        - matchName: github.com
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumnetworkpolicy_v2.json
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: local-cron-egress-pypi
+spec:
+  # Doers pip-install ruamel.yaml at runtime; pypi.org points the wheel
+  # download at files.pythonhosted.org.
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: local-cron
+      local-cron/egress-pypi: "true"
+  enableDefaultDeny:
+    egress: false
+    ingress: false
+  egress:
+    - toFQDNs:
+        - matchName: pypi.org
+        - matchName: files.pythonhosted.org
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumnetworkpolicy_v2.json
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: local-cron-egress-nhtsa
+spec:
+  # cooter recall watch (monthly).
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: local-cron
+      local-cron/egress-nhtsa: "true"
+  enableDefaultDeny:
+    egress: false
+    ingress: false
+  egress:
+    - toFQDNs:
+        - matchName: api.nhtsa.gov
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP

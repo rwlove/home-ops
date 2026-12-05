@@ -2913,9 +2913,22 @@ set <code>osd_crush_update_on_start: "false"</code> in git before retrying.</p>
 <p>Merge only after Phase 3 passes. The PR sets <code>failureDomain: chassis</code>
 and <code>enableCrushUpdates: true</code> on the block pool, the CephFS data and
 metadata pools, and the object-store metadata pool; adds a <code>.mgr</code>
-CephBlockPool; sets the object-store <code>dataPool.failureDomain: chassis</code>
-(new pools only); and sets
+CephBlockPool; and sets
 <code>cephConfig.global.mon_osd_down_out_subtree_limit: chassis</code>.</p>
+<p>The object-store <code>dataPool.failureDomain</code> <strong>stays <code>host</code> in git</strong>. Rook's
+OSD disruption-budget controller takes the smallest failure domain
+across all pool specs and requires a <code>topology-location-&lt;domain&gt;</code> label
+on every OSD deployment. Rook builds that label from the OSD's
+<code>--crush-location</code> argument, which never changes after creation, so the
+existing OSDs only ever carry <code>host</code>. With every spec at <code>chassis</code>, the
+controller errors on each reconcile and stops managing the drain PDBs.
+Keeping one spec at <code>host</code> keeps it on host-level PDBs, which are
+stricter than chassis ones. The live EC pool still runs on the chassis
+rule below: Rook only changes a pool's rule when <code>enableCrushUpdates</code> is
+set, and never for an EC pool. <strong>On a full rebuild, the object-store
+data pool comes back on a host rule; repeat the switch below.</strong> Once
+every OSD has been recreated with a chassis label, the spec can move to
+<code>chassis</code>.</p>
 <p>Then switch the existing EC pool, back to back:</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>ceph<span class="w"> </span>osd<span class="w"> </span>erasure-code-profile<span class="w"> </span><span class="nb">set</span><span class="w"> </span>ec21-chassis<span class="w"> </span><span class="nv">k</span><span class="o">=</span><span class="m">2</span><span class="w"> </span><span class="nv">m</span><span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="nv">plugin</span><span class="o">=</span>jerasure<span class="w"> </span><span class="se">\</span>
 </span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span><span class="nv">technique</span><span class="o">=</span>reed_sol_van<span class="w"> </span>crush-failure-domain<span class="o">=</span>chassis<span class="w"> </span>crush-root<span class="o">=</span>default

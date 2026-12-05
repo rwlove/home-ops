@@ -2156,6 +2156,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#certificate-expiry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Certificate expiry
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#common-failure-triage--quick-index" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2762,6 +2773,17 @@
     <span class="md-ellipsis">
       
         kube-state-metrics
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#certificate-expiry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Certificate expiry
       
     </span>
   </a>
@@ -3420,6 +3442,91 @@ suspecting the rule itself:</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>kube-state-metrics
 </span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>prom_execute_query<span class="w"> </span><span class="s1">'up{job=~".*kube-state-metrics.*"}'</span>
 </span></code></pre></div>
+<h2 id="certificate-expiry">Certificate expiry<a class="headerlink" href="#certificate-expiry" title="Permanent link">&para;</a></h2>
+<p>Two independent views, added 2026-12-05 after a review found that nothing
+alerted on any certificate's expiry:</p>
+<ul>
+<li><strong>cert-manager state:</strong> <code>kubernetes/apps/cert-manager/cert-manager/app/prometheusrule.yaml</code>,
+  from the controller's <code>certmanager_certificate_*</code> metrics. Covers every
+  Certificate (the gateway wildcard, webhook and CNPG plugin certs, the
+  internal CA).</li>
+<li><strong>What is actually served:</strong> blackbox TLS-handshake probes
+  (<code>tls-kube-apiserver</code>, <code>tls-kube-apiserver-vip</code>, <code>tls-gateways</code> in
+  <code>exporters/blackbox-exporter/app/probes.yaml</code>), alerting from
+  <code>exporters/blackbox-exporter/app/prometheusrule.yaml</code>. Covers the kubeadm
+  apiserver certs, which nothing renews automatically, and the gateway cert
+  as Envoy serves it.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Alert</th>
+<th>Fires when</th>
+<th>Severity</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>CertManagerCertRenewalOverdue</code></td>
+<td>a Certificate is more than 6h past its renewal time (at least three issuance attempts failed) and more than 7 days from expiry</td>
+<td>warning</td>
+</tr>
+<tr>
+<td><code>CertManagerCertExpiringSoon</code></td>
+<td>a Certificate expires in under 7 days</td>
+<td>critical</td>
+</tr>
+<tr>
+<td><code>CertManagerCertNotReady</code></td>
+<td>a Certificate has been Ready≠True for 30m</td>
+<td>warning</td>
+</tr>
+<tr>
+<td><code>CertManagerAbsent</code></td>
+<td>no healthy controller scrape for 30m, so none of the above can fire</td>
+<td>warning</td>
+</tr>
+<tr>
+<td><code>TLSCertExpiringSoon</code></td>
+<td>a served cert is under 30 days (apiserver) or under 14 days (gateway), down to 7 days</td>
+<td>warning</td>
+</tr>
+<tr>
+<td><code>TLSCertExpiryImminent</code></td>
+<td>a served cert is under 7 days</td>
+<td>critical</td>
+</tr>
+<tr>
+<td><code>TLSCertProbeFailing</code></td>
+<td>a TLS probe has had no successful handshake for an hour, or reports nothing</td>
+<td>warning</td>
+</tr>
+</tbody>
+</table>
+<p>The gateway's served-cert warning is 14 days, not 30, because cert-manager
+renews at 1/3 of a cert's lifetime: Let's Encrypt moves to 64-day certs on
+2027-02-10, which renew at about 21 days left. <code>CertManagerCertRenewalOverdue</code>
+is the early warning for a failed renewal.</p>
+<p>What to do:</p>
+<ul>
+<li><strong>Gateway / any cert-manager cert:</strong> <code>kubectl -n &lt;ns&gt; describe certificate
+  &lt;name&gt;</code>, then its CertificateRequest, Order and Challenge. A Let's Encrypt
+  429 is a rate limit. A Hubble <code>POLICY_DENIED</code> drop from cert-manager means
+  its egress (<code>cert-manager/app/cnp-allow.yaml</code>) is missing the ACME,
+  Cloudflare or DoH endpoint. If cert-manager has the new cert but a gateway
+  still serves the old one, the Envoy pod didn't reload the Secret.</li>
+<li><strong>kube-apiserver (kubeadm):</strong> the next <code>kubeadm upgrade</code> renews every
+  kubeadm cert. Between upgrades, run <code>kubeadm certs renew all</code> on each
+  control plane and restart its static pods. etcd's certs share the
+  apiserver cert's date and are watched only through it (etcd needs a client
+  cert, so it isn't probed directly). <code>kubeadm certs check-expiration</code> on the
+  node lists them all.</li>
+<li><strong><code>TLSCertProbeFailing</code>:</strong> either the endpoint fails verification
+  (expired, wrong name, untrusted, or no cert at all) or blackbox can't reach
+  it (check Hubble drops from <code>blackbox-exporter</code>). The apiserver targets are
+  a static list kept equal to kube-prometheus-stack's
+  <code>kubeApiServer.endpoints</code>; update both when a control plane changes.</li>
+</ul>
 <h2 id="common-failure-triage--quick-index">Common failure triage — quick index<a class="headerlink" href="#common-failure-triage--quick-index" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -3456,6 +3563,10 @@ suspecting the rule itself:</p>
 <tr>
 <td>No traces for an app in Tempo</td>
 <td>App emitting OTLP at all? Then collector <code>memory_limiter</code>, then CNP egress (see Tempo section)</td>
+</tr>
+<tr>
+<td>A <code>CertManager*</code> or <code>TLSCert*</code> alert</td>
+<td>See "Certificate expiry" above: Certificate → Order → Challenge for cert-manager certs, <code>kubeadm certs</code> for the apiserver</td>
 </tr>
 <tr>
 <td>Grafana dashboard renders blank/broken after a ConfigMap edit</td>

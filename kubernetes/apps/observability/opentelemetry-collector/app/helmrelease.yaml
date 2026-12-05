@@ -46,9 +46,11 @@ spec:
         enabled: false
 
     # Override the chart's default config block with our own.
-    # `mode: deployment` + traces-only pipeline; no metrics/logs
-    # forwarding in this collector (those have their own paths via
-    # Prom scrape and Vector → Loki).
+    # `mode: deployment`. Pipelines: traces → Tempo (in-cluster pods), and
+    # a narrow metrics pipeline for Claude Code's native OTLP metrics
+    # (laptop on the LAN → internal gateway → here → Prometheus scrape of
+    # the `prometheus` exporter). No logs pipeline: Claude Code OTLP
+    # logs/events can carry prompt content and are intentionally dropped.
     config:
       receivers:
         otlp:
@@ -80,7 +82,54 @@ spec:
           timeout: 1s
           send_batch_size: 1024
 
+        # --- Claude Code metrics pipeline only ---
+        # Allowlist: only claude_code.* metrics pass; anything else sent
+        # to the LAN-exposed endpoint is dropped here.
+        filter/claude_only:
+          error_mode: ignore
+          metrics:
+            metric:
+              - 'not IsMatch(name, "^claude_code\\.")'
+
+        # Cardinality / privacy backstop (the client also sets
+        # OTEL_METRICS_INCLUDE_SESSION_ID/ACCOUNT_UUID=false): a new
+        # session.id per CLI session would mint a new series each time,
+        # and email/account/org IDs have no place in Prometheus.
+        transform/claude_cardinality:
+          error_mode: ignore
+          metric_statements:
+            - context: datapoint
+              statements:
+                - delete_key(attributes, "session.id")
+                - delete_key(attributes, "user.email")
+                - delete_key(attributes, "user.account_uuid")
+                - delete_key(attributes, "user.account_id")
+                - delete_key(attributes, "user.id")
+                - delete_key(attributes, "organization.id")
+            - context: resource
+              statements:
+                - delete_key(attributes, "session.id")
+                - delete_key(attributes, "user.email")
+                - delete_key(attributes, "user.account_uuid")
+                - delete_key(attributes, "user.account_id")
+                - delete_key(attributes, "user.id")
+                - delete_key(attributes, "organization.id")
+
+        # Claude Code exports DELTA temporality by default; the Prometheus
+        # exporter needs CUMULATIVE. Passes cumulative input through.
+        deltatocumulative:
+          # Default (5m) would reset a counter after any idle gap.
+          max_stale: 168h
+
       exporters:
+        # Scraped by Prometheus (ServiceMonitor port `prom-claude`).
+        prometheus:
+          endpoint: 0.0.0.0:8889
+          # Default (5m) drops idle series from /metrics, breaking
+          # increase() across quiet periods.
+          metric_expiration: 24h
+          without_scope_info: true
+
         # Push to the local Tempo SingleBinary OTLP receiver.
         otlp/tempo:
           endpoint: tempo.observability.svc.cluster.local:4317
@@ -98,6 +147,15 @@ spec:
             receivers: [otlp]
             processors: [memory_limiter, k8s_attributes, batch]
             exporters: [otlp/tempo]
+          metrics:
+            receivers: [otlp]
+            processors:
+              - memory_limiter
+              - filter/claude_only
+              - transform/claude_cardinality
+              - deltatocumulative
+              - batch
+            exporters: [prometheus]
         telemetry:
           logs:
             level: info
@@ -116,11 +174,20 @@ spec:
     ports:
       metrics:
         enabled: true
+      # Prometheus exporter for Claude Code metrics (scraped, not pushed).
+      prom-claude:
+        enabled: true
+        containerPort: 8889
+        servicePort: 8889
+        protocol: TCP
 
     # ServiceMonitor for the collector's own Prom metrics endpoint.
     serviceMonitor:
       enabled: true
       interval: 30s
+      metricsEndpoints:
+        - port: metrics
+        - port: prom-claude
 
     resources:
       requests:

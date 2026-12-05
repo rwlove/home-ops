@@ -103,13 +103,18 @@ that keeps failing takes that node's :10250 down. The
 `KubeletServerCertificateRenewalErrors` alerts cover this.
 
 Rolled out to every node on 2026-12-04. Because the certificates are now
-CA-signed, both scrapers verify them: metrics-server checks against the
-in-cluster CA (it connects by InternalIP, which is in the certificate), and
-the Prometheus kubelet ServiceMonitor checks against the `kube-root-ca.crt`
-ConfigMap. The API server still does not verify kubelet certificates (no
-`--kubelet-certificate-authority`). If you roll a node back to a
-self-signed certificate, metrics and scrapes for that node fail until it
-has a CA-signed one again.
+CA-signed, every client of :10250 verifies them:
+
+- metrics-server checks against the in-cluster CA (it connects by
+  InternalIP, which is in the certificate);
+- the Prometheus kubelet ServiceMonitor checks against the
+  `kube-root-ca.crt` ConfigMap;
+- the API server (`--kubelet-certificate-authority`, since 2026-12-05,
+  see [Changing kube-apiserver Flags](control_plane_flags.md)) checks on
+  `kubectl logs`/`exec`/`port-forward`.
+
+If you roll a node back to a self-signed certificate, all of these fail
+for that node until it has a CA-signed one again.
 
 Check a node's certificate (the issuer should be `CN=kubernetes`):
 

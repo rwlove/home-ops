@@ -29,6 +29,22 @@ timeouts:
 ---
 apiVersion: kubeadm.k8s.io/v1beta4
 apiServer:
+  # Live source is the kube-system/kubeadm-config ConfigMap; change both and
+  # roll per docs/src/control_plane_flags.md.
+  # - feature-gates + runtime-config: the PodCertificateRequest and
+  #   ClusterTrustBundle APIs the kagent substrate's pod mTLS certificates use.
+  #   Until 2026-12-05 these existed only as hand edits in the live
+  #   manifests, so a kubeadm re-render would have dropped them.
+  # - kubelet-certificate-authority: verify kubelet serving certificates
+  #   (cluster-CA-signed via serverTLSBootstrap, see kubelet_tuning.md) on
+  #   logs/exec/port-forward instead of trusting any certificate.
+  extraArgs:
+  - name: feature-gates
+    value: ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true
+  - name: kubelet-certificate-authority
+    value: /etc/kubernetes/pki/ca.crt
+  - name: runtime-config
+    value: certificates.k8s.io/v1alpha1=true,certificates.k8s.io/v1beta1=true
   # Cap the kube-apiserver Go heap so its working set stops growing to ~2x the
   # live heap before GC. Without this the apiserver balloons to 5-6Gi on the
   # memory-tight control-plane VMs (master2 12Gi / master3 9.6Gi). Cluster-wide

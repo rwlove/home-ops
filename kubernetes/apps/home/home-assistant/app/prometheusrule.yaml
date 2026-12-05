@@ -1,0 +1,31 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: home-assistant-config-sync-rules
+spec:
+  groups:
+    - name: home-assistant-config-sync
+      rules:
+        # sync-cronjob.yaml runs every 5 min with failedJobsHistoryLimit 0, so
+        # a failed run is deleted before KubeJobFailed can see it, and failures
+        # were silent. Keeping failed Jobs instead would latch KubeJobFailed on
+        # a single transient GitHub blip (the reason the */5 Windmill watchdogs
+        # are excluded from it), so alert on staleness instead: 30m without a
+        # success is 6 missed runs. In the 14 days before 2026-12-05 this would
+        # have fired once: the 2026-11-26 12:20-13:40 ET outage, a real one.
+        - alert: HomeAssistantConfigSyncStale
+          annotations:
+            summary: Home Assistant config sync hasn't succeeded in 30m
+            description: |
+              home-assistant-config-sync last succeeded {{ $value | humanizeDuration }} ago,
+              so config pushed to the HA repo is not reaching Home Assistant. Failed Jobs
+              are not kept; read a live run with
+              kubectl -n home logs -l app.kubernetes.io/name=home-assistant-config-sync --tail=50
+              and check github.com:22 reachability (Hubble POLICY_DENIED).
+          expr: |
+            time() - kube_cronjob_status_last_successful_time{cronjob="home-assistant-config-sync"} > 1800
+          for: 10m
+          labels:
+            severity: warning

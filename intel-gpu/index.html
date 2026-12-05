@@ -821,6 +821,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#jellyfin-transcode-settings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Jellyfin transcode settings
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2490,6 +2501,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#jellyfin-transcode-settings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Jellyfin transcode settings
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2630,6 +2652,65 @@ cmdline as above.</p>
 </span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span><span class="nt">limits</span><span class="p">:</span>
 </span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">    </span><span class="nt">gpu.intel.com/i915</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
 </span></code></pre></div>
+<h2 id="jellyfin-transcode-settings">Jellyfin transcode settings<a class="headerlink" href="#jellyfin-transcode-settings" title="Permanent link">&para;</a></h2>
+<p>Jellyfin's hardware transcode settings are <strong>not in Git</strong>. They are set through
+the Jellyfin UI/API and persisted in <code>encoding.xml</code> on the Jellyfin config PVC,
+not in the HelmRelease. The HelmRelease only requests <code>gpu.intel.com/i915: 1</code>
+and pins the pod to an Intel-iGPU node. A rebuild, or a restore of the config
+PVC from before these settings, leaves Jellyfin on software transcode
+(<code>HardwareAccelerationType=none</code>) with no error.</p>
+<p>Settings in effect as of 2026-12-05:</p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hardware acceleration</td>
+<td><code>qsv</code> (QSV device derived from VA-API on <code>/dev/dri/renderD128</code>)</td>
+</tr>
+<tr>
+<td>Hardware decoding codecs</td>
+<td>h264, hevc, mpeg2video, vc1, vp9</td>
+</tr>
+<tr>
+<td>10-bit decoding (HEVC, VP9)</td>
+<td>enabled</td>
+</tr>
+<tr>
+<td>Hardware encoding</td>
+<td>enabled</td>
+</tr>
+<tr>
+<td>HEVC encoding / AV1 encoding</td>
+<td>off</td>
+</tr>
+<tr>
+<td>Tonemapping (including VPP tonemapping)</td>
+<td>off</td>
+</tr>
+</tbody>
+</table>
+<p>Why these values: the HD 630 (Gen9.5) has no AV1 decode or encode, so AV1 is
+left out of the decode list and AV1 encoding stays off. HEVC encoding is off
+because H.264 output is what clients need. Tonemapping is off because
+OpenCL tonemapping on this iGPU is unverified, so check HDR sources before
+enabling it.</p>
+<p><strong>Re-apply after a rebuild:</strong> Dashboard → Playback → Transcoding, set the values
+above, and save. Changes apply to the next playback session; no pod restart is
+needed.</p>
+<p><strong>Verify hardware use:</strong> play something that forces a video transcode (for
+example a low bitrate cap on an HEVC source), then check the newest
+<code>FFmpeg.Transcode-*</code> log under <code>/config/log</code> in the Jellyfin pod. A hardware
+transcode shows <code>-hwaccel vaapi</code> (with <code>-init_hw_device qsv=…</code>) and the
+<code>h264_qsv</code> encoder. The <code>libx264</code> encoder means it fell back to software.
+Direct play and direct stream never invoke ffmpeg, so no log appears for them.</p>
+<p><strong>Placement:</strong> the four Intel nodes (<code>worker2</code>, <code>worker3</code>, <code>worker4</code>, <code>master1</code>)
+carry the same iGPU and are identical for this purpose, so Jellyfin can run on
+any of them. Prefer a worker over <code>master1</code> (see <a href="#overview">Overview</a>).</p>
 
 
 

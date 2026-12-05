@@ -39,6 +39,25 @@ prompt-steering) the claims are tested here.
    judgment against a budget/headroom/trend (not a rule-threshold claim) is
    never treated as a state claim.
 
+3. SENTENCE-LEVEL SEMANTICS AND UNITS (added 2026-12-05 after the first
+   validation run emailed two false claims inside an otherwise real chunk):
+   * battery "past its replace date": checked per UPS against the
+     `upsAdvBatteryRecommendedReplaceDate` label (MM/DD/YYYY, on a value-1
+     series) vs today. A claim true for every named UPS is kept; false for all
+     is dropped; true for only some is REWRITTEN to the verified set (a "both"
+     claim about one overdue and one not-overdue unit).
+   * "`upsAdvBatteryReplaceIndicator=1` confirms replacement": PowerNet-MIB
+     defines 1 = noBatteryNeedsReplacing, 2 = batteryNeedsReplacing, so a
+     sentence citing =1 as needing replacement is a semantic contradiction and
+     is dropped.
+   * runtime figures in hours/minutes: `upsAdvBatteryRunTimeRemaining` is
+     TimeTicks (1/100 s), so minutes = value / 6000. A sentence whose every
+     runtime figure is more than ~2x off every UPS's live minutes is replaced
+     with the verified values (the agent read ticks as seconds: "~36h" for
+     ~21 minutes).
+   Parsing is conservative: a sentence that names no UPS, mentions a budget or
+   proposal, or has any unparsable piece is KEPT.
+
 FAIL-SAFE DIRECTION: PROM_URL unset, Prometheus unreachable, an empty or
 unparseable result -> the body is returned UNCHANGED. A verify failure must
 never bury a real finding.
@@ -78,12 +97,21 @@ _METRICS = re.compile(r"(?i)\bmetrics?\b|\bseries\b|\btelemetry\b|\bOIDs?\b")
 
 def is_missing_metrics_claim(chunk):
     """UPS/BMC/SNMP telemetry claimed absent. Needs a device-or-exporter
-    subject, an absence word, and a metrics word, so an unrelated finding that
-    merely mentions an exporter is untouched."""
-    return bool(
-        (_UPS.search(chunk) or _BMC.search(chunk) or _SNMP.search(chunk))
-        and _MISSING.search(chunk) and _METRICS.search(chunk)
-    )
+    subject in the chunk, and -- in ONE sentence -- an absence word within a few
+    words of a metrics word ("zero ... metrics", "no UPS metrics", "metrics ...
+    missing"). The proximity rule matters: the 2026-12-05 validation run had a
+    mixed chunk ("telemetry confirms ... with no run-down calibration since")
+    that the looser any-word-anywhere test classed as a missing-metrics claim and
+    dropped whole, taking a TRUE finding with it."""
+    if not (_UPS.search(chunk) or _BMC.search(chunk) or _SNMP.search(chunk)):
+        return False
+    for m in _SENT.finditer(chunk):
+        sent = m.group(0)
+        for a in _MISSING.finditer(sent):
+            lo, hi = max(0, a.start() - 40), a.end() + 40
+            if _METRICS.search(sent[lo:hi]):
+                return True
+    return False
 
 
 # A chunk judging a value against a budget / headroom / trend is not a bare
@@ -125,11 +153,20 @@ _STATE_BASE = {
 }
 
 
+# A battery-replacement chunk about the recommended replace DATE / age is a
+# different signal from the replace INDICATOR; the indicator series never
+# disproves it (it is judged per UPS by the sentence pass below).
+_REPLACE_DATE_CTX = re.compile(r"(?i)\bdate\b|overdue|past[ \t]+(?:due|its|the|their)|\bage\b|\byears?\b|expired")
+
+
 def state_claim_kinds(chunk):
     """Rule-threshold state claims a chunk makes (UPS subject required)."""
     if not _UPS.search(chunk) or _JUDGMENT.search(chunk):
         return []
-    return [name for name, rx, _ in _STATE_CLAIMS if rx.search(chunk)]
+    kinds = [name for name, rx, _ in _STATE_CLAIMS if rx.search(chunk)]
+    if "replace-flag" in kinds and _REPLACE_DATE_CTX.search(chunk):
+        kinds.remove("replace-flag")
+    return kinds
 
 
 def _q(prom_url, query):
@@ -162,7 +199,135 @@ def _is_claim_any(chunk):
     return is_missing_metrics_claim(chunk) or bool(state_claim_kinds(chunk))
 
 
-def verify(body, log=None, query=None):
+# --- 3. sentence-level semantics and units ----------------------------------
+Q_REPLACE_DATE = "upsAdvBatteryRecommendedReplaceDate"
+Q_RUNTIME = "upsAdvBatteryRunTimeRemaining"
+RUNTIME_TOLERANCE = 2.0  # a figure within 2x of a live value is kept
+
+_SENT = re.compile(r".+?(?:[.!?](?:\*\*|__)?(?=\s|$)|$)", re.S)
+_DATE_CLAIM = re.compile(
+    r"(?i)(?:past|overdue|expired|beyond|exceed\w*)[^.\n]{0,40}replace|"
+    r"replace[^.\n]{0,40}(?:date|due)[^.\n]{0,20}(?:passed|past|overdue)|"
+    r"batter\w*[^.\n]{0,30}(?:overdue|past[ \t]+(?:due|their|its|the)?[ \t]*(?:recommended[ \t]+)?replace)"
+)
+_FUTURE = re.compile(r"(?i)approach|upcoming|\bsoon\b|\bwill\b|within|in[ \t]+\d+[ \t]+(?:days?|months?|years?)")
+_BOTH = re.compile(r"(?i)\bboth\b|\ball\b|\beach\b|\bbatteries\b|\bunits\b|\bups(?:es)?\b[^.\n]{0,12}\bbatteries\b")
+_INDICATOR_ONE = re.compile(r"(?i)ReplaceIndicator[`'\"]?[ \t]*(?:=|==|is|:|of|equals|reads|value)?[ \t]*[`'\"]?1\b")
+_INDICATOR_OK = re.compile(
+    r"(?i)no[ \t]+(?:battery[ \t]+)?replac|not[ \t]+(?:need|require|due)|noBattery|"
+    r"\bok\b|healthy|normal|\bfine\b|nothing[ \t]+to[ \t]+replace|no[ \t]+action"
+)
+_RUNTIME_WORD = re.compile(r"(?i)run[ \t-]?time|runtime|battery[ \t]+life|remaining[ \t]+on[ \t]+battery")
+_RUNTIME_BUDGET = re.compile(r"(?i)graceful|budget|shutdown|threshold|window|\bneeds?\b|require|at[ \t]+least|target|slo")
+_FIGURE = re.compile(r"(?i)(\d+(?:\.\d+)?)[ \t]*(h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?)\b")
+
+
+def _target_digits(target):
+    m = re.search(r"(\d{3,5})", target or "")
+    return m.group(1) if m else None
+
+
+def _named_targets(sentence, targets):
+    named = [t for t in targets if _target_digits(t) and _target_digits(t) in sentence]
+    if not named and _BOTH.search(sentence):
+        named = list(targets)
+    return named
+
+
+def _parse_date(text):
+    import datetime
+    try:
+        return datetime.datetime.strptime(text.strip(), "%m/%d/%Y").date()
+    except (ValueError, AttributeError):
+        return None
+
+
+def _series(prom_url, expr, series):
+    """[(labels, value)] for an instant query; `series` is the test seam."""
+    if series is not None:
+        return series(expr)
+    import json
+    import urllib.parse
+    import urllib.request
+    url = prom_url + "/api/v1/query?query=" + urllib.parse.quote(expr)
+    with urllib.request.urlopen(url, timeout=10) as r:
+        data = json.loads(r.read().decode("utf-8", "replace"))
+    if data.get("status") != "success":
+        raise ValueError("prometheus status=%r" % data.get("status"))
+    return [(s["metric"], float(s["value"][1])) for s in data["data"]["result"]]
+
+
+def _fix_sentence(sent, ctx):
+    """Return (new_sentence_or_None_to_drop, reason) or (sent, None) to keep."""
+    # (1) replace indicator =1 cited as needing replacement
+    if (_INDICATOR_ONE.search(sent) and not _INDICATOR_OK.search(sent)):
+        return "", "indicator=1 means no replacement needed"
+    # (2) battery past recommended replace date, per UPS
+    if _DATE_CLAIM.search(sent) and not _FUTURE.search(sent) and ctx["dates"]:
+        targets = list(ctx["dates"])
+        named = _named_targets(sent, targets)
+        if named:
+            past = [t for t in named if ctx["dates"][t] is not None and ctx["dates"][t] < ctx["today"]]
+            unknown = [t for t in named if ctx["dates"][t] is None]
+            if not unknown and len(past) < len(named):
+                if not past:
+                    return "", "no named UPS is past its recommended replace date"
+                ok_not = [t for t in named if t not in past]
+                return ("[verified: only %s past its recommended battery replace date; "
+                        "%s not (due %s)]" % (
+                            ", ".join(past), ", ".join(ok_not),
+                            ", ".join(ctx["dates"][t].strftime("%Y-%m-%d") for t in ok_not))), \
+                    "replace-date claim true for only some named UPS"
+    # (3) runtime figures vs upsAdvBatteryRunTimeRemaining / 6000
+    if _RUNTIME_WORD.search(sent) and not _RUNTIME_BUDGET.search(sent) and ctx["runtime"]:
+        figs = []
+        for num, unit in _FIGURE.findall(sent):
+            mins = float(num) * (60.0 if unit.lower().startswith("h") else 1.0)
+            figs.append(mins)
+        if figs:
+            live = list(ctx["runtime"].values())
+            def near(m):
+                return any(l / RUNTIME_TOLERANCE <= m <= l * RUNTIME_TOLERANCE for l in live)
+            if not any(near(m) for m in figs):
+                return ("[verified runtime: %s]" % ", ".join(
+                    "%s ~%.0f min" % (t, v) for t, v in sorted(ctx["runtime"].items()))), \
+                    "runtime figure disagrees with upsAdvBatteryRunTimeRemaining/6000"
+    return sent, None
+
+
+def _needs_sentence_pass(chunk):
+    return bool(_INDICATOR_ONE.search(chunk) or _DATE_CLAIM.search(chunk)
+                or (_RUNTIME_WORD.search(chunk) and _FIGURE.search(chunk)))
+
+
+def _sentence_pass(chunk, ctx_fn, log):
+    """Rewrite/drop contradicted sentences inside a chunk; others untouched."""
+    if not _needs_sentence_pass(chunk):
+        return chunk, 0
+    ctx = ctx_fn()
+    if ctx is None:
+        return chunk, 0
+    out, changed = [], 0
+    for m in _SENT.finditer(chunk):
+        sent = m.group(0)
+        if not sent.strip():
+            out.append(sent)
+            continue
+        new, why = _fix_sentence(sent, ctx)
+        if why:
+            changed += 1
+            if log:
+                log("infra-verify: sentence fixed (%s)" % why)
+            lead = re.match(r"\s*", sent).group(0)
+            out.append((lead + new) if new else "")
+        else:
+            out.append(sent)
+    if not changed:
+        return chunk, 0
+    return re.sub(r"[ \t]{2,}", " ", "".join(out)).strip(), changed
+
+
+def verify(body, log=None, query=None, series=None, today=None):
     """Drop chunks Prometheus positively contradicts (plus the fix chunk that
     follows each). Anything unconfirmed, and any failure, leaves the body
     UNCHANGED."""
@@ -171,7 +336,7 @@ def verify(body, log=None, query=None):
         if not prom_url and query is None:
             return body
         chunks = longhorn_verify._split_chunks(body)
-        if not any(_is_claim_any(c) for c in chunks):
+        if not any(_is_claim_any(c) or _needs_sentence_pass(c) for c in chunks):
             return body
         q = _q(prom_url, query)
         cache = {}
@@ -235,12 +400,41 @@ def verify(body, log=None, query=None):
                 continue
             kept.append(c)
             prev_dropped = False
-        if not dropped:
-            return body
-        if log:
+        if dropped and log:
             log("infra-verify: dropped %d claim/fix chunk(s) contradicted by live "
                 "Prometheus series (%s)" % (dropped, ", ".join(sorted(set(reasons)))))
-        return "\n\n".join(kept).rstrip()
+
+        # Sentence-level pass over the surviving chunks (semantics + units).
+        def ctx_fn():
+            def build():
+                if series is None and not prom_url:
+                    return None  # no label-capable source: keep every sentence
+                import datetime
+                dates, runtime = {}, {}
+                for labels, _v in _series(prom_url, Q_REPLACE_DATE, series):
+                    dates[labels.get("target", "")] = _parse_date(
+                        labels.get("upsAdvBatteryRecommendedReplaceDate", ""))
+                for labels, v in _series(prom_url, Q_RUNTIME, series):
+                    runtime[labels.get("target", "")] = v / 6000.0
+                if log:
+                    log("infra-verify: replace dates=%d runtime series=%d"
+                        % (len(dates), len(runtime)))
+                return {"dates": dates, "runtime": runtime,
+                        "today": today or datetime.date.today()}
+            return cached("sentence-ctx", build) or None
+
+        fixed_total, final = 0, []
+        for c in kept:
+            c2, n = _sentence_pass(c, ctx_fn, log)
+            fixed_total += n
+            if c2.strip():
+                final.append(c2)
+        if fixed_total and log:
+            log("infra-verify: fixed %d sentence(s) contradicted by live UPS "
+                "series (semantics/units)" % fixed_total)
+        if not dropped and not fixed_total:
+            return body
+        return "\n\n".join(final).rstrip()
     except Exception as e:  # noqa: BLE001
         if log:
             log("infra-verify: verify failed (%s) -- passing body through "

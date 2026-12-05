@@ -139,5 +139,141 @@ class StateClaims(unittest.TestCase):
         self.assertIn("failed power supply", out)
 
 
+# --- sentence-level semantics and units (2026-12-05 validation run) ----------
+import datetime  # noqa: E402
+
+TODAY = datetime.date(2026, 12, 5)
+
+# Exact text of the false chunk emailed by the validation run (no addresses).
+FALSE_CHUNK = (
+    "**Both UPS batteries past replace date (SPOF risk).** SNMP telemetry confirms "
+    "`upsAdvBatteryReplaceIndicator=1` on both apc-ups-1500 and apc-ups-3000. "
+    "Runtime estimates (~36h / ~32h) and 100% capacity are unverified since "
+    "batteries are flagged for replacement and diagnostics last ran 12/02/2026 "
+    "with no run-down calibration since. A real outage could yield dramatically "
+    "shorter runtime than advertised. **Propose:** schedule UPS battery "
+    "replacement for both units during a maintenance window (human-only)."
+)
+
+
+def series_stub(dates=None, runtime=None):
+    dates = dates or {"apc-ups-1500": "06/16/2025", "apc-ups-3000": "02/07/2030"}
+    runtime = runtime or {"apc-ups-1500": 122800.0, "apc-ups-3000": 107200.0}
+
+    def s(expr):
+        if expr == infra_verify.Q_REPLACE_DATE:
+            return [({"target": t, "upsAdvBatteryRecommendedReplaceDate": d}, 1.0)
+                    for t, d in dates.items()]
+        if expr == infra_verify.Q_RUNTIME:
+            return [({"target": t}, v) for t, v in runtime.items()]
+        raise AssertionError(expr)
+    return s
+
+
+def sverify(body, **kw):
+    logs = []
+    kw.setdefault("series", series_stub())
+    out = infra_verify.verify(body, log=logs.append, query=prom(), today=TODAY, **kw)
+    return out, logs
+
+
+class SentenceSemantics(unittest.TestCase):
+    def test_exact_false_chunk_is_corrected(self):
+        out, logs = sverify(FALSE_CHUNK)
+        self.assertNotIn("ReplaceIndicator=1", out)
+        self.assertNotIn("~36h", out)
+        self.assertNotIn("Both UPS batteries past replace date", out)
+        self.assertIn("only apc-ups-1500 past its recommended battery replace date", out)
+        self.assertIn("apc-ups-3000 not (due 2030-02-07)", out)
+        self.assertIn("apc-ups-1500 ~20 min", out)
+        self.assertIn("apc-ups-3000 ~18 min", out)
+        # the rest of the finding survives
+        self.assertIn("A real outage could yield", out)
+        self.assertIn("Propose:", out)
+        self.assertTrue(any("fixed 3 sentence" in m for m in logs), logs)
+
+    def test_true_ups1500_overdue_claim_is_kept(self):
+        body = ("PROBLEM:\n- apc-ups-1500 is past its recommended battery replace date "
+                "(06/16/2025). Propose planning a battery replacement, human-only.")
+        out, _ = sverify(body)
+        self.assertEqual(out, body)
+
+    def test_true_both_overdue_claim_kept_when_both_are_past(self):
+        body = "PROBLEM: - Both UPS batteries are past their recommended replace date. Propose replacing them."
+        series = series_stub(dates={"apc-ups-1500": "06/16/2025", "apc-ups-3000": "01/01/2026"})
+        out, _ = sverify(body, series=series)
+        self.assertEqual(out, body)
+
+    def test_overdue_claim_false_for_the_only_named_ups_is_dropped(self):
+        body = "PROBLEM:\n- apc-ups-3000 is overdue for a battery replace. Propose replacing it."
+        out, _ = sverify(body)
+        self.assertNotIn("overdue", out)
+
+    def test_future_replace_date_wording_is_kept(self):
+        body = "PROBLEM:\n- apc-ups-3000 battery will be past its replace date soon. Propose budgeting."
+        out, _ = sverify(body)
+        self.assertEqual(out, body)
+
+    def test_indicator_one_with_ok_meaning_is_kept(self):
+        body = "PROBLEM:\n- `upsAdvBatteryReplaceIndicator=1` means no replacement needed; but the exporter lags. Propose a check."
+        out, _ = sverify(body)
+        self.assertEqual(out, body)
+
+    def test_runtime_figure_close_to_live_is_kept(self):
+        body = "PROBLEM:\n- apc-ups-1500 runtime is ~20 min at current load. Propose a battery review."
+        out, _ = sverify(body)
+        self.assertEqual(out, body)
+
+    def test_runtime_against_a_budget_is_never_rewritten(self):
+        body = ("PROBLEM:\n- apc-ups-1500 runtime of 3 min is below the graceful-shutdown "
+                "budget. Propose a battery replacement.")
+        out, _ = sverify(body)
+        self.assertEqual(out, body)
+
+    def test_runtime_in_seconds_misread_as_hours_is_replaced(self):
+        body = "PROBLEM:\n- apc-ups-3000 runtime is about 30 hours at the current load. Propose a battery review."
+        out, _ = sverify(body)
+        self.assertNotIn("30 hours", out)
+        self.assertIn("[verified runtime:", out)
+
+    def test_no_series_source_keeps_everything(self):
+        out = infra_verify.verify(FALSE_CHUNK, query=prom(), today=TODAY)
+        self.assertEqual(out, FALSE_CHUNK)
+
+    def test_series_failure_keeps_everything(self):
+        def boom(expr):
+            raise OSError("down")
+        out = infra_verify.verify(FALSE_CHUNK, query=prom(), series=boom, today=TODAY)
+        self.assertEqual(out, FALSE_CHUNK)
+
+    def test_unnamed_single_ups_claim_is_kept(self):
+        body = "PROBLEM:\n- The larger rack UPS battery is past its replace date. Propose a plan."
+        out, _ = sverify(body)
+        self.assertEqual(out, body)
+
+    def test_unparsable_date_label_is_kept(self):
+        series = series_stub(dates={"apc-ups-1500": "n/a", "apc-ups-3000": "02/07/2030"})
+        body = "PROBLEM:\n- apc-ups-1500 is overdue for a battery replace. Propose a plan."
+        out, _ = sverify(body, series=series)
+        self.assertEqual(out, body)
+
+
+class SeriesHttpPath(unittest.TestCase):
+    def test_series_parses_prometheus_json(self):
+        import json
+        from unittest import mock
+        payload = json.dumps({"status": "success", "data": {"result": [
+            {"metric": {"target": "apc-ups-1500"}, "value": [1, "127600"]}]}}).encode()
+
+        class R:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return payload
+
+        with mock.patch("urllib.request.urlopen", return_value=R()):
+            out = infra_verify._series("http://prom", "x", None)
+        self.assertEqual(out, [({"target": "apc-ups-1500"}, 127600.0)])
+
+
 if __name__ == "__main__":
     unittest.main()

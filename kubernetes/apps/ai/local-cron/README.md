@@ -46,7 +46,13 @@ persona):
   conditions as the alert rules, over the 6h window) and drops a contradicted
   chunk plus its fix chunk; Prometheus unreachable or an unconfirmed claim
   passes through. Ships **suspended** until a manual run shows a false claim
-  caught. Tests: `cd resources && PYTHONPATH=. python3 -m unittest
+  caught. It also fixes sentences inside an otherwise real chunk: a battery
+  "past replace date" claim is checked per UPS against the
+  `upsAdvBatteryRecommendedReplaceDate` label (true for some UPSes only: rewritten
+  to the verified set), `ReplaceIndicator=1` cited as needing replacement is
+  dropped (PowerNet MIB: 1 = no replacement needed), and a runtime figure more
+  than 2x off `upsAdvBatteryRunTimeRemaining / 6000` minutes is replaced with the
+  live values. Tests: `cd resources && PYTHONPATH=. python3 -m unittest
   test_infra_verify`.
 - `ml-triage` / `ml-doer`
 - `network-triage` — a claimed flow-table / conntrack / BPF-map exhaustion is

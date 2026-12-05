@@ -242,6 +242,9 @@ data:
       # job retried repeatedly and still failed." Per Rob (2026-10-04) we page ONLY
       # on that, and only when it RECURS — >= 2 errors in 6h = a sustained GPU/
       # backend outage with multiple jobs failing, not a one-off exhausted window.
+      #   overflow          = the sweep outgrew the model's context window
+      #                       (backend UP); never requeued, alerted separately
+      #                       below when it recurs for one agent.
       # empty / malformed are deliberately NOT alerted (a drifting model is visible
       # via `grep TRIAGE_RESULT` but must not page). Tune the window/threshold if a
       # real outage proves to need faster or slower paging.
@@ -277,3 +280,29 @@ data:
                   kubectl -n ai logs -l app.kubernetes.io/name=local-cron --tail=200 | grep -E "TRIAGE_RESULT=error|backend/model unavailable"
                 Then check the GPU serving path in ns ai: ollama (P40 / worker8) and
                 the litellm + vllm-*-spark pods.
+          # A watcher whose sweep outgrows the model's context window
+          # (TRIAGE_RESULT=overflow) is blind every run until its tool output is
+          # trimmed: re-asking can't help, and it is NOT a GPU outage, so it no
+          # longer counts as `error` above. Fires when the SAME agent overflows on
+          # >= 2 distinct runs (pods) in 48h: the daily storage-triage on its
+          # second consecutive day, a 6-hourly triage on a repeat. Counted per pod
+          # so a re-shipped log line can't double-count one run. Email, not
+          # Pushover: actionable but never wake-worthy.
+          - alert: KagentTriageContextOverflow
+            expr: |
+              count by (agent) (sum by (agent, pod_name) (count_over_time({namespace="ai", app="local-cron"} |= "TRIAGE_RESULT=overflow " | json | regexp "agent=(?P<agent>[a-z0-9-]+)" [48h]))) >= 2
+            for: 10m
+            labels:
+              severity: warning
+              category: logs
+            annotations:
+              summary: "kagent triage: {{ $labels.agent }} sweep keeps exceeding the model context window"
+              description: >-
+                {{ $labels.agent }} ended TRIAGE_RESULT=overflow on {{ $value | humanize }}
+                runs in 48h: its prompt plus tool output no longer fits the strong
+                tier's 131072-token window, so the watcher produced no triage. The GPU
+                path is fine. Find the oversized tool results in the run's kagent
+                session (kagent-mcp get_task, per tool_call) and trim them at the
+                source: a narrower query in the cron PROMPT, runner-computed facts
+                in place of a cluster-wide list, or a smaller persona footprint.
+                  kubectl -n ai logs -l app.kubernetes.io/name=local-cron --tail=400 | grep -E "TRIAGE_RESULT=overflow|context window exceeded"

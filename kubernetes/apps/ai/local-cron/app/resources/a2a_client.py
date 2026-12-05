@@ -256,6 +256,29 @@ _BACKEND_MARKERS = (
 )
 
 
+# The agent's conversation (prompt + accumulated tool output) outgrew the model's
+# context window: vLLM's "maximum context length", or LiteLLM's
+# ContextWindowExceededError -- which, since the strong-fallback input cap was
+# enforced (home-ops#16667), is also what the 7B fallback now returns instead of
+# truncating to garbage. The backend is UP; re-asking the same sweep reproduces the
+# overflow, so this must NOT be treated as the retryable GPU-outage case even though
+# the error text names litellm. Seen live on storage-triage 2026-11-29..12-04
+# (cluster-wide pod + Longhorn backup listings pushed it past 131072 tokens).
+_OVERFLOW_MARKERS = (
+    "contextwindowexceeded", "maximum context length", "context window exceeded",
+)
+
+
+def is_context_overflow(text, state):
+    """True when a run ended `failed` because the model's context window was
+    exceeded. Only a `failed` state counts, so a completed reply that merely
+    mentions context windows can't trip it."""
+    if state != "failed":
+        return False
+    low = (text or "").lower()
+    return any(m in low for m in _OVERFLOW_MARKERS)
+
+
 def is_backend_unavailable(text, state):
     """True when a run failed because the model backend (GPU) — or the sandbox's
     egress to it — was unreachable: the retryable 'missing GPU/egress, requeue and
@@ -264,6 +287,10 @@ def is_backend_unavailable(text, state):
     # Transport failure reaching the controller/MCP endpoint itself.
     if state.startswith("transport-error"):
         return True
+    # A context-window overflow names litellm but the backend is serving; it is
+    # not retryable by waiting (see is_context_overflow).
+    if is_context_overflow(text, state):
+        return False
     # Agent reached but the task terminated 'failed': backend-down only if it
     # returned no text to classify, or its text names an upstream model/transport
     # error. A 'failed' task with a real (but untagged) reply is model drift, not a

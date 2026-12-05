@@ -122,6 +122,7 @@ kubectl --kubeconfig=/etc/kubernetes/admin.conf -n kube-system get cm kubeadm-co
 cp -a /etc/kubernetes/manifests/etcd.yaml /var/backups/etcd-timers/etcd.yaml.pre   # rollback
 
 # Verify BEFORE applying: the diff must be exactly the flags you added.
+# On master2/master3 it is not (initial-cluster changes): stop there, see below.
 kubeadm init phase etcd local --config /tmp/cc.yaml --dry-run 2>/dev/null \
   | sed -n '/^apiVersion: v1/,$p' > /tmp/etcd-new.yaml
 diff -u /etc/kubernetes/manifests/etcd.yaml /tmp/etcd-new.yaml
@@ -129,11 +130,24 @@ diff -u /etc/kubernetes/manifests/etcd.yaml /tmp/etcd-new.yaml
 kubeadm init phase etcd local --config /tmp/cc.yaml
 ```
 
-`kubeadm` reproduces the manifest **byte-for-byte** apart from the flags
-you added — verified with `--dry-run` on this cluster. It does not
-recompute peer URLs or `initial-cluster`. If a `--dry-run` diff ever
-shows more than your intended change, stop: applying it would break that
-member.
+On **master1** (the node the cluster was initialised on), `kubeadm`
+reproduces the manifest byte-for-byte apart from the flags you added
+(verified with `--dry-run`, 2026-12-05).
+
+**On master2 and master3 it does not.** They joined an existing
+cluster, and `kubeadm init phase etcd local` renders them as a new
+one-member cluster: `--initial-cluster` lists only that node and
+`--initial-cluster-state=existing` is dropped (verified with `--dry-run`,
+2026-12-05). A member with existing data ignores both flags, but if its
+data directory were ever wiped, that manifest would start a separate
+one-node cluster instead of rejoining. So the diff check above stops you
+on master2 and master3: do not run the apply step there. A way to apply
+an etcd flag change on the joined members without that rewrite is not
+worked out yet; settle it (and verify it with `--dry-run`) before the
+next timer change.
+
+If a `--dry-run` diff ever shows more than your intended change, stop:
+applying it would break that member.
 
 ### 3. Gate on health between nodes
 

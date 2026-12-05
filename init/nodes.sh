@@ -36,6 +36,34 @@ WORKERS=(worker2 worker3 worker4 worker5 worker6 worker7 worker8)
 # reference_worker8_diskless_longhorn_datalocality).
 LONGHORN_NODES=(master1 worker2 worker3 worker4 worker5 worker6 worker7)
 
+# Ceph CRUSH chassis per OSD node: the physical machine it runs on. worker5-8
+# are KVM guests on beast, so they share one chassis; with the pools'
+# failureDomain set to chassis, no PG keeps more than one replica on beast
+# and taking beast offline leaves every PG active. Rook reads
+# topology.rook.io/chassis only when it first creates a node's OSDs, so a
+# new OSD node (the MS-01) must be labelled before it joins the CephCluster
+# storage list. Chassis names must not collide with CRUSH host bucket names
+# (<host>-<domain-with-dashes>), so the short machine name is safe.
+declare -A CEPH_CHASSIS=(
+    [master1]=master1
+    [worker2]=worker2
+    [worker3]=worker3
+    [worker4]=worker4
+    [worker5]=beast
+    [worker6]=beast
+    [worker7]=beast
+    [worker8]=beast
+)
+
+# Label every OSD node with its chassis (idempotent). Needs SECRET_DOMAIN.
+label_ceph_chassis() {
+    local host
+    for host in "${!CEPH_CHASSIS[@]}"; do
+        kubectl label node "${host}.${SECRET_DOMAIN}" \
+            "topology.rook.io/chassis=${CEPH_CHASSIS[$host]}" --overwrite
+    done
+}
+
 # Teardown drain/delete order: workers first, then masters in reverse so
 # master1 (init node, etcd leader, VIP holder) goes last.
 DRAIN_ORDER=("${WORKERS[@]}" master3 master2 master1)

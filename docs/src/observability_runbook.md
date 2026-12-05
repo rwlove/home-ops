@@ -239,8 +239,8 @@ other routes sit above the `pushover` fallthrough:
   [Pending pod blocked on an extended resource](failure_mode_runbooks.md#pending-pod-blocked-on-an-extended-resource-device-plugin-not-advertising).
 - **`email`** — a small, explicit set of `alertname`s (a `=~` regex:
   the agent-ops and Windmill watchdog warnings, `NodeXfsShutdown`,
-  `CPUThrottlingHigh`, and `LokiRequestLatency`) routes to the `email`
-  receiver *instead of* `pushover`, to de-noise the pager.
+  `CPUThrottlingHigh`, `LokiRequestLatency`, and `ContainerMemoryNearLimit`)
+  routes to the `email` receiver *instead of* `pushover`, to de-noise the pager.
 - **`agent-ops-ingest`** (`continue: true`) — alerts carrying
   `queue: agent-ops` are forwarded to the Windmill agent-ops work queue.
   No PrometheusRule sets that label yet, so this matches zero alerts
@@ -551,6 +551,20 @@ collector ServiceMonitor (`prom-claude` endpoint). Series:
 - No series for the laptop? Check the client env, then
   `kubectl -n observability logs -l app.kubernetes.io/name=opentelemetry-collector`,
   then the `prom-claude` target in Prometheus.
+
+## Container memory near limit
+
+`ContainerMemoryNearLimit` (`prometheusrule-container-memory.yaml`, `warning`,
+emailed) is the early warning that sits in front of the `OOMKilled` critical:
+a container whose working set has been at or above 85% of its memory limit
+**and** whose RSS has been at or above 75% of it for 30 minutes. The RSS gate
+is what separates a leak or an undersized limit from page cache (file-serving
+apps, Prometheus' mmap'd TSDB, batch jobs), which sits near the limit by
+design. Containers with no memory limit never match.
+
+When it fires: check the Goldilocks VPA recommendation and the 14-day
+working-set peak for the workload, then raise the limit (OOM-bound memory
+limits are the one case where raising beats trimming) or chase the leak.
 
 ## kube-state-metrics
 

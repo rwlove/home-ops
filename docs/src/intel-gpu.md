@@ -95,3 +95,44 @@ resources:
   limits:
     gpu.intel.com/i915: 1
 ```
+
+## Jellyfin transcode settings
+
+Jellyfin's hardware transcode settings are **not in Git**. They are set through
+the Jellyfin UI/API and persisted in `encoding.xml` on the Jellyfin config PVC,
+not in the HelmRelease. The HelmRelease only requests `gpu.intel.com/i915: 1`
+and pins the pod to an Intel-iGPU node. A rebuild, or a restore of the config
+PVC from before these settings, leaves Jellyfin on software transcode
+(`HardwareAccelerationType=none`) with no error.
+
+Settings in effect as of 2026-12-05:
+
+| Setting | Value |
+| --- | --- |
+| Hardware acceleration | `qsv` (QSV device derived from VA-API on `/dev/dri/renderD128`) |
+| Hardware decoding codecs | h264, hevc, mpeg2video, vc1, vp9 |
+| 10-bit decoding (HEVC, VP9) | enabled |
+| Hardware encoding | enabled |
+| HEVC encoding / AV1 encoding | off |
+| Tonemapping (including VPP tonemapping) | off |
+
+Why these values: the HD 630 (Gen9.5) has no AV1 decode or encode, so AV1 is
+left out of the decode list and AV1 encoding stays off. HEVC encoding is off
+because H.264 output is what clients need. Tonemapping is off because
+OpenCL tonemapping on this iGPU is unverified, so check HDR sources before
+enabling it.
+
+**Re-apply after a rebuild:** Dashboard → Playback → Transcoding, set the values
+above, and save. Changes apply to the next playback session; no pod restart is
+needed.
+
+**Verify hardware use:** play something that forces a video transcode (for
+example a low bitrate cap on an HEVC source), then check the newest
+`FFmpeg.Transcode-*` log under `/config/log` in the Jellyfin pod. A hardware
+transcode shows `-hwaccel vaapi` (with `-init_hw_device qsv=…`) and the
+`h264_qsv` encoder. The `libx264` encoder means it fell back to software.
+Direct play and direct stream never invoke ffmpeg, so no log appears for them.
+
+**Placement:** the four Intel nodes (`worker2`, `worker3`, `worker4`, `master1`)
+carry the same iGPU and are identical for this purpose, so Jellyfin can run on
+any of them. Prefer a worker over `master1` (see [Overview](#overview)).

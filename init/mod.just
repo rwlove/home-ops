@@ -20,6 +20,6 @@ destroy:
 kubelet-resync node:
     cd .. && ./init/kubelet-resync.sh {{node}}
 
-[doc('Approve pending node CSRs (fallback when kubelet-csr-approver is not up yet)')]
-approve-csrs:
-    cd .. && ./init/approve-csrs.sh
+[doc('Approve pending kubelet CSRs that pass the approver rules (fallback when kubelet-csr-approver is down); --dry-run to preview')]
+approve-csrs *args:
+    cd .. && ./init/approve-csrs.sh {{args}}

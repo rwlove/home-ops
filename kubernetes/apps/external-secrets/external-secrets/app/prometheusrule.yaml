@@ -1,0 +1,40 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: external-secrets-rules
+spec:
+  groups:
+    - name: external-secrets
+      rules:
+        # Nothing alerted on ExternalSecrets until now; only Flux health
+        # checks would notice, and late. ESO keeps the last good k8s Secret
+        # when a refresh fails, so a broken 1Password Connect path is silent
+        # until a secret is new or rotated. Added (2026-12-05) ahead of
+        # narrowing Connect's egress from world to the 1Password FQDNs.
+        - alert: ExternalSecretNotReady
+          annotations:
+            summary: "ExternalSecret {{ $labels.exported_namespace }}/{{ $labels.name }} is not Ready"
+            description: |
+              {{ $labels.exported_namespace }}/{{ $labels.name }} has been Ready=False for 30m,
+              so its k8s Secret is not being refreshed (new or rotated values won't land).
+              kubectl -n {{ $labels.exported_namespace }} describe externalsecret {{ $labels.name }}
+          expr: externalsecret_status_condition{condition="Ready",status="False"} == 1
+          for: 30m
+          labels:
+            severity: warning
+        # Many at once = the shared path is down (1Password Connect, its
+        # upstream sync, or the ClusterSecretStore), not one bad item.
+        - alert: ExternalSecretsWidespreadNotReady
+          annotations:
+            summary: "{{ $value }} ExternalSecrets are not Ready"
+            description: |
+              {{ $value }} ExternalSecrets are Ready=False. Check the onepassword-connect
+              pod (/health shows the upstream 1Password sync state), its egress
+              (Hubble POLICY_DENIED drops to *.1password.com) and the
+              ClusterSecretStore status.
+          expr: count(externalsecret_status_condition{condition="Ready",status="False"} == 1) >= 5
+          for: 10m
+          labels:
+            severity: critical

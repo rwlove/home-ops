@@ -284,6 +284,47 @@ spec:
               - send: "pr"
               - expect_bytes: "\x01\x00\x13\x01Bad indicator byte"
           timeout: 5s
+        # Certificate-expiry modules: a TLS handshake and nothing else (no
+        # HTTP request), so the result doesn't depend on auth, routes or
+        # status codes. probe_ssl_earliest_cert_expiry feeds the TLSCert*
+        # alerts in prometheusrule.yaml. Both verify the chain and the name,
+        # so a wrong, untrusted or expired cert fails the probe
+        # (TLSCertProbeFailing) rather than reporting an expiry.
+        #
+        # kube-apiserver serving certs (Probes tls-kube-apiserver and
+        # tls-kube-apiserver-vip): kubeadm leaf certs signed by the cluster
+        # CA, verified against kube-root-ca.crt (extraConfigmapMounts below).
+        # No server_name: blackbox then verifies the target IP, which every
+        # apiserver cert carries as an IP SAN (its node IP and the VIP).
+        tls_kube_apiserver:
+          prober: tcp
+          tcp:
+            preferred_ip_protocol: "ip4"
+            tls: true
+            tls_config:
+              ca_file: /etc/kube-root-ca/ca.crt
+          timeout: 5s
+        # Gateway wildcard cert (Probe tls-gateways). The targets are the
+        # gateway LoadBalancer IPs, so the SNI is set here: the apex name,
+        # which the Certificate lists. Verified against the image's system
+        # roots (Let's Encrypt).
+        tls_gateway:
+          prober: tcp
+          tcp:
+            preferred_ip_protocol: "ip4"
+            tls: true
+            tls_config:
+              server_name: "${SECRET_DOMAIN}"
+          timeout: 5s
+    # The cluster CA for the tls_kube_apiserver module. A directory mount
+    # (no subPath) so a CA rotation propagates. automountServiceAccountToken
+    # is off for this pod, so the token volume's ca.crt isn't available.
+    extraConfigmapMounts:
+      - name: kube-root-ca
+        mountPath: /etc/kube-root-ca
+        configMap: kube-root-ca.crt
+        readOnly: true
+        defaultMode: 420
     fullnameOverride: blackbox-exporter
     image:
       registry: quay.io
@@ -302,11 +343,9 @@ spec:
         release: prometheus
       enabled: true
       rules:
-        # NB: the two BlackboxSslCertificate* alerts were removed — no
-        # probe uses an https module, so probe_ssl_earliest_cert_expiry
-        # was never populated and the rules could never fire. Cert
-        # expiry is handled by cert-manager. Re-add an https_2xx module
-        # + cert-bearing targets first if SSL monitoring is wanted here.
+        # Certificate expiry (TLSCert*) lives in prometheusrule.yaml next to
+        # this file, not here: a standalone PrometheusRule gets promtool
+        # unit tests, these embedded rules can't.
         # Infrastructure reachability — storage NFS path (brain/beast/
         # security-storage:2049) and the two ollama embed heartbeats.
         # These are genuinely page-worthy: a sustained failure means a

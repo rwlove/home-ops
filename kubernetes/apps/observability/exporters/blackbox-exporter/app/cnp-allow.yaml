@@ -31,7 +31,8 @@ spec:
     # Roborock, WiiM, aqara, frameo, Kodi, voice satellites, NFS on
     # brain/beast, DNS on brain and pihole) with ICMP / tcp_connect /
     # http_2xx / dns modules, plus in-cluster synthetic probes (ollama-embed,
-    # tei-embed-spark, vllm-driver-spark, windmill). Every LAN target resolves
+    # tei-embed-spark, vllm-driver-spark, windmill), plus TLS-expiry probes of
+    # the apiservers, the API VIP and the gateways. Every LAN target resolves
     # to a fixed address (dhcpd fixed-address + static A record in
     # lovenet-network-configuration); only the Guest VLAN, which nothing
     # probes, has a dynamic range. Re-audited 2026-12-05: no public target,
@@ -68,3 +69,18 @@ spec:
         - 192.168.5.64/32   # ups-3000
         - 192.168.5.65/32   # ups-3000-mgmt
         - 192.168.6.66/32   # pihole on beast (dns-forwarder 53)
+    # API VIP for the tls-kube-apiserver-vip probe. kube-vip holds it as an
+    # extra address on one control-plane node. Cilium learns node addresses
+    # from CiliumNode (InternalIP only, the VIP isn't listed) and apiserver
+    # addresses from the default/kubernetes EndpointSlice (the three node
+    # IPs). So from any node but the holder the VIP is a plain CIDR
+    # destination, which neither the entities above nor the baseline
+    # allow-apiserver match. The node IPs on :6443 (tls-kube-apiserver) are
+    # already covered by those. The gateway LB IPs (tls-gateways) are
+    # translated to the Envoy pods before policy, so `cluster` covers them.
+    - toCIDR:
+        - 192.168.6.1/32
+      toPorts:
+        - ports:
+            - port: "6443"
+              protocol: TCP

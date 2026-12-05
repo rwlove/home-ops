@@ -1,0 +1,215 @@
+---
+# promtool unit tests for prometheusrule.yaml (CertManagerAbsent,
+# CertManagerCertRenewalOverdue, CertManagerCertExpiringSoon,
+# CertManagerCertNotReady). Not a Kubernetes manifest: deliberately absent
+# from kustomization.yaml.
+#
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+# Locally, from the repo root (needs yq + docker or podman):
+#
+#   tools/test-prometheusrules.sh kubernetes/apps/cert-manager
+#
+# time() is the eval_time in seconds from 0, so a timestamp series of 0 is
+# "the test start" and 2592000 is "30 days after it".
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Renewal 30d out, expiry 60d out, Ready, controller scraped: nothing fires.
+  - name: healthy certificate fires nothing
+    interval: 1m
+    input_series:
+      - series: 'up{job="cert-manager", namespace="cert-manager"}'
+        values: "1x180"
+      - series: 'certmanager_certificate_renewal_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard"}'
+        values: "2592000x180"
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard"}'
+        values: "5184000x180"
+      - series: 'certmanager_certificate_ready_status{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard", condition="True"}'
+        values: "1x180"
+      - series: 'certmanager_certificate_ready_status{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard", condition="False"}'
+        values: "0x180"
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: CertManagerAbsent
+        exp_alerts: []
+      - eval_time: 2h
+        alertname: CertManagerCertRenewalOverdue
+        exp_alerts: []
+      - eval_time: 2h
+        alertname: CertManagerCertExpiringSoon
+        exp_alerts: []
+      - eval_time: 2h
+        alertname: CertManagerCertNotReady
+        exp_alerts: []
+
+  # Renewal time is t=0 and the cert never renews; expiry is 30d out. The
+  # condition (>6h overdue) holds from 6h, so `for: 15m` fires it after
+  # 6h15m: not at 6h10m, yes at 6h30m.
+  - name: failed renewal fires the overdue warning
+    interval: 1m
+    input_series:
+      - series: 'up{job="cert-manager", namespace="cert-manager"}'
+        values: "1x420"
+      - series: 'certmanager_certificate_renewal_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard"}'
+        values: "0x420"
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard"}'
+        values: "2592000x420"
+    alert_rule_test:
+      - eval_time: 6h10m
+        alertname: CertManagerCertRenewalOverdue
+        exp_alerts: []
+      - eval_time: 6h30m
+        alertname: CertManagerCertRenewalOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              exported_namespace: network
+              name: gateway-wildcard
+            exp_annotations:
+              summary: Certificate network/gateway-wildcard failed to renew
+              description: |-
+                network/gateway-wildcard passed its renewal time
+                6h 30m 0s ago and still hasn't renewed, so issuance
+                is failing. The current cert is still valid. Check
+                `kubectl -n network describe certificate gateway-wildcard`,
+                then its CertificateRequest, Order and Challenge (`kubectl get
+                certificaterequest,order,challenge -n network`). For
+                Let's Encrypt, look for ACME errors (429 = rate limit) and Hubble
+                POLICY_DENIED drops from cert-manager to the ACME, Cloudflare or DoH
+                endpoints in cert-manager/app/cnp-allow.yaml.
+      - eval_time: 6h30m
+        alertname: CertManagerCertExpiringSoon
+        exp_alerts: []
+
+  # A cert renewed on time keeps moving its renewal timestamp forward: an
+  # in-flight renewal that completes in minutes never fires.
+  - name: on-time renewal does not fire
+    interval: 1m
+    input_series:
+      - series: 'up{job="cert-manager", namespace="cert-manager"}'
+        values: "1x480"
+      # Renewal due at t=0, renewed at t=20m: the next renewal is 60d out.
+      - series: 'certmanager_certificate_renewal_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="databases", name="barman-cloud-server"}'
+        values: "0x20 5184000x460"
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="databases", name="barman-cloud-server"}'
+        values: "1296000x20 6480000x460"
+    alert_rule_test:
+      - eval_time: 8h
+        alertname: CertManagerCertRenewalOverdue
+        exp_alerts: []
+
+  # Expiry 6d out and no renewal: the critical fires after `for: 15m`, and
+  # the overdue warning is suppressed (it hands off below 7d).
+  - name: expiry under 7 days fires critical only
+    interval: 1m
+    input_series:
+      - series: 'up{job="cert-manager", namespace="cert-manager"}'
+        values: "1x480"
+      - series: 'certmanager_certificate_renewal_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="flux-system", name="kustomize-mutating-webhook"}'
+        values: "0x480"
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="flux-system", name="kustomize-mutating-webhook"}'
+        values: "518400x480"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CertManagerCertExpiringSoon
+        exp_alerts: []
+      - eval_time: 7h
+        alertname: CertManagerCertExpiringSoon
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              exported_namespace: flux-system
+              name: kustomize-mutating-webhook
+            exp_annotations:
+              summary: Certificate flux-system/kustomize-mutating-webhook expires in under 7 days
+              description: |-
+                flux-system/kustomize-mutating-webhook expires in
+                5d 17h 0m 0s and hasn't renewed. Everything using its
+                Secret breaks at expiry. Fix the issuance now: `kubectl -n
+                flux-system describe certificate kustomize-mutating-webhook`, then
+                its CertificateRequest, Order and Challenge. Once the cause is fixed,
+                `cmctl renew -n flux-system kustomize-mutating-webhook` forces an
+                immediate attempt.
+      - eval_time: 7h
+        alertname: CertManagerCertRenewalOverdue
+        exp_alerts: []
+
+  # Ready flips to False at t=10m: fires after `for: 30m` (not at 35m, yes
+  # at 45m).
+  - name: not-ready certificate fires
+    interval: 1m
+    input_series:
+      - series: 'up{job="cert-manager", namespace="cert-manager"}'
+        values: "1x60"
+      - series: 'certmanager_certificate_ready_status{job="cert-manager", namespace="cert-manager", exported_namespace="kube-system", name="k8tz-tls", condition="True"}'
+        values: "1x10 0x50"
+      - series: 'certmanager_certificate_ready_status{job="cert-manager", namespace="cert-manager", exported_namespace="kube-system", name="k8tz-tls", condition="False"}'
+        values: "0x10 1x50"
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: CertManagerCertNotReady
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: CertManagerCertNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              exported_namespace: kube-system
+              name: k8tz-tls
+              condition: "False"
+            exp_annotations:
+              summary: Certificate kube-system/k8tz-tls is not Ready
+              description: |-
+                kube-system/k8tz-tls has been Ready=False
+                for 30m, so its Secret is missing or doesn't match the spec. Check
+                `kubectl -n kube-system describe certificate k8tz-tls`
+                and its CertificateRequest.
+
+  # Controller target present but down (crash loop): fires after 30m.
+  - name: controller down fires absent
+    interval: 1m
+    input_series:
+      - series: 'up{job="cert-manager", namespace="cert-manager"}'
+        values: "0x60"
+      - series: 'up{job="webhook", namespace="cert-manager"}'
+        values: "1x60"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CertManagerAbsent
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: CertManagerAbsent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: cert-manager controller metrics are missing
+              description: |-
+                No healthy scrape of the cert-manager controller for 30m. While
+                it's missing, certificate renewal and expiry alerts can't fire,
+                and if the controller itself is down nothing renews. Check
+                `kubectl -n cert-manager get pods` and the controller logs.
+
+  # Controller target gone from discovery entirely: also fires.
+  - name: controller missing from discovery fires absent
+    interval: 1m
+    input_series:
+      - series: 'up{job="webhook", namespace="cert-manager"}'
+        values: "1x60"
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: CertManagerAbsent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: cert-manager controller metrics are missing
+              description: |-
+                No healthy scrape of the cert-manager controller for 30m. While
+                it's missing, certificate renewal and expiry alerts can't fire,
+                and if the controller itself is down nothing renews. Check
+                `kubectl -n cert-manager get pods` and the controller logs.

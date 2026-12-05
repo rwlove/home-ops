@@ -1,0 +1,107 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: cert-manager-rules
+spec:
+  groups:
+    # Until 2026-12-05 nothing alerted on cert-manager: an upstream mixin copy
+    # sat at the ks level, referenced by no kustomization. The renewal path
+    # matters most for the gateway wildcard (Let's Encrypt, DNS-01 through
+    # Cloudflare), whose controller egress was narrowed to three FQDNs on
+    # 2026-12-04 (#16661) and hasn't been exercised by a real renewal since.
+    #
+    # Why a renewal-overdue warning and not a fixed "< 30d left" one: the
+    # renew-before window differs per Certificate (30d for the Let's Encrypt
+    # wildcard and the 90-day webhook certs, 15d for barman-cloud and the
+    # kustomize-mutating-webhook). A fixed 30d threshold would fire on the
+    # 15d-window certs for half of every cycle. Comparing against each
+    # cert's own renewal time fires only when a renewal actually failed.
+    #
+    # The TLS probes in observability/exporters/blackbox-exporter check what
+    # the gateways actually serve. These rules check cert-manager's state.
+    # Unit tests: prometheusrule.test.yaml.
+    - name: cert-manager
+      rules:
+        # Without the controller's metrics every rule below evaluates empty,
+        # so this is the guard that keeps "no alert" meaning "no problem".
+        - alert: CertManagerAbsent
+          annotations:
+            summary: cert-manager controller metrics are missing
+            description: |-
+              No healthy scrape of the cert-manager controller for 30m. While
+              it's missing, certificate renewal and expiry alerts can't fire,
+              and if the controller itself is down nothing renews. Check
+              `kubectl -n cert-manager get pods` and the controller logs.
+          expr: absent(up{job="cert-manager", namespace="cert-manager"} == 1)
+          for: 30m
+          labels:
+            severity: warning
+        # cert-manager retries a failed issuance after 1h, 2h, 4h, ... so 6h
+        # past the renewal time means at least three attempts failed. That's
+        # still about 30 days before expiry for the gateway wildcard and 15
+        # days for the shortest-window certs. Hands off to
+        # CertManagerCertExpiringSoon at 7 days, so the two don't both fire.
+        - alert: CertManagerCertRenewalOverdue
+          annotations:
+            summary: Certificate {{ $labels.exported_namespace }}/{{ $labels.name }} failed to renew
+            description: |-
+              {{ $labels.exported_namespace }}/{{ $labels.name }} passed its renewal time
+              {{ $value | humanizeDuration }} ago and still hasn't renewed, so issuance
+              is failing. The current cert is still valid. Check
+              `kubectl -n {{ $labels.exported_namespace }} describe certificate {{ $labels.name }}`,
+              then its CertificateRequest, Order and Challenge (`kubectl get
+              certificaterequest,order,challenge -n {{ $labels.exported_namespace }}`). For
+              Let's Encrypt, look for ACME errors (429 = rate limit) and Hubble
+              POLICY_DENIED drops from cert-manager to the ACME, Cloudflare or DoH
+              endpoints in cert-manager/app/cnp-allow.yaml.
+          expr: |-
+            (
+              max by (exported_namespace, name) (time() - certmanager_certificate_renewal_timestamp_seconds{job="cert-manager"})
+                > 6 * 3600
+            )
+            and on (exported_namespace, name)
+            (
+              max by (exported_namespace, name) (certmanager_certificate_expiration_timestamp_seconds{job="cert-manager"} - time())
+                >= 7 * 86400
+            )
+          for: 15m
+          labels:
+            severity: warning
+        - alert: CertManagerCertExpiringSoon
+          annotations:
+            summary: Certificate {{ $labels.exported_namespace }}/{{ $labels.name }} expires in under 7 days
+            description: |-
+              {{ $labels.exported_namespace }}/{{ $labels.name }} expires in
+              {{ $value | humanizeDuration }} and hasn't renewed. Everything using its
+              Secret breaks at expiry. Fix the issuance now: `kubectl -n
+              {{ $labels.exported_namespace }} describe certificate {{ $labels.name }}`, then
+              its CertificateRequest, Order and Challenge. Once the cause is fixed,
+              `cmctl renew -n {{ $labels.exported_namespace }} {{ $labels.name }}` forces an
+              immediate attempt.
+          expr: |-
+            max by (exported_namespace, name) (certmanager_certificate_expiration_timestamp_seconds{job="cert-manager"} - time())
+              < 7 * 86400
+          for: 15m
+          labels:
+            severity: critical
+        # Ready=False covers a cert with no valid Secret: a first issuance
+        # that never completed, a spec change that can't be re-issued, or a
+        # deleted/mismatched Secret. A renewing cert stays Ready=True. A normal
+        # issuance takes a few minutes, so 30m is well past it.
+        - alert: CertManagerCertNotReady
+          annotations:
+            summary: Certificate {{ $labels.exported_namespace }}/{{ $labels.name }} is not Ready
+            description: |-
+              {{ $labels.exported_namespace }}/{{ $labels.name }} has been Ready={{ $labels.condition }}
+              for 30m, so its Secret is missing or doesn't match the spec. Check
+              `kubectl -n {{ $labels.exported_namespace }} describe certificate {{ $labels.name }}`
+              and its CertificateRequest.
+          expr: |-
+            max by (exported_namespace, name, condition) (
+              certmanager_certificate_ready_status{job="cert-manager", condition!="True"}
+            ) == 1
+          for: 30m
+          labels:
+            severity: warning

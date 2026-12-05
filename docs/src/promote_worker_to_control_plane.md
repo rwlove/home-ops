@@ -342,6 +342,13 @@ fails writes. Don't dawdle.
    picks the disk back up automatically. Otherwise add the host to the
    `CephCluster` `nodes` list.
 4. Resume any Flux kustomizations you suspended in Phase 2.
+5. In Git, swap the outgoing control plane's IP for the new one in two
+   static lists: `kubeApiServer.endpoints` in
+   `observability/kube-prometheus-stack/app/helmrelease.yaml` (apiserver
+   scrape) and the `tls-kube-apiserver` Probe in
+   `observability/exporters/blackbox-exporter/app/probes.yaml` (serving-cert
+   expiry). A retired IP left in the Probe fires `TLSCertProbeFailing`; a new
+   IP missing from it has no expiry alert.
 
 ## Phase 5 — Verify
 

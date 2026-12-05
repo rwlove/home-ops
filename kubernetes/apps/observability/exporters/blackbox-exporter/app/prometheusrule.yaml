@@ -1,0 +1,119 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: blackbox-tls-cert-expiry-rules
+spec:
+  groups:
+    # Expiry of the TLS certs the cluster actually serves, from the blackbox
+    # Probes tls-kube-apiserver, tls-kube-apiserver-vip and tls-gateways
+    # (probes.yaml). Until 2026-12-05 nothing probed TLS at all.
+    #
+    #   - TLSCertExpiringSoon (warning): kubeadm apiserver certs under 30
+    #     days, the gateway wildcard under 14 days.
+    #   - TLSCertExpiryImminent (critical): any of them under 7 days.
+    #   - TLSCertProbeFailing (warning): no successful handshake for an hour,
+    #     or a Probe not reporting at all. A broken probe must not read as
+    #     "nothing is expiring".
+    #
+    # The two expiry alerts cover disjoint ranges, so a cert under 7 days
+    # pages once. They are separate alertnames on purpose: the Alertmanager
+    # inhibit rule matches alertname+namespace only, so one shared name would
+    # let a critical on one target mute the warning on every other target.
+    #
+    # Why the gateway warns at 14 days, not 30: its cert is cert-manager's,
+    # renewed at 1/3 of its lifetime. Let's Encrypt certs drop from 90 to 64
+    # days on 2027-02-10 (renewal at about 21 days left), so a 30-day line
+    # would fire for about 9 days every cycle. CertManagerCertRenewalOverdue
+    # (cert-manager/app/prometheusrule.yaml) is the early warning for a
+    # failed renewal. 14 days is the backstop for a cert that renewed but
+    # isn't being served.
+    #
+    # min_over_time, not the latest sample: if one gateway pod still serves
+    # the old cert after a renewal, the alert holds instead of flipping with
+    # the load balancer, and a missed scrape doesn't reset `for:`. After a
+    # fix, the alert clears within the 1h window.
+    #
+    # Unit tests: prometheusrule.test.yaml.
+    - name: tls-cert-expiry
+      rules:
+        - alert: TLSCertExpiringSoon
+          annotations:
+            summary: TLS cert on {{ $labels.instance }} expires in {{ $value | humanizeDuration }}
+            description: |-
+              {{ $labels.instance }} ({{ $labels.job }}) serves a certificate that expires in
+              {{ $value | humanizeDuration }}.
+              {{- if eq $labels.job "probe/observability/tls-gateways" }}
+              This is the cert-manager gateway wildcard and it should have renewed already.
+              Check CertManagerCertRenewalOverdue and `kubectl -n network describe certificate`.
+              If cert-manager shows the new cert, a gateway pod hasn't loaded the Secret:
+              restart that Envoy deployment.
+              {{- else }}
+              This is a kubeadm cert, renewed only by a kubeadm upgrade or by
+              `kubeadm certs renew all` on that control plane followed by a restart of
+              its static pods. etcd and the other kubeadm certs on that node expire at
+              the same time. `kubeadm certs check-expiration` on the node lists them.
+              {{- end }}
+          expr: |-
+            (
+              min_over_time(probe_ssl_earliest_cert_expiry{job="probe/observability/tls-kube-apiserver"}[1h]) - time()
+                < 30 * 86400
+              or
+              min_over_time(probe_ssl_earliest_cert_expiry{job="probe/observability/tls-gateways"}[1h]) - time()
+                < 14 * 86400
+            )
+            and
+            (
+              min_over_time(probe_ssl_earliest_cert_expiry{job=~"probe/observability/tls-(kube-apiserver|gateways)"}[1h]) - time()
+                >= 7 * 86400
+            )
+          for: 1h
+          labels:
+            severity: warning
+        - alert: TLSCertExpiryImminent
+          annotations:
+            summary: TLS cert on {{ $labels.instance }} expires in {{ $value | humanizeDuration }}
+            description: |-
+              {{ $labels.instance }} ({{ $labels.job }}) serves a certificate that expires in
+              {{ $value | humanizeDuration }}. Clients will fail TLS at expiry.
+              {{- if eq $labels.job "probe/observability/tls-gateways" }}
+              This is the cert-manager gateway wildcard: every HTTPS route on both
+              gateways breaks. Check `kubectl -n network describe certificate` and its
+              Order/Challenge; if cert-manager already holds the new cert, restart the
+              Envoy deployments so they load it.
+              {{- else }}
+              This is a kubeadm cert: kubelets, controllers and kubectl lose the API
+              when it expires, and etcd's certs on that node expire with it. Run
+              `kubeadm certs renew all` on that control plane and restart its static
+              pods, or do the kubeadm upgrade now.
+              {{- end }}
+          expr: |-
+            min_over_time(probe_ssl_earliest_cert_expiry{job=~"probe/observability/tls-(kube-apiserver|gateways)"}[1h]) - time()
+              < 7 * 86400
+          for: 1h
+          labels:
+            severity: critical
+        # max_over_time == 0: not one success in the last hour. A short blip
+        # (a VIP failover, a pod roll) never fires; a broken probe does, after
+        # about 75 minutes. absent(): the Probe isn't scraped at all.
+        - alert: TLSCertProbeFailing
+          annotations:
+            summary: TLS expiry probe {{ $labels.job }}{{ if $labels.instance }} {{ $labels.instance }}{{ end }} is failing
+            description: |-
+              {{ $labels.job }} has had no successful TLS handshake
+              {{- if $labels.instance }} to {{ $labels.instance }}{{ end }} for over an
+              hour (or reports nothing at all), so that cert's expiry isn't being watched.
+              Either the endpoint serves a cert that fails verification (expired,
+              wrong name, untrusted, or none, e.g. an Envoy SDS wedge), or the prober
+              can't reach it: look for Hubble POLICY_DENIED drops from blackbox-exporter
+              (blackbox-exporter/app/cnp-allow.yaml). For a retired control plane,
+              update the Probe targets in probes.yaml.
+          expr: |-
+            max_over_time(probe_success{job=~"probe/observability/tls-(kube-apiserver|kube-apiserver-vip|gateways)"}[1h]) == 0
+            or absent(probe_success{job="probe/observability/tls-kube-apiserver"})
+            or absent(probe_success{job="probe/observability/tls-kube-apiserver-vip"})
+            or absent(probe_success{job="probe/observability/tls-gateways"})
+          for: 15m
+          labels:
+            severity: warning

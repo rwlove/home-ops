@@ -196,12 +196,33 @@ spec:
                   - port: "8188"
                     protocol: TCP
         egress:
-          # First run pulls ComfyUI (git), the Python venv (pypi), ComfyUI
-          # Manager, and re-downloads models (HuggingFace / civitai / github).
-          # The pypi family forces toEntities:[world]+443 (matchPattern FQDN
-          # gaps, see project_cilium_matchpattern_fqdn_limits.md), so the rule
-          # collapses to world:443 — matches the comfyui-allow precedent.
-          - toEntities: [world]
+          # Every container start runs the image's init: it installs the latest
+          # uv and upgrades torch (cu130 index), ComfyUI's requirements and the
+          # Manager's. A missing host there means error_exit -> CrashLoop.
+          # ComfyUI-Manager (registry, node archives, channel lists, git custom
+          # nodes) and model downloads fail silently instead, so a new custom
+          # node or model source needs its host added here. civitai is left
+          # out on purpose (no token, no observed use); add civitai.com and its
+          # delivery host when wanted. Re-audited 2026-12-04. toFQDNs binds on
+          # the queried name now that CoreDNS autopath is off (#12482); DNS
+          # visibility comes from the baseline allow-dns policy.
+          - toFQDNs:
+              # cold start (every restart)
+              - matchName: astral.sh                 # 301 -> releases.astral.sh
+              - matchName: releases.astral.sh        # uv installer + tarball
+              - matchName: download.pytorch.org      # cu130 wheel index
+              - matchName: download-r2.pytorch.org   # wheel files the index links to
+              - matchName: pypi.org
+              - matchName: files.pythonhosted.org
+              # ComfyUI-Manager + git custom nodes (uv's github fallback too)
+              - matchName: api.comfy.org
+              - matchName: cdn.comfy.org
+              - matchName: github.com
+              - matchPattern: "*.githubusercontent.com"
+              # model downloads (HuggingFace, incl. the Xet CDN 3 labels deep)
+              - matchName: huggingface.co
+              - matchPattern: "**.hf.co"
+              - matchPattern: "**.huggingface.co"
             toPorts:
               - ports:
                   - port: "443"

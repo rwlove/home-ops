@@ -570,3 +570,23 @@ spec:
       static:
         - "${SVC_GATEWAY_INT_ADDR}:443"
         - "${SVC_GATEWAY_EXT_ADDR}:443"
+---
+# yaml-language-server: $schema=https://k8s-schemas.home-operations.com/monitoring.coreos.com/probe_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: dns-external
+spec:
+  # Recursive resolution of a public name, through brain (what every LAN
+  # client uses) and through CoreDNS (what every pod uses). The dns_external
+  # module requires an A answer. Alerts ExternalDnsResolutionDown and
+  # CoreDNSExternalResolutionDown in helmrelease.yaml.
+  interval: 1m
+  module: dns_external
+  prober:
+    url: blackbox-exporter.observability.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - brain:53
+        - 10.43.0.10:53

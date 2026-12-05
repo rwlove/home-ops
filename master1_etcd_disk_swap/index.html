@@ -3089,8 +3089,14 @@ master1 — its old drive is kept untouched as a forensic copy):</p>
 <li><strong>Before the etcd <code>member remove</code>:</strong> <code>kubectl uncordon master1</code> — done.</li>
 <li><strong>After it:</strong> keep going forward. The cluster is fine on 2 voters for
   hours (the beast SPOF is the only exposure), so a failed install or join
-  can simply be retried. Don't put the old drive back: its etcd member is
-  gone and it would re-register a conflicting <code>master1</code>.</li>
+  can be retried. Retry a failed join cleanly: <code>kubeadm reset</code> on master1,
+  <code>etcdctl member remove</code> any <code>master1</code> member the failed join left behind
+  (list from a survivor), wipe <code>/var/lib/etcd</code>, then run the join again.
+  Never restart etcd in place on a half-joined node: its manifest may name
+  only itself, and with an empty data dir it would start a separate
+  one-node cluster (see <a href="../cluster_upgrade/">Cluster Upgrade</a>). Don't put
+  the old drive back: its etcd member is gone and it would re-register a
+  conflicting <code>master1</code>.</li>
 <li><strong>Worst case</strong> (etcd lost): restore from the Phase 2 snapshot per
   <a href="../cluster_rebuild/">Cluster Rebuild</a>.</li>
 </ul>

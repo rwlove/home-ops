@@ -218,14 +218,16 @@ spec:
                   - port: "8080"
                     protocol: TCP
         egress:
-          # world:443 — (1) the init container fetches the pinned mcp-proxy from
-          # PyPI, and (2) owlcli fetches current public rate/assumption tables at
-          # runtime (same reason selfhosted/owl has this egress). Only PUBLIC
-          # reference data leaves; warren's financial inputs arrive over the
-          # in-cluster MCP stream and never egress. Remove (1)'s justification if
-          # this is ever moved to a pre-baked combined image.
-          - toEntities:
-              - world
+          # PyPI only: the init container installs the pinned mcp-proxy. owlplanner
+          # itself makes no runtime network calls (its rate tables are bundled;
+          # re-audited 2026-12-04, correcting an earlier "fetches rate tables"
+          # claim). warren's financial inputs arrive over the in-cluster MCP stream
+          # and never egress. Drop this rule if the image is ever pre-baked.
+          # toFQDNs binds on the queried name now that CoreDNS autopath is off
+          # (#12482); DNS visibility comes from the baseline allow-dns policy.
+          - toFQDNs:
+              - matchName: pypi.org
+              - matchName: files.pythonhosted.org
             toPorts:
               - ports:
                   - port: "443"

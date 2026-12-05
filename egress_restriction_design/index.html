@@ -1678,10 +1678,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#status-update-2026-12-04-prevention-is-back-on-the-table" class="md-nav__link">
+  <a href="#status-update-2026-12-05-prevention-is-back-on-the-table" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Status update (2026-12-04): prevention is back on the table
+        Status update (2026-12-05): prevention is back on the table
       
     </span>
   </a>
@@ -2623,10 +2623,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#status-update-2026-12-04-prevention-is-back-on-the-table" class="md-nav__link">
+  <a href="#status-update-2026-12-05-prevention-is-back-on-the-table" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Status update (2026-12-04): prevention is back on the table
+        Status update (2026-12-05): prevention is back on the table
       
     </span>
   </a>
@@ -2906,8 +2906,8 @@
 (approach E) live; per-app narrowing (approach F) is opportunistic and
 ongoing. Tier 3 of the network security roadmap.
 Owner: home-ops
-Last updated: 2026-12-04</p>
-<h2 id="status-update-2026-12-04-prevention-is-back-on-the-table">Status update (2026-12-04): prevention is back on the table<a class="headerlink" href="#status-update-2026-12-04-prevention-is-back-on-the-table" title="Permanent link">&para;</a></h2>
+Last updated: 2026-12-05</p>
+<h2 id="status-update-2026-12-05-prevention-is-back-on-the-table">Status update (2026-12-05): prevention is back on the table<a class="headerlink" href="#status-update-2026-12-05-prevention-is-back-on-the-table" title="Permanent link">&para;</a></h2>
 <p>The premise behind approach E, that <code>toFQDNs.matchPattern</code> silently fails
 on canonical FQDNs, turned out to be a CoreDNS problem, not a Cilium one.
 CoreDNS <code>autopath @kubernetes</code> answered the search-expanded query, so
@@ -2915,8 +2915,8 @@ Cilium's DNS proxy never saw the canonical name. Autopath was removed in
 June 2026 (#12482). Since then, <code>toFQDNs</code> <code>matchName</code> and <code>matchPattern</code>
 bind on the queried name, and DNS visibility comes from the baseline
 <code>allow-dns</code> policy.</p>
-<p>A narrowing pass on 2026-12-03/04 (the follow-up to #13642) replaced most
-of the <code>world</code> egress rules that carried the old rationale. Each one was
+<p>Three narrowing waves on 2026-12-03..05 (the follow-up to #13642) replaced
+most of the cluster's <code>world</code> egress rules. Each one was
 sized from 14 days of <code>hubble_dns_queries_total{source_namespace,source_pod,query}</code>
 (the <code>labelsContext</code> added under Implementation notes below makes this
 possible) and validated after merge from the app's own policy identity:</p>
@@ -2931,14 +2931,40 @@ possible) and validated after merge from the app's own policy identity:</p>
 <li><strong>Prometheus (#16657):</strong> <code>toCIDR</code> /32s for the three off-cluster
   node-exporters.</li>
 <li><strong>Longhorn (#16656):</strong> the dead telemetry rule was removed.</li>
-<li><strong>Kept on <code>world</code> on purpose:</strong> khoj (#16632), whose web reading fetches
-  arbitrary result URLs.</li>
+<li><strong>Wave 1, continued:</strong> smtp-relay to <code>smtp.mailgun.org</code> (#16668);
+  kodi-playback-watcher to its Kodi box as a <code>toCIDR</code> /32 (#16654).</li>
+<li><strong>Wave 2 (<code>ai</code>):</strong> local-cron internet egress made opt-in per job by pod
+  label (#16675); calendar-mcp, kagent-evals, owl-mcp, rick-gonic-mcp
+  (#16676); feature-advisor (#16677); the six Spark inference apps,
+  HuggingFace as <code>**.hf.co</code> because the download CDN is three labels deep
+  and has been renamed twice, plus ComfyUI's install hosts (#16679); Ollama
+  Cloud disabled and <code>ollama.com</code> dropped (#16672).</li>
+<li><strong>Wave 3:</strong> owl (rule removed: no outbound calls), pr-mcp, rick-library-mcp,
+  esphome-reconciler, medikeep-ingest (#16688); Frigate and HA config-sync
+  SSH pinned to <code>github.com:22</code> (#16689); the paperless and immich offsite
+  backups pinned to their S3 bucket hosts (#16690); Paperless Gmail IMAP
+  (#16691); SNMP and Omada exporters as LAN <code>/32</code>s (#16700); blackbox as
+  its LAN target CIDRs (#16701); external-dns and cloudflare-ddns (#16702);
+  1Password Connect as <code>**.1password.com</code> / <code>**.1passwordusercontent.com</code>
+  (#16704).</li>
+<li><strong>Kept on <code>world</code> on purpose:</strong></li>
+<li>khoj (#16632), whose web reading fetches arbitrary result URLs.</li>
+<li>Other open-ended apps: searxng and searxng-mcp, glance, HA core,
+    node-red, Open WebUI, chrome-mcp, and the media-library metadata
+    fetchers.</li>
+<li>Recovery paths: cloudflared, wg-easy.</li>
 </ul>
 <p>Approach E's detection stays in place. Every pod's DNS query still goes
 through the proxy, so novel-destination alerting covers whatever remains
-broad. Paging-path changes got an out-of-band alarm in the same pass:
-Alertmanager delivery failures also go to email (#16659, #16664), and
-smtp-relay has a stuck-queue alert (#16666).</p>
+broad. Paths that could now fail silently got alarms in the same pass:</p>
+<ul>
+<li>Alertmanager delivery failures also go to email (#16659), plus a
+  catch-all Pushover route so <code>continue: true</code> matches still page (#16673).</li>
+<li>smtp-relay stuck-queue alert (#16666).</li>
+<li>Offsite backup staleness (#16690).</li>
+<li>iDRAC SNMP polling (#16700).</li>
+<li>ExternalSecrets not Ready (#16703).</li>
+</ul>
 <p>Rules of thumb for new policies:</p>
 <ul>
 <li><code>toFQDNs</code> (<code>matchName</code> first) for internet names.</li>

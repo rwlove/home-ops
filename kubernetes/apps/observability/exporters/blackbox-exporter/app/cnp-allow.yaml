@@ -27,24 +27,44 @@ spec:
             - port: "9115"
               protocol: TCP
   egress:
-    # Blackbox probes a mix of LAN hosts (~60 devices: cameras, UPSes,
-    # iDRAC, ESPHome devices, WLED, Roborock, Kodi, voice satellites,
-    # NFS servers, etc.) with ICMP + tcp_connect + http_2xx modules,
-    # plus an in-cluster synthetic prober (ollama-embed) that POSTs
-    # against /api/embed (the ollama-spark-embed probe was removed with
-    # ollama-spark, #13295). `cluster` covers
-    # the in-cluster targets; `world` + `host` + `remote-node` covers
-    # the LAN devices reached via the home DNS + RFC1918 routing.
+    # Blackbox probes 77 LAN targets (cameras, UPSes, iDRAC, ESPHome, WLED,
+    # Roborock, WiiM, aqara, frameo, Kodi, voice satellites, NFS on
+    # brain/beast, DNS on brain and pihole) with ICMP / tcp_connect /
+    # http_2xx / dns modules, plus in-cluster synthetic probes (ollama-embed,
+    # tei-embed-spark, vllm-driver-spark, windmill). Every LAN target resolves
+    # to a fixed address (dhcpd fixed-address + static A record in
+    # lovenet-network-configuration); only the Guest VLAN, which nothing
+    # probes, has a dynamic range. Re-audited 2026-12-05: no public target,
+    # and no probe redirect leaves the LAN.
     #
-    # NB: targeted `toEndpoints + toPorts: 11434` rules for ai/ollama
-    # were attempted (PRs #11859, #11862) but Cilium 1.19 did not
-    # realize them in the endpoint's allowed-egress-identities even
-    # though the selector → identity resolution succeeded. Using
-    # `toEntities: cluster` (the prometheus-allow pattern) sidesteps
-    # that. Tradeoff: any port to any in-cluster pod from blackbox.
-    # Blackbox is a sealed prober — the broader surface is acceptable.
+    # `cluster` covers the in-cluster targets (targeted toEndpoints rules did
+    # not realize on 1.19, PRs #11859/#11862). `host` must stay: each
+    # replica's own node's -iot/-security NICs show as reserved:host in the
+    # ipcache, which toCIDR doesn't match. L3 only (no port list), matching
+    # today's behaviour; port-scoping would need an icmps rule.
     - toEntities:
         - cluster
         - host
         - remote-node
-        - world
+    # LAN targets, replacing `world`. The IoT and Security VLANs (fixed
+    # addresses, high device churn) are /24s; everything else is a /32.
+    # A target outside this list fails its probe: critical DNS/NFS probes
+    # alert in 3-5m, strict devices in 15m, the sleepy tier only in 12h.
+    # Add new probe targets here.
+    - toCIDR:
+        - 10.10.20.0/24     # IoT VLAN
+        - 10.10.40.0/24     # Security VLAN
+        - 192.168.1.1/32    # brain (nfs 2049, dns 53)
+        - 192.168.1.5/32    # kodi-bedroom
+        - 192.168.1.6/32    # kodi-gym
+        - 192.168.1.11/32   # kodi-familyroom
+        - 192.168.1.22/32   # idrac
+        - 192.168.1.27/32   # beast (nfs 2049)
+        - 192.168.2.20/32   # frameo-basement
+        - 192.168.2.23/32   # frameo-familyroom
+        - 192.168.5.29/32   # brother
+        - 192.168.5.35/32   # ups-1500
+        - 192.168.5.36/32   # ups-1500-mgmt
+        - 192.168.5.64/32   # ups-3000
+        - 192.168.5.65/32   # ups-3000-mgmt
+        - 192.168.6.66/32   # pihole on beast (dns-forwarder 53)

@@ -19,6 +19,12 @@ sources:
   kubernetes_source:
     type: kubernetes_logs
     use_apiserver_cache: true
+    # Re-glob /var/log/pods every 15s (default 60s). A Job pod that prints
+    # only near the end and is deleted within the glob interval shipped
+    # nothing: warren-plan-refresh on 2026-12-01 wrote its result line 31s
+    # before its pod was deleted, so Loki had zero lines. 15s narrows that
+    # window; the extra globbing is cheap.
+    glob_minimum_cooldown_ms: 15000
     pod_annotation_fields:
       container_image: container_image
       container_name: container_name

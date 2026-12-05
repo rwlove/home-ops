@@ -25,10 +25,21 @@ spec:
       remediateLastFailure: false
   values:
     cephBlockPools:
+      # Ceph's built-in .mgr pool, declared so its rule follows the failure
+      # domain (it was on the default host rule).
+      - name: builtin-mgr
+        spec:
+          enableCrushUpdates: true
+          failureDomain: chassis
+          name: .mgr
+          replicated:
+            size: 3
+        storageClass:
+          enabled: false
       - name: ceph-blockpool
         spec:
           enableCrushUpdates: true
-          failureDomain: host
+          failureDomain: chassis
           replicated:
             size: 3
 
@@ -50,6 +61,12 @@ spec:
           reclaimPolicy: Delete
 
     cephClusterSpec:
+      # One bare-metal chassis is one OSD; re-protecting a whole chassis onto
+      # the rest would overfill the small OSDs. See ceph_chassis_failure_domain.md.
+      cephConfig:
+        global:
+          mon_osd_down_out_subtree_limit: chassis
+
       crashCollector:
         disable: false
 
@@ -248,11 +265,14 @@ spec:
       - name: ceph-filesystem
         spec:
           dataPools:
-            - failureDomain: host
+            - enableCrushUpdates: true
+              failureDomain: chassis
               name: data0
               replicated:
                 size: 3
           metadataPool:
+            enableCrushUpdates: true
+            failureDomain: chassis
             replicated:
               size: 3
           metadataServer:
@@ -303,6 +323,13 @@ spec:
             erasureCoded:
               codingChunks: 1
               dataChunks: 2
+            # Stays `host` on purpose. Rook's OSD PDB controller uses the
+            # smallest failureDomain across all pool specs and needs a
+            # topology-location-<domain> label on every OSD deployment;
+            # existing OSDs only carry host labels, so an all-chassis spec
+            # breaks drain protection. The live pool runs on the hand-made
+            # chassis rule; Rook never changes an EC pool's rule.
+            # See ceph_chassis_failure_domain.md.
             failureDomain: host
           gateway:
             instances: 2
@@ -318,7 +345,8 @@ spec:
             bucket:
               interval: 60s
           metadataPool:
-            failureDomain: host
+            enableCrushUpdates: true
+            failureDomain: chassis
             replicated:
               size: 3
           preservePoolsOnDelete: true

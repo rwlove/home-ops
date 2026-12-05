@@ -330,8 +330,14 @@ kubectl get clusters.postgresql.cnpg.io -A                           # all healt
 - **Before the etcd `member remove`:** `kubectl uncordon master1` — done.
 - **After it:** keep going forward. The cluster is fine on 2 voters for
   hours (the beast SPOF is the only exposure), so a failed install or join
-  can simply be retried. Don't put the old drive back: its etcd member is
-  gone and it would re-register a conflicting `master1`.
+  can be retried. Retry a failed join cleanly: `kubeadm reset` on master1,
+  `etcdctl member remove` any `master1` member the failed join left behind
+  (list from a survivor), wipe `/var/lib/etcd`, then run the join again.
+  Never restart etcd in place on a half-joined node: its manifest may name
+  only itself, and with an empty data dir it would start a separate
+  one-node cluster (see [Cluster Upgrade](cluster_upgrade.md)). Don't put
+  the old drive back: its etcd member is gone and it would re-register a
+  conflicting `master1`.
 - **Worst case** (etcd lost): restore from the Phase 2 snapshot per
   [Cluster Rebuild](cluster_rebuild.md).
 

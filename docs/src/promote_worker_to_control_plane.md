@@ -380,6 +380,13 @@ The cheapest rollback is **before Phase 3 step 3** (the new
   uncordon` is enough to put it back in service as a worker — but
   you'll need to re-add the labels you removed.
 
+If the new `kubeadm join --control-plane` fails partway, retry it
+cleanly: `kubeadm reset` on the new node, `etcdctl member remove` any
+member the failed join added (list from a survivor), wipe its
+`/var/lib/etcd`, then join again. Never restart etcd in place on a
+half-joined node: its manifest may name only itself, and with an empty
+data dir it would start a separate one-node cluster.
+
 After the new control plane has been healthy for ~24h, the old VM's
 etcd data dir can be wiped and the VM image deleted.
 

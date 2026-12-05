@@ -27,12 +27,15 @@ spec:
         - ports:
             - port: "3900"
               protocol: TCP
-    # External S3 (AWS Glacier Deep Archive) via rclone's crypt remote.
-    # The crypt remote wraps an s3 remote whose endpoint is AWS S3
-    # (s3.amazonaws.com / s3-<region>.amazonaws.com), so this is true
-    # internet egress, not the internal Garage gateway. Use world:443.
-    - toEntities:
-        - world
+    # External AWS S3 via rclone's crypt remote (provider AWS, region
+    # us-east-1, no custom endpoint, storage class STANDARD per the CronJob).
+    # rclone uses the virtual-hosted bucket hostname, the only name both
+    # runs in the 14-day window resolved. The regional path-style host is a
+    # fallback from the same S3 IP pool. Re-audited 2026-12-04. toFQDNs binds
+    # on the queried name now that CoreDNS autopath is off (#12482).
+    - toFQDNs:
+        - matchName: lovenet-paperless-offsite-backup.s3.us-east-1.amazonaws.com
+        - matchName: s3.us-east-1.amazonaws.com
       toPorts:
         - ports:
             - port: "443"

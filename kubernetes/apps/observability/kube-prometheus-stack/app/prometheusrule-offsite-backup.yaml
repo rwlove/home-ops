@@ -1,0 +1,30 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: offsite-backup-rules
+spec:
+  groups:
+    - name: offsite-backup
+      rules:
+        # The weekly offsite backups (paperless Sat 04:00, immich Sun 04:00
+        # ET) rclone to AWS S3. A failing run can take hours of rclone retries
+        # to reach Failed, and KubeJobFailed only covers that run while its
+        # Job exists; nothing watched "no good offsite copy lately". CNPG
+        # BackupStale only covers the in-cluster Garage side. 8 days = one
+        # missed weekly run plus a day of slack. Added with the S3 egress
+        # narrowing (2026-12-05) so a missed destination can't go unnoticed.
+        - alert: OffsiteBackupStale
+          expr: |
+            time() - kube_cronjob_status_last_successful_time{cronjob=~".*-offsite-backup"} > 8 * 86400
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.namespace }}/{{ $labels.cronjob }} has had no successful run in 8+ days"
+            description: |
+              The weekly offsite backup {{ $labels.cronjob }} last succeeded
+              {{ $value | humanizeDuration }} ago. Check the latest Job's rclone
+              log (kubectl -n {{ $labels.namespace }} logs job/<latest>) and
+              Hubble POLICY_DENIED drops to *.s3.us-east-1.amazonaws.com.

@@ -136,11 +136,15 @@ spec:
     egress: false
     ingress: false
   egress:
-    # External: rclone sync to crypt:* on AWS S3 (encrypted backend
-    # over the public S3 endpoint), HTTPS only. The rclone/rclone image
-    # pulls no packages and the S3 API is HTTPS, so no :80 is needed.
-    - toEntities:
-        - world
+    # External: rclone sync to crypt:* on AWS S3 (encrypted backend,
+    # provider AWS, region us-east-1, no custom endpoint), HTTPS only. rclone
+    # uses the virtual-hosted bucket hostname, the only name both runs in the
+    # 14-day window resolved. The regional path-style host is a fallback.
+    # Re-audited 2026-12-04. toFQDNs binds on the queried name now that
+    # CoreDNS autopath is off (#12482).
+    - toFQDNs:
+        - matchName: lovenet-immich-offsite-backup.s3.us-east-1.amazonaws.com
+        - matchName: s3.us-east-1.amazonaws.com
       toPorts:
         - ports:
             - port: "443"

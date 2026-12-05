@@ -196,6 +196,33 @@ spec:
               `mcp-gateway-istio` is unscrapable. Claude Code and any
               other MCP clients lose access to the MCP fleet.
 
+        # --- Broker NotReady: the stand-in for a liveness probe.
+        # The controller-generated broker Deployment carries only a
+        # readinessProbe on /readyz; upstream chose no livenessProbe
+        # (Kuadrant/mcp-gateway#760) and the MCPGatewayExtension CRD has
+        # no field to add one. /readyz takes mcpLock.RLock, so an mcpLock
+        # deadlock (Kuadrant/mcp-gateway#1713) makes it time out: the pod
+        # goes NotReady but is never restarted. 10m clears the
+        # startup/discovery window and a brief backend-wide outage
+        # (/readyz also 503s while no enabled backend is ready).
+        # Remediation is a pod delete (the controller recreates it). ---
+        - alert: MCPBrokerNotReady
+          expr: |
+            kube_deployment_status_replicas_available{namespace="mcp-system", deployment="mcp-gateway"}
+              < kube_deployment_spec_replicas{namespace="mcp-system", deployment="mcp-gateway"}
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "MCP broker NotReady ≥10m — agents may have lost their tools"
+            description: >-
+              The mcp-gateway broker has had no available replica for 10+
+              minutes. Either no enabled backend is ready, or the broker
+              is hung (its /readyz takes mcpLock, so an mcpLock deadlock
+              shows up here; nothing restarts it automatically). Check
+              broker logs and `/status`; if the process is hung, delete
+              the broker pod and run the federation check.
+
         # --- ext_proc gRPC stream failures against the broker
         # (outbound|50051||mcp-gateway.mcp-system.svc.cluster.local).
         # failure_mode_allow is false on that EnvoyFilter, so every

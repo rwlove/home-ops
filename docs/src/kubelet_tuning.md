@@ -84,18 +84,31 @@ renews it, so a year later it expires with no warning. With
 CSR, the cluster CA signs it, and the kubelet rotates it before it expires.
 
 `kubelet-csr-approver` (`kubernetes/apps/kube-system/kubelet-csr-approver/`)
-approves these CSRs. It checks that the node name starts with
-`(master|worker)<n>` or `spark`, and that the IP addresses fall inside the
-node subnets. A node with any other name has its CSR denied: widen
-`providerRegex` before joining it.
+approves these CSRs. It checks that each DNS name starts with the
+requesting node's own name and matches `(master|worker)<n>` or `spark`, and
+that every IP falls inside `providerIpPrefixes` (the node subnets
+192.168.1.0/24 and 192.168.4.0/24). A node with any other name has its CSR
+denied, so widen `providerRegex` before joining it. A node on a new subnet
+needs its range added.
+
+Those IP prefixes are the real security boundary. The signer uses the
+cluster CA, the same one that signs the API server, and the approver skips
+its name checks for a CSR that carries only IP addresses. Any IP inside the
+prefixes is therefore one a stolen node credential could get a
+cluster-trusted certificate for. They must never include the API VIP.
 
 A node has no serving certificate until its first CSR is approved (normally
 a few seconds after the kubelet starts with `serverTLSBootstrap`). Until
 then :10250 does not serve, so `kubectl logs`/`exec` and metrics scrapes for
 that node fail. Later restarts reuse the stored certificate. If the approver
-is down, approve the node's CSR by name: `kubectl get csr`, then
-`kubectl certificate approve <name>`. (`just cluster approve-csrs` approves
-every pending CSR without checking it.)
+is down, run `just cluster approve-csrs --dry-run`, then without
+`--dry-run`. It is stricter than the approver: each DNS name must equal the
+node name, and each IP must equal that node's InternalIP. It approves only
+kubelet CSRs that pass, and lists everything else with the reason. Approve
+anything it skips by name only after inspecting it
+(`kubectl get csr <name> -o yaml`). A blind `kubectl certificate approve`
+on every pending CSR would also approve a request for `system:masters`, or
+a serving certificate that names the API server.
 
 The kubelet stops serving a certificate once it has expired, so a renewal
 that keeps failing takes that node's :10250 down. The
@@ -114,7 +127,18 @@ CA-signed, every client of :10250 verifies them:
   `kubectl logs`/`exec`/`port-forward`.
 
 If you roll a node back to a self-signed certificate, all of these fail
-for that node until it has a CA-signed one again.
+for that node until it has a CA-signed one again. To roll back
+`serverTLSBootstrap`, do it in this order:
+
+1. Turn verification off first: revert `--kubelet-certificate-authority`
+   (per [Changing kube-apiserver Flags](control_plane_flags.md#rollback))
+   and the metrics-server and ServiceMonitor change (#16682).
+2. Then restore each node's `/var/lib/kubelet/config.yaml.pre-serving-tls`.
+   Also delete `/var/lib/kubelet/pki/kubelet.{crt,key}` so the kubelet
+   generates a fresh self-signed pair. The bring-up pair on master1 and
+   worker2-4 expires 2026-12-07, and the kubelet reuses whatever pair is on
+   disk, even an expired one.
+3. Restart the kubelet.
 
 Check a node's certificate (the issuer should be `CN=kubernetes`):
 

@@ -18,7 +18,7 @@ Everything is driven from the **laptop** now — the repo no longer needs a chec
 | `patches/<group>/` | n/a (manifests) | n/a | kubeadm patches for a node group. `small-control-plane` sets the kubelet memory reservations on the VM masters. `sync_kubelet_patches` in `nodes.sh` assigns groups to nodes. See [`kubelet_tuning.md`](../docs/src/kubelet_tuning.md). |
 | `kubelet-resync.sh` | Laptop (`just cluster kubelet-resync <node>`) | After a kubelet-config change | Syncs the node's patches from git, re-renders its kubelet config from the `kubelet-config` ConfigMap, restarts the kubelet, and prints the resulting reservations. |
 | `kube-vip.sh` | A control-plane host (root) | Standalone | The canonical kube-vip static-pod generator, used by [`promote_worker_to_control_plane.md`](../docs/src/promote_worker_to_control_plane.md). `create-cluster.sh` inlines an equivalent render over `ssh`; keep VIP/interface/version in sync. |
-| `approve-csrs.sh` | Laptop (`just cluster approve-csrs`) | Ad-hoc fallback | Approves pending node CSRs in bulk when `kubelet-csr-approver` isn't up yet. |
+| `approve-csrs.sh` | Laptop (`just cluster approve-csrs [--dry-run]`) | Ad-hoc fallback | When `kubelet-csr-approver` isn't running, approves only kubelet serving and client CSRs from node names the approver accepts, with matching subject, SANs and node-subnet IPs. Everything else stays Pending and is listed with the reason. |
 | `destroy-cluster.sh` | Laptop (`just cluster destroy`) | Tearing down to rebuild | Prompts for a `DESTROY` confirmation, suspends the Rook/Ceph HelmReleases, drains every node, runs `kubeadm reset`, wipes Ceph OSD devices, clears `/var/lib/{etcd,kubelet,longhorn,rook}`. **Destructive — only reuses the same hardware.** |
 
 ## Order

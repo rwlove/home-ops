@@ -8,8 +8,14 @@
 # substitution. The domain adds nothing anyway, since the approver already
 # requires the DNS name to start with the requesting node's own name.
 providerRegex: "^((master|worker)[0-9]+|spark)[.]"
+# The node subnets only. The kubelet-serving signer uses the cluster CA, and
+# a CSR with only IP SANs skips the approver's name checks. So any IP allowed
+# here is one a stolen node credential can get a cluster-trusted cert for.
+# That must never include the API VIP (192.168.6.1), which every kubelet
+# dials. A node on a new subnet needs its range added here.
 providerIpPrefixes:
-  - 192.168.0.0/16
+  - 192.168.1.0/24
+  - 192.168.4.0/24
 bypassDnsResolution: true
 resources:
   requests:

@@ -91,7 +91,10 @@ apiserver-to-kubelet path, including the certificate check.
 ## Rollback
 
 Per master, copy the backup back over the manifest. The kubelet restarts
-the apiserver from it:
+the apiserver from it. Use the same order as the apply: the non-holders
+first, then move the VIP off its holder (delete that master's kube-vip pod)
+before restoring the holder. A restore restarts the apiserver for ~45s,
+just like an apply.
 
 ```sh
 cp -p /root/kube-apiserver.yaml.pre-<change> /etc/kubernetes/manifests/kube-apiserver.yaml

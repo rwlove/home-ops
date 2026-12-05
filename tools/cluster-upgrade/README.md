@@ -67,6 +67,15 @@ bash rolling-upgrade.sh          # runs in the foreground; long — background i
 - **Stalled replica rebuild** (progress frozen, 0 MB/s) when the rebuild source
   was on an evicted node → **delete the stuck replica** to re-rebuild from a
   healthy one.
+- **Kubelet patches on upgrade:** `kubeadm upgrade node` re-renders the
+  kubelet config from the `kubelet-config` ConfigMap. Without the node's
+  patches it drops master2/3's small-control-plane memory override.
+  `pkg_upgrade_reboot` syncs the patches (`init/nodes.sh`) and passes
+  `init/upgradeconfiguration.yaml`, the same as `just cluster kubelet-resync`.
+- **Both VM control planes:** master2 then master3, one at a time with the
+  etcd quorum gate between. Before 2026-12-05 the script skipped master2. The
+  final verify now aborts if any node except spark (upgraded separately)
+  missed the target version.
 - **Stale operator kubeconfig:** `kubeadm upgrade` renews `admin.conf` on the
   masters, but not the `~/.kube/config` copy `init/create-cluster.sh` pulled at
   bring-up. That copy expires one year after bring-up and

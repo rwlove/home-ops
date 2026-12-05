@@ -17,6 +17,15 @@ spec:
   # The A2A call + send-gate live in the shared /app/triage_run.py (poll-to-
   # terminal a2a_client): a slow/empty agent degrades to a SILENT skipped run
   # instead of a KubeJobFailed page. This cron supplies only the domain prompt.
+  #
+  # SHIPPED SUSPENDED pending verifier validation (2026-12-05): the first manual
+  # run emitted a false "no UPS/BMC metrics scraped" PROBLEM that the runner only
+  # dropped by accident. INFRA_VERIFY (resources/infra_verify.py) now tests that
+  # class of claim, and UPS state claims, against Prometheus. Unsuspend after a
+  # manual run (`kubectl -n ai create job --from=cronjob/local-cron-infra-triage
+  # <name>`) shows the false claim caught ("infra-verify: dropped ...") and a true
+  # one kept.
+  suspend: true
   schedule: "5 */6 * * *"
   timeZone: America/New_York
   concurrencyPolicy: Forbid
@@ -76,10 +85,23 @@ spec:
                   value: infra triage
                 - name: BUDGET_SECONDS
                   value: "800"
+                # Deterministic backstop (resources/infra_verify.py): a claim that
+                # UPS / BMC metrics are missing, or that a UPS is on battery / low
+                # runtime / low capacity / needs a battery replace / over the load
+                # threshold, is dropped (with its fix chunk) when Prometheus
+                # positively contradicts it. Any failure passes the body through.
+                - name: INFRA_VERIFY
+                  value: "true"
+                - name: PROM_URL
+                  value: http://kube-prometheus-stack-prometheus.observability.svc.cluster.local:9090
                 - name: PROMPT
                   value: >-
                     Using your read-only tools, check the physical and host
-                    layer. Power: for each rack UPS, the battery-replace flag, last
+                    layer. UPS and BMC telemetry IS exported to Prometheus by the
+                    SNMP exporters: before concluding any metric is missing, search
+                    the metric-name list for the device family and query the names
+                    you find. State each finding as its own "- " bullet, one per
+                    device or condition. Power: for each rack UPS, the battery-replace flag, last
                     self-test result and age, estimated runtime at current load
                     against a graceful-shutdown budget, load against the load
                     alerts, and any on-battery event in the last 24h (duration,

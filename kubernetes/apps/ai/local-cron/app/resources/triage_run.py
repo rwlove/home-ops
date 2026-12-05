@@ -434,9 +434,10 @@ def main():
     # actionable). Unproductive and SILENT (a watcher must never notify just because
     # it couldn't conclude): empty (reachable but slow/non-terminal), malformed
     # (reachable but broke the tag contract — local-model drift), ungrounded (a
-    # PROBLEM reply from a turn with zero tool calls), error (backend/GPU
-    # unavailable through the whole requeue window). Only `error`, recurring, pages —
-    # see the kagent-triage LogQL rule; empty/malformed stay log-only.
+    # PROBLEM reply from a turn with zero tool calls), overflow (the sweep outgrew
+    # the model's context window), error (backend/GPU unavailable through the
+    # whole requeue window). Only `error` and `overflow`, each recurring, alert —
+    # see the kagent-triage LogQL rules; empty/malformed stay log-only.
     result = None
     drift_retry_used = False
     while True:
@@ -444,6 +445,19 @@ def main():
         mid = "triage-cron-retry" if drift_retry_used else "triage-cron"
         text, state, turn = a2a_client.call_agent_detail(
             AGENT_URL, AGENT, prompt, budget=per_call, message_id=mid)
+
+        # Context-window overflow: the backend is serving, but this sweep's prompt
+        # plus tool output does not fit the model. Neither requeueing nor the
+        # corrective re-ask can help (the same sweep overflows again), and calling
+        # it `error` would page KagentTriageGpuUnavailable / KubeJobFailed with the
+        # wrong cause. Its own result; sustained overflow alerts on its own rule
+        # (KagentTriageContextOverflow, observability/loki/app/configmap.yaml).
+        if a2a_client.is_context_overflow(text, state):
+            result = "overflow"
+            log("context window exceeded (state=%s) — the sweep outgrew the model's "
+                "window; not requeuing or re-asking (same prompt overflows again)"
+                % state)
+            break
 
         # Missing GPU / unreachable model backend → requeue: wait and retry the same
         # agent until the model is back or the window is spent.

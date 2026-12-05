@@ -141,5 +141,55 @@ class CallAgentDetail(unittest.TestCase):
         self.assertTrue(state.startswith("transport-error"))
 
 
+# A failed task's text once LiteLLM's pre-call check rejects an over-window
+# prompt. The LiteLLM message is verbatim from its log (2026-12-04 18:13 ET,
+# after home-ops#16667); the kagent "llm error response" wrapper is modelled on
+# the STREAM_ERROR replies seen in storage-operator sessions.
+OVERFLOW_TEXT = ('llm error response (code 400): "litellm.ContextWindowExceededError: '
+                 'litellm.BadRequestError: litellm._pre_call_checks: Context Window '
+                 'exceeded for given call. No models have context window large '
+                 'enough for this call."')
+VLLM_OVERFLOW_TEXT = ("This model's maximum context length is 131072 tokens. However, "
+                      "your prompt contains at least 131073 input tokens")
+
+
+class ContextOverflow(unittest.TestCase):
+    def test_overflow_is_not_backend_unavailable(self):
+        for t in (OVERFLOW_TEXT, VLLM_OVERFLOW_TEXT):
+            self.assertTrue(a2a_client.is_context_overflow(t, "failed"))
+            self.assertFalse(a2a_client.is_backend_unavailable(t, "failed"))
+
+    def test_real_backend_outage_still_requeues(self):
+        for t in ("", 'llm error response (code STREAM_ERROR): "connection refused"',
+                  "litellm.ServiceUnavailableError: no deployments available"):
+            self.assertFalse(a2a_client.is_context_overflow(t, "failed"))
+            self.assertTrue(a2a_client.is_backend_unavailable(t, "failed"))
+        self.assertTrue(a2a_client.is_backend_unavailable(
+            "", "transport-error: TimeoutError('timed out')"))
+
+    def test_completed_reply_mentioning_context_window_is_not_overflow(self):
+        self.assertFalse(a2a_client.is_context_overflow(
+            "ALL CLEAR\nNo context window exceeded issues found.", "completed"))
+
+    def test_overflow_run_ends_once_without_requeue_or_reask(self):
+        calls = []
+
+        def fake(*_a, **_k):
+            calls.append(1)
+            return OVERFLOW_TEXT, "failed", {}
+
+        with mock.patch.object(a2a_client, "call_agent_detail", side_effect=fake), \
+                mock.patch.object(triage_run, "notify_email") as mail, \
+                mock.patch.object(triage_run.time, "sleep") as slp, \
+                mock.patch.object(triage_run, "log") as log:
+            rc = triage_run.main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 1)
+        mail.assert_not_called()
+        slp.assert_not_called()
+        logged = " ".join(str(c.args[0]) for c in log.call_args_list)
+        self.assertIn("TRIAGE_RESULT=overflow", logged)
+
+
 if __name__ == "__main__":
     unittest.main()

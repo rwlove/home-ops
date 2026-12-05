@@ -178,6 +178,22 @@ spec:
         # emqx connection (mqtt://emqx.home:1883) is intra-namespace —
         # covered by baseline allow-intra-namespace. Zigbee serial dongle is
         # on a host /dev path with no network egress.
+        egress:
+          # Device firmware (OTA) update checks: z2m reads the Koenkk
+          # zigbee-OTA index from raw.githubusercontent.com, the only external
+          # name it queried in 14 days. Until 2026-12-05 the namespace
+          # default-deny blocked it, so "update available" never reported.
+          # Checking is passive; flashing stays a manual action in the z2m UI.
+          # A vendor-hosted image (an index entry pointing off GitHub) would
+          # fail visibly at that manual step; add its host here if one is
+          # wanted. toFQDNs binds on the queried name now that CoreDNS
+          # autopath is off (#12482).
+          - toFQDNs:
+              - matchName: raw.githubusercontent.com
+            toPorts:
+              - ports:
+                  - port: "443"
+                    protocol: TCP
     serviceMonitor:
       app:
         enabled: true

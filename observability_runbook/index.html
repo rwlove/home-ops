@@ -2186,6 +2186,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#container-memory-near-limit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Container memory near limit
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#kube-state-metrics" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2821,6 +2832,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#container-memory-near-limit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Container memory near limit
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#kube-state-metrics" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3190,8 +3212,8 @@ other routes sit above the <code>pushover</code> fallthrough:</p>
   <a href="../failure_mode_runbooks/#pending-pod-blocked-on-an-extended-resource-device-plugin-not-advertising">Pending pod blocked on an extended resource</a>.</li>
 <li><strong><code>email</code></strong> — a small, explicit set of <code>alertname</code>s (a <code>=~</code> regex:
   the agent-ops and Windmill watchdog warnings, <code>NodeXfsShutdown</code>,
-  <code>CPUThrottlingHigh</code>, and <code>LokiRequestLatency</code>) routes to the <code>email</code>
-  receiver <em>instead of</em> <code>pushover</code>, to de-noise the pager.</li>
+  <code>CPUThrottlingHigh</code>, <code>LokiRequestLatency</code>, and <code>ContainerMemoryNearLimit</code>)
+  routes to the <code>email</code> receiver <em>instead of</em> <code>pushover</code>, to de-noise the pager.</li>
 <li><strong><code>agent-ops-ingest</code></strong> (<code>continue: true</code>) — alerts carrying
   <code>queue: agent-ops</code> are forwarded to the Windmill agent-ops work queue.
   No PrometheusRule sets that label yet, so this matches zero alerts
@@ -3504,6 +3526,17 @@ collector ServiceMonitor (<code>prom-claude</code> endpoint). Series:
   <code>kubectl -n observability logs -l app.kubernetes.io/name=opentelemetry-collector</code>,
   then the <code>prom-claude</code> target in Prometheus.</li>
 </ul>
+<h2 id="container-memory-near-limit">Container memory near limit<a class="headerlink" href="#container-memory-near-limit" title="Permanent link">&para;</a></h2>
+<p><code>ContainerMemoryNearLimit</code> (<code>prometheusrule-container-memory.yaml</code>, <code>warning</code>,
+emailed) is the early warning that sits in front of the <code>OOMKilled</code> critical:
+a container whose working set has been at or above 85% of its memory limit
+<strong>and</strong> whose RSS has been at or above 75% of it for 30 minutes. The RSS gate
+is what separates a leak or an undersized limit from page cache (file-serving
+apps, Prometheus' mmap'd TSDB, batch jobs), which sits near the limit by
+design. Containers with no memory limit never match.</p>
+<p>When it fires: check the Goldilocks VPA recommendation and the 14-day
+working-set peak for the workload, then raise the limit (OOM-bound memory
+limits are the one case where raising beats trimming) or chase the leak.</p>
 <h2 id="kube-state-metrics">kube-state-metrics<a class="headerlink" href="#kube-state-metrics" title="Permanent link">&para;</a></h2>
 <p>Feeds <code>kube_pod_status_phase</code>, <code>kube_pod_container_status_*</code>,
 <code>kube_persistentvolumeclaim_*</code>, and similar object-state metrics that

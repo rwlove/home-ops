@@ -160,9 +160,23 @@ Rollback: `ceph osd crush move <host> root=default` for each host, then
 Merge only after Phase 3 passes. The PR sets `failureDomain: chassis`
 and `enableCrushUpdates: true` on the block pool, the CephFS data and
 metadata pools, and the object-store metadata pool; adds a `.mgr`
-CephBlockPool; sets the object-store `dataPool.failureDomain: chassis`
-(new pools only); and sets
+CephBlockPool; and sets
 `cephConfig.global.mon_osd_down_out_subtree_limit: chassis`.
+
+The object-store `dataPool.failureDomain` **stays `host` in git**. Rook's
+OSD disruption-budget controller takes the smallest failure domain
+across all pool specs and requires a `topology-location-<domain>` label
+on every OSD deployment. Rook builds that label from the OSD's
+`--crush-location` argument, which never changes after creation, so the
+existing OSDs only ever carry `host`. With every spec at `chassis`, the
+controller errors on each reconcile and stops managing the drain PDBs.
+Keeping one spec at `host` keeps it on host-level PDBs, which are
+stricter than chassis ones. The live EC pool still runs on the chassis
+rule below: Rook only changes a pool's rule when `enableCrushUpdates` is
+set, and never for an EC pool. **On a full rebuild, the object-store
+data pool comes back on a host rule; repeat the switch below.** Once
+every OSD has been recreated with a chassis label, the spec can move to
+`chassis`.
 
 Then switch the existing EC pool, back to back:
 

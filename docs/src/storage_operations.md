@@ -34,7 +34,8 @@ If the toolbox is down, a mon pod works with explicit connection flags:
 ```bash
 MON=$(kubectl get pod -n rook-ceph -l app=rook-ceph-mon -o name | head -1)
 kubectl exec -n rook-ceph "$MON" -c mon -- bash -c "
-  ceph --conf /etc/ceph/ceph.conf --keyring /etc/ceph/keyring-store/keyring -s
+  ceph --conf /etc/ceph/ceph.conf --keyring /etc/ceph/keyring-store/keyring \
+    -m \"\$ROOK_CEPH_MON_HOST\" -s
 "
 ```
 
@@ -45,10 +46,6 @@ the same mechanics more conveniently:
 kubectl rook-ceph -n rook-ceph -- ceph -s
 kubectl rook-ceph -n rook-ceph -- ceph osd tree
 ```
-
-Adding the toolbox is a tracked quality-of-life follow-up (see
-[`failure_mode_runbooks.md`](failure_mode_runbooks.md)); until it lands,
-budget the extra typing above for anything beyond a one-off check.
 
 ### Health checks
 

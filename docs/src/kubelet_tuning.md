@@ -84,15 +84,23 @@ renews it, so a year later it expires with no warning. With
 CSR, the cluster CA signs it, and the kubelet rotates it before it expires.
 
 `kubelet-csr-approver` (`kubernetes/apps/kube-system/kubelet-csr-approver/`)
-approves these CSRs. It checks that the node name matches
-`(master|worker)<n>` or `spark` under the cluster domain, and that the IP
-addresses fall inside the node subnets. A node with any other name has its
-CSR denied: widen `providerRegex` before joining it.
+approves these CSRs. It checks that the node name starts with
+`(master|worker)<n>` or `spark`, and that the IP addresses fall inside the
+node subnets. A node with any other name has its CSR denied: widen
+`providerRegex` before joining it.
 
-Between a kubelet restart and the CSR approval (normally a few seconds),
-:10250 does not serve, so `kubectl logs`/`exec` and metrics scrapes for that
-node fail briefly. If the approver is down, approve the node's CSR by hand:
-`kubectl get csr`, then `kubectl certificate approve <name>`.
+A node has no serving certificate until its first CSR is approved (normally
+a few seconds after the kubelet starts with `serverTLSBootstrap`). Until
+then :10250 does not serve, so `kubectl logs`/`exec` and metrics scrapes for
+that node fail. Later restarts reuse the stored certificate. If the approver
+is down, approve the node's CSR by name: `kubectl get csr`, then
+`kubectl certificate approve <name>`. (`just cluster approve-csrs` approves
+every pending CSR without checking it.)
+
+The kubelet stops serving a certificate once it has expired, so a renewal
+that keeps failing takes that node's :10250 down. The
+`KubeletServerCertificateExpiration` and
+`KubeletServerCertificateRenewalErrors` alerts cover this.
 
 Check a node's certificate (the issuer should be `CN=kubernetes`):
 

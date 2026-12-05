@@ -32,11 +32,17 @@ spec:
         - ports:
             - port: "8080"
               protocol: TCP
-    # → Google Sheets API (sheets/oauth2/accounts.googleapis.com) + PyPI for the
-    # ephemeral `uv run --with` dependency fetch. Broad HTTPS egress; could be
-    # tightened to toFQDNs later.
-    - toEntities:
-        - world
+    # → Google Sheets API (sheets.googleapis.com) with service-account token
+    # refresh (oauth2.googleapis.com), and PyPI for the `uv run --with`
+    # dependency fetch. Exactly these four across 14 days of runs
+    # (re-audited 2026-12-04); accounts.googleapis.com is unused.
+    # toFQDNs binds on the queried name now that CoreDNS autopath is off
+    # (#12482); DNS visibility comes from the baseline allow-dns policy.
+    - toFQDNs:
+        - matchName: sheets.googleapis.com
+        - matchName: oauth2.googleapis.com
+        - matchName: pypi.org
+        - matchName: files.pythonhosted.org
       toPorts:
         - ports:
             - port: "443"

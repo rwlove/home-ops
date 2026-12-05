@@ -60,7 +60,7 @@ spec:
               GONIC_URL: http://gonic.media.svc.cluster.local:80
               # Artist identity is decided by MusicBrainz (authoritative), not a
               # hand-maintained list — no artist names in config. MB needs only a
-              # User-Agent (hardcoded); egress is the existing world:443 rule.
+              # User-Agent (hardcoded); egress is the musicbrainz.org FQDN rule.
             # GONIC_ADMIN_USER/PASS (Robert's gonic admin) from 1Password, used only
             # by the rescan tool to trigger a Subsonic library rescan after a fix.
             envFrom:
@@ -221,9 +221,16 @@ spec:
               - ports:
                   - port: "4747"
                     protocol: TCP
-          # -> PyPI (443) for the ephemeral `uv run --with` dependency fetch.
-          - toEntities:
-              - world
+          # -> PyPI for the `uv run --with` dependency fetch at start, and
+          # MusicBrainz (the identity authority, server.py MB_API). A blocked
+          # MusicBrainz call makes a lookup return "unresolved" rather than fail,
+          # so keep it listed. Re-audited 2026-12-04.
+          # toFQDNs binds on the queried name now that CoreDNS autopath is off
+          # (#12482); DNS visibility comes from the baseline allow-dns policy.
+          - toFQDNs:
+              - matchName: pypi.org
+              - matchName: files.pythonhosted.org
+              - matchName: musicbrainz.org
             toPorts:
               - ports:
                   - port: "443"

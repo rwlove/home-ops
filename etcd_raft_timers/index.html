@@ -2812,17 +2812,19 @@ Find the leader:</p>
 <p>On <strong>master1</strong> (the node the cluster was initialised on), <code>kubeadm</code>
 reproduces the manifest byte-for-byte apart from the flags you added
 (verified with <code>--dry-run</code>, 2026-12-05).</p>
-<p><strong>On master2 and master3 it does not.</strong> They joined an existing
-cluster, and <code>kubeadm init phase etcd local</code> renders them as a new
-one-member cluster: <code>--initial-cluster</code> lists only that node and
-<code>--initial-cluster-state=existing</code> is dropped (verified with <code>--dry-run</code>,
-2026-12-05). A member with existing data ignores both flags, but if its
-data directory were ever wiped, that manifest would start a separate
-one-node cluster instead of rejoining. So the diff check above stops you
-on master2 and master3: do not run the apply step there. A way to apply
-an etcd flag change on the joined members without that rewrite is not
-worked out yet; settle it (and verify it with <code>--dry-run</code>) before the
-next timer change.</p>
+<p>On <strong>master2 and master3</strong>, which joined an existing cluster, the diff
+also shows <code>--initial-cluster</code> shrinking to that one member and
+<code>--initial-cluster-state=existing</code> disappearing (verified with <code>--dry-run</code>,
+2026-12-05). That is expected. It is exactly what every <code>kubeadm upgrade</code>
+writes too: <code>kubeadm</code> renders etcd with no member list on every path. It is
+harmless while the member's <code>/var/lib/etcd</code> holds data, because etcd ignores
+both flags then. On those two nodes, accept a diff of exactly your flags
+plus those two lines.</p>
+<p>The one thing never to do is start a member with an <strong>empty</strong> data
+directory from such a manifest: it would form a separate one-node cluster
+instead of rejoining. A member whose data is gone is removed and rejoined
+(see <a href="../promote_worker_to_control_plane/">Promote a worker to control plane</a>),
+not restarted.</p>
 <p>If a <code>--dry-run</code> diff ever shows more than your intended change, stop:
 applying it would break that member.</p>
 <h3 id="3-gate-on-health-between-nodes">3. Gate on health between nodes<a class="headerlink" href="#3-gate-on-health-between-nodes" title="Permanent link">&para;</a></h3>

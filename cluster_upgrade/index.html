@@ -3720,7 +3720,21 @@ above (which was for the 1.34 patch upgrade).</p>
 </span></code></pre></div>
 <h3 id="other-control-planes-master2-master3-kubeadm-upgrade-node">Other control planes (master2, master3): <code>kubeadm upgrade node</code><a class="headerlink" href="#other-control-planes-master2-master3-kubeadm-upgrade-node" title="Permanent link">&para;</a></h3>
 <p>Same as master1 but replace <code>kubeadm upgrade apply v1.35.4 --yes</code> with
-<code>kubeadm upgrade node</code>. Wait for <code>ceph -s HEALTH_OK</code> between each.</p>
+<code>kubeadm upgrade node --config /etc/kubernetes/upgradeconfiguration.yaml</code>,
+after syncing the node's kubelet patches. A bare <code>kubeadm upgrade node</code>
+re-renders the kubelet config without the small-control-plane memory
+override (see <a href="../kubelet_tuning/">Kubelet Tuning</a>).
+<code>tools/cluster-upgrade/rolling-upgrade.sh</code> does both. Wait for
+<code>ceph -s HEALTH_OK</code> between each.</p>
+<p>The upgrade also re-renders etcd on master2 and master3 with a one-member
+<code>--initial-cluster</code> and without <code>--initial-cluster-state=existing</code>.
+<code>kubeadm</code> always renders etcd that way (<code>CreateLocalEtcdStaticPodManifestFile</code>
+passes no member list). It is harmless while the member's
+<code>/var/lib/etcd</code> holds data, because etcd ignores both flags then. Never
+start a member with an <strong>empty</strong> data directory from such a manifest: it
+would form a separate one-node cluster. Remove the member and rejoin the
+node instead (see
+<a href="../promote_worker_to_control_plane/">Promote a worker to control plane</a>).</p>
 <h3 id="workers-with-hardware-pinned-variants">Workers (with hardware-pinned variants)<a class="headerlink" href="#workers-with-hardware-pinned-variants" title="Permanent link">&para;</a></h3>
 <p>The robust per-worker block is:</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="c1"># Pre-flight (do all of these IN ORDER):</span>

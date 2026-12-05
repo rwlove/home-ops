@@ -367,6 +367,32 @@ spec:
     monitoring:
       createPrometheusRules: true
       enabled: true
+      # Overrides merge into the chart's rule (mergeOverwrite), so expr and
+      # for replace the upstream values.
+      prometheusRuleOverrides:
+        # Upstream ships a predict_linear on a 2d window with no floor and no
+        # for:, so an image-pull burst on a node with 100+ GiB free projected
+        # "full in 5 days" and fired (4 episodes in 14 days, all false). Only
+        # warn when the filesystem is already under 20% free and the trend
+        # holds for an hour. kube-prometheus-stack's
+        # NodeFilesystemSpaceFillingUp covers the same ground node-wide.
+        CephNodeDiskspaceWarning:
+          expr: >-
+            (
+              predict_linear(node_filesystem_free_bytes{device=~"/.*",device!~"/dev/(rbd|longhorn).*"}[2d], 3600 * 24 * 5) < 0
+              and on(instance, device, mountpoint)
+              node_filesystem_free_bytes{device=~"/.*",device!~"/dev/(rbd|longhorn).*"}
+                / node_filesystem_size_bytes{device=~"/.*",device!~"/dev/(rbd|longhorn).*"} < 0.2
+            )
+            * on(instance) group_left(nodename) node_uname_info
+          for: 1h
+        # rook-ceph-mgr-recycle restarts the active mgr every 3h (prometheus
+        # module leak). Its first scrape after a restart reports every OSD
+        # down for one sample, and upstream gives this rule no for:, so it
+        # fired as critical on 2026-11-27 with all 8 OSDs up. 2m outlasts
+        # the cold-start sample; CephOSDDown (5m) still catches a real loss.
+        CephOSDDownHigh:
+          for: 2m
 
     route:
       dashboard:

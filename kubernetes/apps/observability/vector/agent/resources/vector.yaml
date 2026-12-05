@@ -25,6 +25,11 @@ sources:
     # before its pod was deleted, so Loki had zero lines. 15s narrows that
     # window; the extra globbing is cheap.
     glob_minimum_cooldown_ms: 15000
+    # Skip pod log files untouched for an hour when there is no checkpoint
+    # for them (new node, wiped /var/lib/vector-agent). Without it the
+    # agent re-ships every stale log on disk; the aggregator rewrites the
+    # timestamps, so the replay looks live to log-based alerts.
+    ignore_older_secs: 3600
     pod_annotation_fields:
       container_image: container_image
       container_name: container_name
@@ -69,6 +74,15 @@ sinks:
     # (surfaced as "client error (Connect)") and no pod logs reached Loki.
     address: http://vector-aggregator-app.observability.svc.cluster.local:6000
     inputs: ["kubernetes_source"]
+    # Backpressure: a fixed request concurrency and a 1 MiB batch bound
+    # what each agent can hold in flight at the aggregator. Adaptive
+    # concurrency climbed to 21 requests per agent during a log replay
+    # (2026-12-05) and the aggregators OOMKilled at 768Mi; normal load is
+    # ~300 events/s cluster-wide, far below this ceiling.
+    batch:
+      max_bytes: 1048576
+    request:
+      concurrency: 4
 
   kube_apiserver_audit:
     type: vector
@@ -82,6 +96,11 @@ sinks:
     # (surfaced as "client error (Connect)") and no pod logs reached Loki.
     address: http://vector-aggregator-app.observability.svc.cluster.local:6000
     inputs: ["kube_apiserver_audit_source"]
+    # Same backpressure caps as the kubernetes sink above.
+    batch:
+      max_bytes: 1048576
+    request:
+      concurrency: 4
 
   prometheus_metrics:
     type: prometheus_exporter

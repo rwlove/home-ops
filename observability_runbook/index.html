@@ -2139,6 +2139,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#claude-code-client-metrics-laptop--prometheus" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Claude Code client metrics (laptop → Prometheus)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2763,6 +2774,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#claude-code-client-metrics-laptop--prometheus" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Claude Code client metrics (laptop → Prometheus)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2885,7 +2907,7 @@ For named recurring failure modes with a documented root cause see
 </tr>
 <tr>
 <td>OpenTelemetry Collector</td>
-<td>OTLP trace ingestion → Tempo</td>
+<td>OTLP trace ingestion → Tempo; Claude Code client metrics → Prometheus (see below)</td>
 <td><code>kubernetes/apps/observability/opentelemetry-collector/</code></td>
 </tr>
 <tr>
@@ -3429,6 +3451,29 @@ already available.</p>
    ports (<code>4317</code> gRPC / <code>4318</code> HTTP) — same silent-drop failure mode as
    Prometheus scrapes and Loki shipping.</li>
 </ol>
+<h3 id="claude-code-client-metrics-laptop--prometheus">Claude Code client metrics (laptop → Prometheus)<a class="headerlink" href="#claude-code-client-metrics-laptop--prometheus" title="Permanent link">&para;</a></h3>
+<p>Claude Code's native OTLP <strong>metrics</strong> (token usage, cost) are pushed from
+the laptop to <code>https://otlp.&lt;domain&gt;/v1/metrics</code> — an HTTPRoute on the
+<strong>internal</strong> Gateway that allows only <code>POST /v1/metrics</code> to the collector
+(<code>:4318</code>). In the collector a dedicated metrics pipeline allowlists
+<code>claude_code.*</code>, strips identity/session attributes, converts delta →
+cumulative, and exposes a <code>prometheus</code> exporter on <code>:8889</code>, scraped via the
+collector ServiceMonitor (<code>prom-claude</code> endpoint). Series:
+<code>claude_code_token_usage_tokens_total{type,model,query_source,effort}</code> and
+<code>claude_code_cost_usage_USD_total{model,query_source,effort}</code>. Dashboard:
+"Claude Code usage" (<code>opentelemetry-collector/app/dashboard/</code>).</p>
+<ul>
+<li>The endpoint is <strong>unauthenticated and LAN-only</strong> (an OTLP exporter cannot
+  do the Authelia flow). Path allowlist + <code>filter/claude_only</code> bound what
+  it can do: traces and logs are not reachable from the LAN, and nothing
+  but <code>claude_code.*</code> metrics is kept.</li>
+<li>Metrics only, by design: Claude Code OTLP logs/events can carry prompt
+  content, so the client sets <code>OTEL_LOGS_EXPORTER=none</code> and the collector
+  has no logs pipeline.</li>
+<li>No series for the laptop? Check the client env, then
+  <code>kubectl -n observability logs -l app.kubernetes.io/name=opentelemetry-collector</code>,
+  then the <code>prom-claude</code> target in Prometheus.</li>
+</ul>
 <h2 id="kube-state-metrics">kube-state-metrics<a class="headerlink" href="#kube-state-metrics" title="Permanent link">&para;</a></h2>
 <p>Feeds <code>kube_pod_status_phase</code>, <code>kube_pod_container_status_*</code>,
 <code>kube_persistentvolumeclaim_*</code>, and similar object-state metrics that

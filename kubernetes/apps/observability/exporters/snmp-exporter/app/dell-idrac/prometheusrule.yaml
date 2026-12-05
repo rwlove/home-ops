@@ -1,0 +1,30 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: snmp-exporter-dell-idrac-rules
+spec:
+  groups:
+    - name: snmp-exporter-dell-idrac.rules
+      rules:
+        # Same shape as the apc-ups / omada-switches rules. Added with the
+        # world -> toCIDR egress narrowing (2026-12-05): until now nothing
+        # alerted if iDRAC polling stopped, so beast's hardware health
+        # (fans, PSUs, temps, disks) could go unread silently.
+        - alert: SnmpExporterDellIdracAbsent
+          annotations:
+            description: Dell iDRAC SNMP exporter has disappeared from Prometheus target discovery.
+            summary: Dell iDRAC SNMP exporter is down.
+          expr: absent(up{job=~".*snmp-exporter-dell-idrac.*"})
+          for: 5m
+          labels:
+            severity: critical
+        - alert: SnmpExporterDellIdracTargetDown
+          annotations:
+            description: SNMP polling of beast's iDRAC ({{ $labels.instance }}) has been failing for 15m; beast's fan, PSU, temperature and disk health are unreadable.
+            summary: Dell iDRAC SNMP target is not responding.
+          expr: up{job=~".*snmp-exporter-dell-idrac.*"} == 0
+          for: 15m
+          labels:
+            severity: warning

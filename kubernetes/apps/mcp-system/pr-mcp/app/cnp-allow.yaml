@@ -19,7 +19,22 @@ spec:
     egress: false
     ingress: false
   egress:
-    - toEntities: [world]
+    # REST only (no git binary): api.github.com for all PR work and the
+    # .yamllint.yaml fetch. The schema check GETs each manifest's
+    # `$schema=` URL; home-ops uses these five hosts (json.schemastore.org
+    # 301s to www.schemastore.org). A schema host missing here doesn't fail
+    # anything: pr-mcp silently skips that schema check, so add new schema
+    # hosts here. Re-audited 2026-12-04.
+    # toFQDNs binds on the queried name now that CoreDNS autopath is off
+    # (#12482); DNS visibility comes from the baseline allow-dns policy.
+    - toFQDNs:
+        - matchName: api.github.com
+        - matchName: raw.githubusercontent.com
+        - matchName: json.schemastore.org
+        - matchName: www.schemastore.org
+        - matchName: k8s-schemas.home-operations.com
+        - matchName: k8s-schemas.bjw-s.dev
+        - matchName: kubernetes-schemas.pages.dev
       toPorts:
         - ports:
             - port: "443"

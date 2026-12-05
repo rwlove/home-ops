@@ -63,7 +63,7 @@ relocates on a guess**.
 Env on the HelmRelease: `MEDIA_ROOT=/media` (RW), `BACKUP_ROOT=/revert`,
 `PORT=8095`, `GONIC_URL` (+ `GONIC_ADMIN_USER/PASS` from the `gonic` 1Password
 item, used only by `rescan`). No artist names in config — identity is MusicBrainz.
-The MB API needs only a User-Agent (hardcoded); egress is the existing `world:443`
+The MB API needs only a User-Agent (hardcoded); egress is the `musicbrainz.org` FQDN
 rule, and lookups are cached to `/revert/mb-cache.json`.
 
 ## Autonomy

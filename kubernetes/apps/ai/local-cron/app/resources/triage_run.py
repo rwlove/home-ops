@@ -62,6 +62,7 @@ import ha_verify
 import infra_verify
 import longhorn_verify
 import observability_verify
+import scrub
 from english_gate import is_non_english
 
 # The tag must LEAD a line, but tolerate the light markdown the CONTRACT permits
@@ -237,6 +238,10 @@ def is_empty_finding(body):
        LEADING bold term, so it doesn't rescue a benign roster line (those are
        plain prose or already cut by `_ROSTER_CUT` before this check runs).
 
+    UPDATE 2026-12-05: the TRADEOFF below is now narrowed by is_prose_finding():
+    an unmarked body is kept when it carries a proposal AND a failure word and
+    does not negate itself; the tag-line text is considered too.
+
     TRADEOFF (named, not hidden): the CONTRACT requires findings "as
     declaratives," not bulleted -- a model COULD in principle state its one
     real finding as a single un-bulleted, un-bolded, un-retagged prose
@@ -256,11 +261,74 @@ def is_empty_finding(body):
     place that bias trades against the prime directive (never bury a REAL
     alert), so it is scoped as narrowly as the signals above allow, and false
     positives already lean toward "still sent" in the test matrix."""
+    m = _TAG_RE.search(body)
+    head = m.group(2) if m else ""  # text on the SAME line as the tag
     stripped = _TAG_RE.sub("", body, count=1)
     substance = re.sub(r"[\s>*_#`.\-:]+", "", stripped)
     if len(substance) < 12:
-        return True
-    return not (_FINDING_MARK.search(stripped) or _TAG_RE.search(stripped))
+        # Nothing below the tag line. That is a bare/roster-only tag UNLESS the
+        # finding itself sits on the tag line ("PROBLEM: <one paragraph>") --
+        # the original check discarded the whole tag line, so a finding written
+        # on it was always "empty" (the 2026-12-05 infra-triage drop).
+        return not is_prose_finding(head)
+    if _FINDING_MARK.search(stripped) or _TAG_RE.search(stripped):
+        return False
+    # No itemized marker. Before calling it narrative, test for the SHAPE of a
+    # finding stated as one prose paragraph (see is_prose_finding).
+    return not is_prose_finding(head + "\n" + stripped)
+
+
+# SINGLE-PARAGRAPH FINDING (added 2026-12-05). Two things made a real infra-triage
+# finding vanish ("roster-only under PROBLEM tag"): (1) it was written as ONE
+# paragraph ON the tag line, and the check discarded the whole tag line, so
+# nothing was left below it; (2) even when it started on the next line, the
+# case-2 guard above treats an unmarked body as narrative (the TRADEOFF its
+# docstring names). The 2026-11-13 leak that guard exists to stop is a
+# healthy-narrative paragraph: it describes what is fine ("... expected
+# lifecycle patterns") and proposes nothing. The two shapes separate on
+# independent signals, ALL required to keep an unmarked body:
+#   1. it states a PROPOSAL (the CONTRACT requires "each problem and its one
+#      proposed fix"): "Next step:", "Proposed fix", "propose", "recommend", ...
+#   2. it states a FAILURE (a real problem word), so a proposal wrapped around a
+#      healthy description is not kept;
+#   3. it does not NEGATE the proposal ("no action needed", "nothing to fix"),
+#      and does not END on a benign verdict ("All clear.").
+# Still dropped: bare tags, roster dumps, narration, healthy narrative -- none
+# of them carries a proposal plus a failure word. Residual: a prose-only finding
+# with NO proposal is still demoted (the CONTRACT requires one; the raw reply is
+# already logged above the "not notifying" line).
+_PROPOSAL = re.compile(
+    r"(?i)\bnext[ \t]+step\b|\bproposed[ \t]+(?:fix|action|step|change)\b|"
+    r"\bpropos(?:e|es|ed|al)\b|\brecommend(?:s|ed|ation)?\b|\bremediat\w*|"
+    r"\bsuggest(?:s|ed)?\b|\bfix:|\baction:|"
+    r"\bshould[ \t]+(?:be[ \t]+)?(?:restart|rais|updat|check|inspect|scal|fix|"
+    r"re-?run|re-?creat|replac|drain|reboot)"
+)
+_FAILURE = re.compile(
+    r"(?i)\b(?:fail\w*|error\w*|down|missing|stale|unreachable|unavailable|"
+    r"exceed\w*|zero|crash\w*|oom\w*|degrad\w*|expir\w*|lost|dropp?\w*|"
+    r"not[ \t]*(?:ready|running|scraped|established|backed|reachable|healthy|"
+    r"available|responding|reporting)|mismatch\w*|saturat\w*|exhaust\w*|"
+    r"lagging|behind|stuck|pending[ \t]+reboot|on[ \t]+battery)\b"
+)
+_NEGATED_PROPOSAL = re.compile(
+    r"(?i)\b(?:no|nothing|none|not|without)\b[^.\n]{0,30}"
+    r"\b(?:next[ \t]+step|action|fix|change|intervention|remediation|propos\w*)\b"
+)
+
+
+def is_prose_finding(text):
+    """True when an UNMARKED body (no bullet/bold-lead/heading/second tag) is
+    still a real finding: it proposes something, names a failure, does not
+    negate its own proposal, and does not close on a benign verdict. All
+    three-plus signals are required, so the healthy-narrative leak shape
+    (describes what is fine, proposes nothing) stays dropped."""
+    body = text.strip()
+    if not body or _NEGATED_PROPOSAL.search(body):
+        return False
+    if _BENIGN_VERDICT.search(body):
+        return False
+    return bool(_PROPOSAL.search(body) and _FAILURE.search(body))
 
 # DETERMINISTIC PREAMBLE / NARRATION STRIP. The tag regex finds the FIRST leading
 # tag anywhere, so everything the model wrote BEFORE it -- an alert roster, its
@@ -404,6 +472,14 @@ def _post(url, data, ctype, timeout=30):
 
 
 def notify_email(subject, body):
+    # Common send path for every triage watcher: scrub internal addresses once,
+    # here, AFTER the finding gate (so an address-only finding is still sent).
+    # Only the count is logged -- never the raw text.
+    subject, n_s = scrub.scrub(subject)
+    body, n_b = scrub.scrub(body)
+    if n_s + n_b:
+        log("scrubbed %d internal address/host reference(s) from the outgoing mail"
+            % (n_s + n_b))
     data = json.dumps({"subject": subject, "body": body, "agent": AGENT_NAME}).encode()
     code = _post(NOTIFY_URL, data, "application/json")
     log("problem emailed (HTTP %s)" % code)

@@ -73,6 +73,89 @@ class StripBenignItems(unittest.TestCase):
         self.assertIn("Omada", out)
 
 
+# Reconstructed leak / finding bodies for the shared is_empty_finding gate.
+# 2026-11-13 storage-triage: healthy narrative PREAMBLE under a PROBLEM tag (the
+# real finding had been dropped as confirmed-protected). Reconstructed from the
+# docstring of is_empty_finding -- the original body was not preserved.
+LEAK_1113 = (
+    "PROBLEM: All Longhorn volumes show `lastBackupAt` within their recurring-job "
+    "windows and the replicas are healthy. The detached volumes are owned by "
+    "CronJobs and scaled-to-zero workloads, so these are expected lifecycle "
+    "patterns rather than gaps."
+)
+# 2026-11-14 observability-triage: a REAL itemized reply, every item shaped
+# "**Name** (details) - text." (bold-lead, no dash). Must stay KEPT.
+REAL_1114 = (
+    "PROBLEM:\n"
+    "**KagentFleetTaskActivityStale** (critical) - no fleet task activity for 6h. "
+    "Propose checking the controller logs.\n"
+    "**KubeletTooManyPods** (warning) - a node is at its pod limit. Propose "
+    "draining one workload."
+)
+# 2026-12-05 infra-triage-manual-0817 (addresses and device names removed): ONE
+# un-bulleted paragraph that is a real, wrong-or-right finding with a proposal.
+PARA_0817 = (
+    "PROBLEM: SNMP exporter targets for the UPS units and the storage host's BMC "
+    "are `up=1` but zero device-specific metrics are scraped -- no UPS "
+    "battery/load/runtime or BMC power-supply/fan/temperature metrics in "
+    "Prometheus despite all 9 SNMP targets being reachable. Root cause: exporter "
+    "`snmp.yaml` profile mismatch, wrong community string, or OID walk returning "
+    "empty. Next step: exec into the exporter pod and snmpwalk the device, then "
+    "fix the job's `snmp.yaml` mapping."
+)
+
+
+class IsEmptyFinding(unittest.TestCase):
+    def test_1113_healthy_narrative_stays_dropped(self):
+        self.assertTrue(triage_run.is_empty_finding(LEAK_1113))
+
+    def test_1114_bold_lead_items_stay_kept(self):
+        self.assertFalse(triage_run.is_empty_finding(REAL_1114))
+
+    def test_0817_single_paragraph_finding_now_kept(self):
+        self.assertFalse(triage_run.is_empty_finding(PARA_0817))
+
+    def test_bare_tag_and_roster_only_dropped(self):
+        self.assertTrue(triage_run.is_empty_finding("PROBLEM:"))
+        self.assertTrue(triage_run.is_empty_finding("PROBLEM:\n\n   "))
+        self.assertTrue(triage_run.is_empty_finding("PROBLEM: - ok."))
+
+    def test_narrative_that_negates_its_own_proposal_dropped(self):
+        for t in (
+            "PROBLEM: Every pod is Running and every backup completed on schedule; "
+            "no action needed and nothing to fix.",
+            "PROBLEM: The earlier errors cleared on their own and the cluster is "
+            "healthy. No next step is required.",
+            "PROBLEM: All nodes are healthy and there were no failures this run. "
+            "All clear.",
+        ):
+            self.assertTrue(triage_run.is_empty_finding(t), t)
+
+    def test_proposal_without_a_failure_dropped(self):
+        t = ("PROBLEM: All volumes are protected on schedule and replicas are "
+             "healthy. Proposed fix: keep monitoring the recurring jobs.")
+        self.assertTrue(triage_run.is_empty_finding(t))
+
+    def test_failure_without_a_proposal_dropped(self):
+        t = ("PROBLEM: Two pods crashed earlier in the window and were restarted "
+             "by their controllers; the node was briefly unavailable.")
+        self.assertTrue(triage_run.is_empty_finding(t))
+
+    def test_narration_never_counts_as_a_finding(self):
+        t = triage_run.strip_preamble(
+            "Let me check the exporter.\nPROBLEM:\nLet me look at the metrics.")
+        self.assertTrue(triage_run.is_empty_finding(t))
+
+    def test_prose_finding_with_second_tag_or_bullet_unchanged(self):
+        self.assertFalse(triage_run.is_empty_finding(
+            "PROBLEM: - a node is NotReady. Propose a reboot window."))
+
+    def test_prose_finding_survives_the_full_strip_chain(self):
+        body = triage_run.strip_benign_items(
+            triage_run.strip_roster(triage_run.strip_preamble(PARA_0817)))
+        self.assertFalse(triage_run.is_empty_finding(body))
+
+
 class Grounding(unittest.TestCase):
     TURN = {"session_id": "s", "task_id": "t"}
 

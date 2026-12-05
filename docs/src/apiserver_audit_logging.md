@@ -1,8 +1,15 @@
 # Apiserver Audit Logging — Phase 5.P operator runbook
 
-**Operator-side.** Per Inv 9, control-plane static-pod manifests are
-not modified by agents. Agents prep the policy file + Vector pipeline;
-the kubeadm patch + apiserver restart per node is yours.
+**Rob present.** Per Inv 9, control-plane static-pod manifests are only
+changed with Rob present and approving the specific change, one node at
+a time. Agents prep the policy file + Vector pipeline.
+
+Step 3 below edits the manifest by hand. The next `kubeadm upgrade`
+re-renders the manifest from the `kubeadm-config` ConfigMap and drops a
+hand edit, so also put the same flags, volumes and mounts in the
+ConfigMap (`apiServer.extraArgs` / `apiServer.extraVolumes`), or
+apply them only through it, per
+[Changing kube-apiserver Flags](control_plane_flags.md).
 
 ## What this gives us
 

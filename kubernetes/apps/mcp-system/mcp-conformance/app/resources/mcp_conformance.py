@@ -38,7 +38,21 @@ Three check types:
     mismatch means the broker and virtualserver are fine but the
     controller's one-shot discovery cache is stale -- proven twice
     (2026-11-14, 2026-11-16) -- a class no protocol-level broker probe can
-    ever catch, since the bug isn't in the broker.
+    ever catch, since the bug isn't in the broker. A shortfall made up of
+    the tools of backends Check A already found missing is NOT staleness:
+    kagent re-discovered while they were gone and re-syncs on its own once
+    they return (2026-12-04: 324/328 for the 4 netbox_* tools, back to 328
+    within 15 min). That case is logged, not reported a second time.
+
+Backend pod health: every per-backend finding (Check A vanished, Check B
+failing) reads the backend's own pods -- MCPServerRegistration -> HTTPRoute
+-> Service selector -> pods, plus metrics.k8s.io -- and, when they are
+unhealthy (not Ready, waiting, terminated/OOMKilled in the last 2h, or at
+>=85% of the memory limit), states that as the likely cause instead of a
+generic guess. On 2026-12-04 three emails blamed NetBox, the registration
+and the kagent cache in turn; the cause of all three was the netbox-mcp pod
+at its memory limit, then OOMKilled. Best-effort: a lookup error leaves the
+generic text in place.
 
 Auth: mints its OWN short-lived bearer each run via the SAME Authelia
 client-credentials flow the mcp-gateway-jwt-rotator CronJob uses (client_id/
@@ -66,6 +80,7 @@ conventions (same no-deps, same notify-mcp /send contract). canary-tools.yaml
 is valid JSON (kept as *.yaml for human skimmability) so it parses with the
 stdlib json module -- no PyYAML dependency.
 """
+import calendar
 import json
 import os
 import re
@@ -283,23 +298,33 @@ def call_tool(token, path, vs_header, session_id, tool, args):
 # --------------------------------------------------------------------------
 # Check A -- prefix-presence (full-aggregate profile only).
 # --------------------------------------------------------------------------
-def prefix_presence_findings(profile_name, tools, backends):
+def vanished_backends(tools, backends):
+    """Backends with no tool at all in the full-aggregate catalog."""
     live_names = [t.get("name", "") for t in tools]
+    return [b for b in backends if not any(n.startswith(b["prefix"]) for n in live_names)]
+
+
+def prefix_presence_findings(vanished):
     findings = []
-    for b in backends:
-        prefix = b["prefix"]
-        if not any(n.startswith(prefix) for n in live_names):
-            name = backend_label(b["registration"])
-            findings.append(
-                "%s TOOLS HAVE DISAPPEARED\n"
-                "  What's broken: none of the %s tools (%s*) show up in the gateway's tool list, "
-                "so no consumer can see or call them.\n"
-                "  Likely cause: the gateway dropped the registration during discovery -- known cause "
-                "is a single-entry supportedProtocolVersions on the MCPServerRegistration "
-                "(home-ops#15975/#16001).\n"
-                "  Where to look: kubectl -n mcp-system get mcpserverregistration %s -o yaml"
-                % (name.upper(), name, prefix, b["registration"])
-            )
+    for b in vanished:
+        name = backend_label(b["registration"])
+        health = backend_health(b["registration"])
+        if health:
+            cause = unhealthy_cause(name, health)
+            look = health["look"]
+        else:
+            cause = ("the gateway dropped the registration during discovery -- known cause is a "
+                     "single-entry supportedProtocolVersions on the MCPServerRegistration "
+                     "(home-ops#15975/#16001).")
+            look = "kubectl -n mcp-system get mcpserverregistration %s -o yaml" % b["registration"]
+        findings.append(
+            "%s TOOLS HAVE DISAPPEARED\n"
+            "  What's broken: none of the %s tools (%s*) show up in the gateway's tool list, "
+            "so no consumer can see or call them.\n"
+            "  Likely cause: %s\n"
+            "  Where to look: %s"
+            % (name.upper(), name, b["prefix"], cause, look)
+        )
     return findings
 
 
@@ -362,6 +387,9 @@ def render_call_failures(call_failures):
     for registration, f in sorted(call_failures.items()):
         name = backend_label(registration)
         cause, look = explain_call_error(name, f["errors"][0])
+        health = backend_health(registration)
+        if health:
+            cause, look = unhealthy_cause(name, health), health["look"]
         findings.append(
             "%s TOOLS ARE FAILING\n"
             "  Who's affected: %s can't use the %s tools.\n"
@@ -394,7 +422,111 @@ def k8s_get(path):
         return json.loads(r.read().decode())
 
 
-def check_c_kagent_discovery_staleness():
+# --------------------------------------------------------------------------
+# Backend pod health -- read the backend's own pods so a finding names the
+# real cause. Registration -> HTTPRoute -> Service selector -> pods, plus
+# metrics.k8s.io for memory. Backends live in mcp-system, ai and media; the
+# SA has read RBAC in each (../app/rbac.yaml, ../config-ai, ../config-media).
+# --------------------------------------------------------------------------
+MEM_PRESSURE_RATIO = 0.85  # working set / limit at which the pod is "at its limit"
+RECENT_TERMINATION_S = 2 * 3600
+_QUANTITY_SUFFIXES = [("Ki", 2**10), ("Mi", 2**20), ("Gi", 2**30), ("Ti", 2**40),
+                      ("k", 10**3), ("M", 10**6), ("G", 10**9), ("T", 10**12)]
+
+
+def parse_bytes(quantity):
+    q = str(quantity)
+    for suffix, mult in _QUANTITY_SUFFIXES:
+        if q.endswith(suffix):
+            return float(q[:-len(suffix)]) * mult
+    return float(q)
+
+
+def _ago(seconds):
+    minutes = int(seconds // 60)
+    return "%d min ago" % minutes if minutes < 120 else "%dh ago" % (minutes // 60)
+
+
+def backend_pods(registration):
+    """(namespace, [pod objects]) behind one MCPServerRegistration."""
+    reg = k8s_get("/apis/mcp.kuadrant.io/v1/namespaces/mcp-system/mcpserverregistrations/%s" % registration)
+    route_name = reg["spec"]["targetRef"]["name"]
+    route = k8s_get("/apis/gateway.networking.k8s.io/v1/namespaces/mcp-system/httproutes/%s" % route_name)
+    ref = route["spec"]["rules"][0]["backendRefs"][0]
+    ns = ref.get("namespace", "mcp-system")
+    selector = k8s_get("/api/v1/namespaces/%s/services/%s" % (ns, ref["name"]))["spec"].get("selector") or {}
+    if not selector:
+        return ns, None  # selector-less Service: can't map to pods
+    query = urllib.parse.urlencode({"labelSelector": ",".join("%s=%s" % kv for kv in sorted(selector.items()))})
+    return ns, k8s_get("/api/v1/namespaces/%s/pods?%s" % (ns, query)).get("items") or []
+
+
+def memory_pressure_notes(ns, pod):
+    name = pod["metadata"]["name"]
+    limits = {}
+    for c in (pod.get("spec") or {}).get("containers") or []:
+        limit = ((c.get("resources") or {}).get("limits") or {}).get("memory")
+        if limit:
+            limits[c["name"]] = parse_bytes(limit)
+    if not limits:
+        return []
+    usage = k8s_get("/apis/metrics.k8s.io/v1beta1/namespaces/%s/pods/%s" % (ns, name))
+    notes = []
+    for c in usage.get("containers") or []:
+        limit = limits.get(c.get("name"))
+        used = parse_bytes((c.get("usage") or {}).get("memory", 0))
+        if limit and used >= MEM_PRESSURE_RATIO * limit:
+            notes.append("pod %s is at %d of its %d MiB memory limit (%d%%) -- it is running out of "
+                         "memory and will be OOM-killed" % (name, used / 2**20, limit / 2**20, 100 * used / limit))
+    return notes
+
+
+def backend_health(registration):
+    """{"notes": [...], "look": str} when the backend's pods are unhealthy,
+    else None. Never raises: a lookup error is logged and returns None so
+    the caller keeps its generic text."""
+    try:
+        ns, pods = backend_pods(registration)
+    except Exception as e:
+        log("WARN: pod-health lookup for %s failed: %r" % (registration, e))
+        return None
+    if pods is None:
+        return None
+    if not pods:
+        return {"notes": ["no pod is running behind it"],
+                "look": "kubectl -n %s get deploy,statefulset,pods   (why is it scaled down or not scheduling?)" % ns}
+    now = time.time()
+    notes = []
+    for pod in pods:
+        name = pod["metadata"]["name"]
+        status = pod.get("status") or {}
+        if not any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions") or []):
+            notes.append("pod %s is not Ready (phase %s)" % (name, status.get("phase")))
+        for cs in status.get("containerStatuses") or []:
+            waiting = (cs.get("state") or {}).get("waiting") or {}
+            if waiting.get("reason"):
+                notes.append("pod %s is waiting: %s" % (name, waiting["reason"]))
+            term = (cs.get("lastState") or {}).get("terminated") or {}
+            if term.get("finishedAt"):
+                age = now - calendar.timegm(time.strptime(term["finishedAt"], "%Y-%m-%dT%H:%M:%SZ"))
+                if age < RECENT_TERMINATION_S:
+                    notes.append("pod %s was %s %s and restarted" % (name, term.get("reason") or "terminated", _ago(age)))
+        try:
+            notes += memory_pressure_notes(ns, pod)
+        except Exception as e:
+            log("WARN: memory lookup for %s/%s failed: %r" % (ns, name, e))
+    if not notes:
+        return None
+    pod = pods[0]["metadata"]["name"]
+    return {"notes": notes,
+            "look": "kubectl -n %s describe pod %s   (then: kubectl -n %s logs %s --previous)" % (ns, pod, ns, pod)}
+
+
+def unhealthy_cause(name, health):
+    return "the %s MCP server pod itself is unhealthy: %s." % (name, "; ".join(health["notes"]))
+
+
+def check_c_kagent_discovery_staleness(vanished):
     try:
         rms = k8s_get("/apis/api.kagent.dev/v1alpha3/namespaces/ai/remotemcpservers/mcp-gateway")
         vs = k8s_get("/apis/mcp.kuadrant.io/v1/namespaces/mcp-system/mcpvirtualservers/kagent")
@@ -403,7 +535,13 @@ def check_c_kagent_discovery_staleness():
                 "MCPVirtualServer(mcp-system/kagent) via the k8s API: %r "
                 "(RBAC/connectivity issue in this checker, not a tool outage)" % e]
 
-    declared = len((vs.get("spec") or {}).get("tools") or [])
+    declared_tools = [t if isinstance(t, str) else (t or {}).get("name", "")
+                      for t in (vs.get("spec") or {}).get("tools") or []]
+    declared = len(declared_tools)
+    # Declared tools of backends Check A found missing from the catalog: kagent
+    # re-discovering while they're gone sees fewer tools, which is not staleness.
+    vanished_prefixes = tuple(b["prefix"] for b in vanished)
+    explained = sum(1 for t in declared_tools if vanished_prefixes and t.startswith(vanished_prefixes))
     conditions = (rms.get("status") or {}).get("conditions") or []
     message = conditions[-1].get("message", "") if conditions else ""
     discovered_count = (rms.get("status") or {}).get("discoveredTools")
@@ -420,17 +558,22 @@ def check_c_kagent_discovery_staleness():
         return ["Check C: could not determine RemoteMCPServer(ai/mcp-gateway)'s discovered tool "
                 "count from status.discoveredTools or the condition message (%r) -- CRD shape may "
                 "have changed, update check_c_kagent_discovery_staleness()" % message[:200]]
-    if discovered_count < declared:
+    if discovered_count < declared - explained:
         return [
             "KAGENT AGENTS HAVE A STALE TOOL LIST\n"
             "  What's broken: the kagent agents only know about %d of the %d tools they should "
             "have, so the missing ones are invisible to them (everything else keeps working).\n"
-            "  Likely cause: the kagent controller's tool-discovery cache froze (known bug, "
-            "home-ops#15962).\n"
-            "  Fix: bump spec.description in "
+            "  Likely cause: the kagent controller's cached tool list hasn't caught up. It "
+            "normally re-discovers on its own within ~15 min; if this email repeats on the next "
+            "runs, the cache froze (known bug, home-ops#15962).\n"
+            "  Fix (only if it repeats): bump spec.description in "
             "kubernetes/apps/ai/kagent/app/remotemcpserver-mcp-gateway.yaml and merge -- that "
             "forces re-discovery." % (discovered_count, declared)
         ]
+    if discovered_count < declared:
+        log("Check C: shortfall of %d is the declared tools of backend(s) Check A found missing (%s) "
+            "-- kagent re-discovered while they were gone; reported there, not as a stale cache"
+            % (declared - discovered_count, ", ".join(b["registration"] for b in vanished)))
     return []
 
 
@@ -463,6 +606,7 @@ def main():
 
     findings = []
     call_failures = {}  # registration -> {tool, consumers, errors}; rendered once per backend
+    vanished = []  # backends absent from the full-aggregate catalog (Check A)
 
     for profile in profiles:
         session_id, tools, err = mcp_session(token, profile["path"], profile.get("virtualserver"))
@@ -483,14 +627,15 @@ def main():
 
         log("Check A [%s]: session established, %d tools live" % (profile["name"], len(tools)))
         if profile["name"] == FULL_AGGREGATE_PROFILE:
-            findings += prefix_presence_findings(profile["name"], tools, backends)
+            vanished = vanished_backends(tools, backends)
+            findings += prefix_presence_findings(vanished)
 
         profile["_session_id"] = session_id
         canary_call_findings(token, profile, tools, backends, call_failures)
         close_session(token, profile["path"], profile.get("virtualserver"), session_id)
 
     findings += render_call_failures(call_failures)
-    findings += check_c_kagent_discovery_staleness()
+    findings += check_c_kagent_discovery_staleness(vanished)
 
     if findings:
         body = "\n\n".join(findings)

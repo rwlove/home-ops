@@ -1,0 +1,38 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/role-rbac-v1.json
+#
+# Read-only backend pod health for the two MCP backends that run in
+# `media` (music-assistant-tools, ricklibrary-tools) -- see the mcp-system
+# Role (../app/rbac.yaml) for what the checker does with it. Services are
+# pinned by resourceNames to those two backends; pods can't be (their
+# names are generated), so pods is list-only. Cross-namespace subject,
+# same shape as ../config-ai/rbac-ai.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mcp-conformance-read
+rules:
+  - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: ["music-assistant", "rick-library-mcp"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["get"]
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/rolebinding-rbac-v1.json
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mcp-conformance-read
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mcp-conformance-read
+subjects:
+  - kind: ServiceAccount
+    name: mcp-conformance
+    namespace: mcp-system

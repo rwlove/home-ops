@@ -1,0 +1,34 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: tempo-rules
+spec:
+  groups:
+    # Tempo drops spans silently: the sender gets no error, and the trace
+    # is simply incomplete in Grafana. TEI's never-ending parent span grew
+    # one trace per pod lifetime until Tempo rejected ~28k spans/day as
+    # trace_too_large, unnoticed for days (#16735). Any sustained discard
+    # (trace_too_large, live_traces_exceeded, ...) is trace loss worth a
+    # look. A one-off burst stays below `for: 15m`.
+    # Unit tests: prometheusrule.test.yaml.
+    - name: tempo
+      rules:
+        - alert: TempoDiscardingSpans
+          annotations:
+            description: |-
+              Tempo has discarded spans for 15m with reason
+              {{ $labels.reason }} ({{ $value | humanize }} spans/s). Traces
+              are arriving incomplete. For trace_too_large, find the trace ID
+              with `kubectl -n observability logs tempo-0 | grep -i too_large`
+              and drop the offending spans in the OTel collector (see the
+              filter/tei_runaway processor for the pattern).
+            summary: Tempo is discarding spans ({{ $labels.reason }})
+          expr: |-
+            sum by (reason) (
+              rate(tempo_discarded_spans_total{job="tempo"}[5m])
+            ) > 0
+          for: 15m
+          labels:
+            severity: warning

@@ -50,12 +50,16 @@ spec:
         - ports:
             - port: "5432"
               protocol: TCP
-    # Gmail IMAPs — paperless-ngx mail-account ingester (PAPERLESS_CONSUMER_*)
-    # polls imap.gmail.com:993 for new mail. imap.gmail.com resolves to
-    # GCP IPs (currently 142.251.x.x range); world is the only practical
-    # match since the resolved IP rotates within the Google IP pool.
-    - toEntities:
-        - world
+    # Gmail IMAPS — the paperless-ngx mail-account ingester polls
+    # imap.gmail.com:993 (plain IMAP over SSL; no Gmail OAuth, so no
+    # oauth2.googleapis.com). FQDN rules track the rotating Google IPs
+    # through the DNS proxy, so world isn't needed. A miss is SILENT (the
+    # mail log only; mail waits in Gmail and catches up once fixed).
+    # Re-audited 2026-12-04. toFQDNs binds on the queried name now that
+    # CoreDNS autopath is off (#12482); DNS visibility comes from the
+    # baseline allow-dns policy.
+    - toFQDNs:
+        - matchName: imap.gmail.com
       toPorts:
         - ports:
             - port: "993"

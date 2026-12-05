@@ -33,6 +33,7 @@ rebuild silently drops the tuning.
 | `shutdownGracePeriod` / `shutdownGracePeriodCriticalPods` | 120s / 30s | Graceful node shutdown: regular pods get 90s, then critical pods 30s, on reboot or UPS poweroff |
 | `systemReserved` / `kubeReserved` | 1Gi + 100m each | Keeps pod requests from claiming the OS's and kubelet's memory; allocatable is 2.4Gi lower per node |
 | `evictionHard.memory.available` | 500Mi (was 100Mi) | The kubelet evicts pods before the kernel OOM killer has to step in. Every signal is listed, because setting the map replaces the defaults |
+| `serverTLSBootstrap` | true | The :10250 serving certificate comes from the cluster CA and rotates (see [Serving certificates](#serving-certificates)) |
 
 master2 and master3 override the memory reservations (see
 [Control-plane override](#control-plane-override)).
@@ -73,6 +74,40 @@ schedulable) keeps the cluster-wide values.
 
 kube-vip also carries `priorityClassName: system-node-critical` and a 64Mi
 memory request, so it is no longer the first pod evicted under pressure.
+
+### Serving certificates
+
+Without `serverTLSBootstrap`, each kubelet serves :10250 with a self-signed
+certificate. It creates that certificate when the node joins and never
+renews it, so a year later it expires with no warning. With
+`serverTLSBootstrap: true`, the kubelet sends a `kubernetes.io/kubelet-serving`
+CSR, the cluster CA signs it, and the kubelet rotates it before it expires.
+
+`kubelet-csr-approver` (`kubernetes/apps/kube-system/kubelet-csr-approver/`)
+approves these CSRs. It checks that the node name starts with
+`(master|worker)<n>` or `spark`, and that the IP addresses fall inside the
+node subnets. A node with any other name has its CSR denied: widen
+`providerRegex` before joining it.
+
+A node has no serving certificate until its first CSR is approved (normally
+a few seconds after the kubelet starts with `serverTLSBootstrap`). Until
+then :10250 does not serve, so `kubectl logs`/`exec` and metrics scrapes for
+that node fail. Later restarts reuse the stored certificate. If the approver
+is down, approve the node's CSR by name: `kubectl get csr`, then
+`kubectl certificate approve <name>`. (`just cluster approve-csrs` approves
+every pending CSR without checking it.)
+
+The kubelet stops serving a certificate once it has expired, so a renewal
+that keeps failing takes that node's :10250 down. The
+`KubeletServerCertificateExpiration` and
+`KubeletServerCertificateRenewalErrors` alerts cover this.
+
+Check a node's certificate (the issuer should be `CN=kubernetes`):
+
+```sh
+openssl s_client -connect <node-ip>:10250 </dev/null 2>/dev/null \
+  | openssl x509 -noout -issuer -enddate
+```
 
 ## Rolling a change out
 

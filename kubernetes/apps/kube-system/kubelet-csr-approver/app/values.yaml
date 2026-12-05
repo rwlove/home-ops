@@ -1,6 +1,15 @@
 ---
-providerRegex: |
-  ^*(master|worker)*$
+# Approves the kubelet serving-certificate CSRs that serverTLSBootstrap
+# creates (see docs/src/kubelet_tuning.md). Only node names that follow
+# this cluster's naming pass, and only with node-subnet IPs. A node with
+# any other name has its CSR denied, and its :10250 stays down until the
+# pattern is widened. No Flux variables here: the bootstrap helmfile
+# (bootstrap/helmfile.d/01-apps.yaml) reads this file without Flux
+# substitution. The domain adds nothing anyway, since the approver already
+# requires the DNS name to start with the requesting node's own name.
+providerRegex: "^((master|worker)[0-9]+|spark)[.]"
+providerIpPrefixes:
+  - 192.168.0.0/16
 bypassDnsResolution: true
 resources:
   requests:

@@ -114,7 +114,7 @@ spec:
             severity: warning
         # Tool-call parser regression canary. The driver can serve chat fine
         # (wedge probe green) while --tool-call-parser leaks tool calls into
-        # plain text — which silently breaks Hermes' agentic execution loop.
+        # plain text — which silently breaks every kagent agent's tool calling.
         # The vllm-driver-spark-toolcall Probe (30-min cadence) POSTs a
         # tools request and asserts a "tool_calls" field.
         #
@@ -138,14 +138,14 @@ spec:
         # alerts above.
         - alert: SparkVllmDriverToolCallBroken
           annotations:
-            summary: vllm-driver-spark tool-call parser regression (Hermes execution loop degraded)
+            summary: vllm-driver-spark tool-call parser regression (agent tool calling degraded)
             description: |
               The vllm-driver-spark-toolcall Probe has failed for >31m — the
               driver is not returning well-formed tool_calls for a tools
               request, even though chat may still work. Most likely cause: an
               image/model bump changed the default --tool-call-parser away from
               qwen3_xml, or --enable-auto-tool-choice was dropped. Impact: any
-              Hermes/agentic tool-calling through the driver breaks. Check
+              agentic tool-calling through the driver (kagent agents) breaks. Check
               `kubectl -n ai get statefulset vllm-driver-spark -o yaml` for the
               --tool-call-parser / --reasoning-parser / --enable-auto-tool-choice
               args, and confirm with a live tools request against :8000.

@@ -197,6 +197,14 @@ Copy `cronjob-renovate-pr-digest.yaml`, then:
 - Keep the hardening verbatim (non-root 1000, `readOnlyRootFilesystem`,
   drop `ALL`, `RuntimeDefault`, tmpfs `/tmp`, `automountServiceAccountToken:
   false`, `k8tz.io/inject: "false"`, deadlines, `backoffLimit`, `Forbid`).
+- Use `restartPolicy: Never`, never `OnFailure`. With `OnFailure` the Job
+  fails as soon as container restarts reach `backoffLimit` and deletes the
+  pod, so `backoffLimit: 1` gives zero real retries and loses the logs.
+  Set `backoffLimit: 1` only if a second attempt cannot repeat a side effect
+  (the email is the last step, or the write is idempotent), and size
+  `activeDeadlineSeconds` for both attempts. Otherwise set `backoffLimit: 0`.
+- Log one line before any long blocking call (an agent invoke), so Vector
+  ships something even if the pod is killed mid-call.
 - Summarize on **Ollama**, never Claude — that is the whole point of this
   tier (HOMELAB-SPEC L6).
 - Double every shell `$` as `$$` — Flux postBuild runs envsubst in strict

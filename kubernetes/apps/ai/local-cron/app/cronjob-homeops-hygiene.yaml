@@ -51,10 +51,16 @@ spec:
   failedJobsHistoryLimit: 1
   jobTemplate:
     spec:
+      # ONE real retry, in a FRESH pod (restartPolicy: Never below). OnFailure +
+      # backoffLimit 1 meant ZERO effective retries: the Job failed as soon as
+      # the container restarted and deleted the pod (see warren-plan-refresh).
+      # Safe: the runner exits 0 on every designed path and the email is its
+      # last step, so only a crash BEFORE the send can trigger a retry.
       backoffLimit: 1
       # A repo-wide sweep drives many github-mcp + cluster tool round-trips on a
-      # local model, so this is much slower than the alert triage — give it 30m.
-      activeDeadlineSeconds: 1800
+      # local model, so this is much slower than the alert triage: two attempts
+      # x the 1700s BUDGET_SECONDS + slack.
+      activeDeadlineSeconds: 3600
       ttlSecondsAfterFinished: 86400
       template:
         metadata:
@@ -69,7 +75,9 @@ spec:
             kubernetes.io/arch: amd64
           serviceAccountName: local-cron
           automountServiceAccountToken: false
-          restartPolicy: OnFailure
+          # Never (not OnFailure): a failed attempt's pod and logs are KEPT, and
+          # any retry runs in a fresh pod.
+          restartPolicy: Never
           containers:
             - name: hygiene
               # Stdlib-only runner (resources/homeops_hygiene.py) — no more

@@ -85,6 +85,11 @@ def ask_agent(prompt):
     backend_window = int(os.environ.get("BACKEND_RETRY_SECONDS", "600"))
     deadline = time.monotonic() + backend_window
     backoff = 20
+    # Log BEFORE the long blocking agent call so Vector has a non-empty file
+    # to ship even if the pod is killed mid-call (same fix as
+    # warren_plan_refresh.py). Fixed vocabulary, no figures.
+    log("doer: invoking agent=%s budget=%ds backend window=%ds"
+        % (AGENT, budget, backend_window))
     while True:
         text, state = a2a_client.call_agent(AGENT_URL, AGENT, prompt, budget=budget, message_id="doer")
         if not a2a_client.is_backend_unavailable(text, state):

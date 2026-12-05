@@ -22,7 +22,10 @@ spec:
   failedJobsHistoryLimit: 1
   jobTemplate:
     spec:
-      backoffLimit: 1
+      # NO retry: this sends one email PER due reminder and exits 1 if ANY send failed,
+      # so a second attempt would re-send every mail that already went out.
+      # restartPolicy: Never keeps the failed pod + logs for KubeJobFailed.
+      backoffLimit: 0
       activeDeadlineSeconds: 600
       ttlSecondsAfterFinished: 86400
       template:
@@ -36,7 +39,9 @@ spec:
             kubernetes.io/arch: amd64
           serviceAccountName: local-cron
           automountServiceAccountToken: false
-          restartPolicy: OnFailure
+          # Never (not OnFailure): a failed attempt's pod and logs are KEPT, and
+          # any retry runs in a fresh pod.
+          restartPolicy: Never
           containers:
             - name: digest
               image: docker.io/alpine/k8s:1.37.3@sha256:13dc944ef9f90986517337e9145e0f25457a825ff2b5c285e06252542326e5aa

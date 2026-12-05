@@ -22,9 +22,16 @@ spec:
   failedJobsHistoryLimit: 1
   jobTemplate:
     spec:
-      backoffLimit: 2
-      # 900s (> the client's 800s budget) so the client's own graceful timeout
-      # fires first and exits 0 (silent), rather than the Job deadline killing it.
+      # NO Job-level retry. triage_run.py already requeues internally for the
+      # 900s backend window, and its only designed non-zero exit
+      # (TRIAGE_RESULT=error) means that window was spent. A Job retry would
+      # hit the down backend for another full window and log a second error
+      # line, so one sweep alone would trip KagentTriageGpuUnavailable (>= 2 in
+      # 6h, meant as multiple runs). restartPolicy: Never keeps the failed pod
+      # + logs (OnFailure deleted them when the Job failed).
+      backoffLimit: 0
+      # One attempt: the 900s backend requeue window + the 800s budget +
+      # slack, so the client's own graceful exit fires before the deadline.
       activeDeadlineSeconds: 2100
       ttlSecondsAfterFinished: 86400
       template:
@@ -38,7 +45,9 @@ spec:
             kubernetes.io/arch: amd64
           serviceAccountName: local-cron
           automountServiceAccountToken: false
-          restartPolicy: OnFailure
+          # Never (not OnFailure): a failed attempt's pod and logs are KEPT, and
+          # any retry runs in a fresh pod.
+          restartPolicy: Never
           containers:
             - name: triage
               image: docker.io/library/python:3.15@sha256:05b4c03bc012030c217aa4bcdb7bcb67f24e99701bb3ec73b365d0dd0e1f4d2d

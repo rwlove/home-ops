@@ -52,8 +52,9 @@ AGENT_URL = os.environ["AGENT_URL"]
 AGENT = os.environ["AGENT"]
 AGENT_NAME = os.environ.get("AGENT_NAME", "homeops-operator")
 TITLE = os.environ.get("TITLE", "homeops hygiene")
-# < the job's activeDeadlineSeconds (1800) so this client-side timeout fires
-# first and exits cleanly, matching the old curl --max-time 1700 ceiling.
+# Per attempt; the job's activeDeadlineSeconds (3600) covers two attempts, so
+# this client-side timeout fires first on each and exits cleanly, matching the
+# old curl --max-time 1700 ceiling.
 BUDGET = int(os.environ.get("BUDGET_SECONDS", "1700"))
 NOTIFY_URL = os.environ.get("NOTIFY_URL", "http://notify-mcp.mcp-system:8060/send")
 
@@ -75,6 +76,10 @@ def main():
     prompt = os.environ["PROMPT"].strip()
     day = datetime.date.today().isoformat()
 
+    # Log BEFORE the long blocking agent call so Vector has a non-empty file
+    # to ship even if the pod is killed mid-call (same fix as
+    # warren_plan_refresh.py). Fixed vocabulary, no figures.
+    log("homeops-hygiene: invoking agent=%s budget=%ds" % (AGENT, BUDGET))
     text, state = a2a_client.call_agent(
         AGENT_URL, AGENT, prompt, budget=BUDGET, message_id="homeops-hygiene")
 

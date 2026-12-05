@@ -183,6 +183,10 @@ def main():
     prompt = os.environ["PROMPT"].strip() + CONTRACT
     day = datetime.date.today().isoformat()
 
+    # Log BEFORE the long blocking agent call so Vector has a non-empty file
+    # to ship even if the pod is killed mid-call (same fix as
+    # warren_plan_refresh.py). Fixed vocabulary, no figures.
+    log("crusher-review: invoking agent=%s budget=%ds" % (AGENT, BUDGET))
     text, state = a2a_client.call_agent(AGENT_URL, AGENT, prompt, budget=BUDGET, message_id="crusher-review")
     # Strip the agent's working-narration / duplicate blocks down to the digest
     # before anything downstream sees it (see module docstring + _clean).

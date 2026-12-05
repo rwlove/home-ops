@@ -79,6 +79,10 @@ def notify_email(subject, body):
 
 def main():
     prompt = os.environ["PROMPT"].strip() + CONTRACT
+    # Log BEFORE the long blocking agent call so Vector has a non-empty file
+    # to ship even if the pod is killed mid-call (same fix as
+    # warren_plan_refresh.py). Fixed vocabulary, no figures.
+    log("arnold-queue-check: invoking agent=%s budget=%ds" % (AGENT, BUDGET))
     text, state = a2a_client.call_agent(AGENT_URL, AGENT, prompt, budget=BUDGET, message_id="arnold-queue-check")
 
     # Unreachable / slow / empty: stay silent (weekly cadence tolerates a skip).

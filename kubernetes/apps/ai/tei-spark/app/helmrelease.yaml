@@ -198,11 +198,21 @@ spec:
                   - port: "3000"
                     protocol: TCP
         egress:
-          # HuggingFace Hub model download — bge-reranker-v2-m3 weights pulled
-          # to the model cache PVC on first start. Reuses the same world:443
-          # pattern as ollama-spark for the same reason (HF / CDN IPs are not
-          # FQDN-stable enough for toFQDNs).
-          - toEntities: [world]
+          # HuggingFace Hub only. huggingface.co serves the API, Xet read
+          # tokens and small files. Weights go hf_xet -> cas-server.xethub.hf.co
+          # -> us.aws.cdn.hf.co; non-Xet clients (TEI's hf-hub, curl) 302 to
+          # us.aws.cdn.hf.co/xet-bridge-us. The CDN host has moved twice
+          # (cdn-lfs -> cas-bridge/transfer -> us.aws.cdn), so this pins HF's
+          # own domains rather than hostnames, with `**.` because the CDN is
+          # three labels deep. Weights are cached on the PVC, so only a
+          # cold start (PVC loss or a model/revision change) downloads.
+          # Re-audited 2026-12-04. toFQDNs binds on the queried name now that
+          # CoreDNS autopath is off (#12482); DNS visibility comes from the
+          # baseline allow-dns policy.
+          - toFQDNs:
+              - matchName: huggingface.co
+              - matchPattern: "**.hf.co"
+              - matchPattern: "**.huggingface.co"
             toPorts:
               - ports:
                   - port: "443"

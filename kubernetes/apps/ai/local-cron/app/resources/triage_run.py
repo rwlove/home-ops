@@ -62,6 +62,7 @@ import ha_verify
 import infra_verify
 import longhorn_verify
 import observability_verify
+import scrub
 from english_gate import is_non_english
 
 # The tag must LEAD a line, but tolerate the light markdown the CONTRACT permits
@@ -471,6 +472,14 @@ def _post(url, data, ctype, timeout=30):
 
 
 def notify_email(subject, body):
+    # Common send path for every triage watcher: scrub internal addresses once,
+    # here, AFTER the finding gate (so an address-only finding is still sent).
+    # Only the count is logged -- never the raw text.
+    subject, n_s = scrub.scrub(subject)
+    body, n_b = scrub.scrub(body)
+    if n_s + n_b:
+        log("scrubbed %d internal address/host reference(s) from the outgoing mail"
+            % (n_s + n_b))
     data = json.dumps({"subject": subject, "body": body, "agent": AGENT_NAME}).encode()
     code = _post(NOTIFY_URL, data, "application/json")
     log("problem emailed (HTTP %s)" % code)

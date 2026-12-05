@@ -85,6 +85,20 @@ persona):
   only; not shipped in the ConfigMap).
 - `storage-triage` / `storage-doer`
 
+**Outgoing scrub.** `triage_run.notify_email` (the one send path for all six
+triage watchers) passes subject and body through `resources/scrub.py` after the
+finding gate: RFC1918 IPv4 addresses become `<internal-ip>` and internal FQDNs
+(`*.cluster.local`, `*.svc`, `*.local`, `*.lan`, `*.internal`, `*.home.arpa`, plus
+`SCRUB_DOMAINS` from `${SECRET_DOMAIN}`) become `<host>`. Only the count is
+logged. Other senders (digests, doers) have their own send paths and are not
+covered. Tests: `cd resources && PYTHONPATH=. python3 -m unittest test_scrub`.
+
+**Single-paragraph findings.** `triage_run.is_empty_finding` keeps an unmarked
+(no bullet/bold-lead/heading) PROBLEM body, including text on the tag line, when
+it states a proposal and a failure word and does not negate itself
+(`is_prose_finding`); healthy-narrative paragraphs, bare tags and roster-only
+bodies are still dropped.
+
 Every triage email body starts at the first `PROBLEM:` line: anything the
 model wrote before it (alert rosters, "Let me check …" working notes) and any
 later first-person narration lines are stripped by `triage_run.strip_preamble`.

@@ -118,6 +118,26 @@ spec:
                 - "IN\\s+A\\s+"
           prober: dns
           timeout: 5s
+        # Recursive resolution of a public name. dns_brain and dns_cluster
+        # only ask for names brain or CoreDNS answer locally, so the
+        # 2026-11-26 outage (recursion failing, local names fine) passed
+        # every probe. github.com is also what source-controller resolves,
+        # so this covers the GitOps path. Probe CR `dns-external`, alerts
+        # ExternalDnsResolutionDown / CoreDNSExternalResolutionDown.
+        dns_external:
+          dns:
+            ip_protocol_fallback: false
+            preferred_ip_protocol: "ip4"
+            query_name: "github.com"
+            query_type: "A"
+            transport_protocol: "udp"
+            valid_rcodes:
+              - "NOERROR"
+            validate_answer_rrs:
+              fail_if_not_matches_regexp:
+                - "IN\\s+A\\s+"
+          prober: dns
+          timeout: 5s
         # Synthetic embed prober module. POSTs a small input against
         # bge-m3 and validates a 200 with an "embeddings" key in the
         # body. 30 s timeout accommodates cold model load (bge-m3
@@ -432,12 +452,6 @@ spec:
           for: 3m
           labels:
             severity: critical
-        # Direct health probe of the upstream forwarder brain's named forwards
-        # to (pihole+unbound on beast, 192.168.6.66). Disambiguates a forwarder
-        # stall (backpressures named → can masquerade as BrainDnsDown) from a
-        # brain-local DNS fault. Warning, not critical: BrainDnsDown already
-        # carries the house-visible critical page, and one root event shouldn't
-        # double-page. See reference_blackbox_single_replica_false_fires_fleet.
         # In-cluster DNS (CoreDNS). Every pod resolves through it, and the
         # GitOps revert path (source-controller -> github.com) needs it too,
         # so a broken CoreDNS cannot be fixed by reverting a commit. Critical:
@@ -476,6 +490,47 @@ spec:
           for: 5m
           labels:
             severity: warning
+        # Recursion through brain failing while brain still answers its own
+        # names: the whole house loses internet names but BrainDnsDown stays
+        # quiet (the 2026-11-26 outage). Critical for the same reason as
+        # BrainDnsDown. Suppressed while dns-brain fails, which already pages.
+        # for:5m rides out a forwarder restart on beast.
+        - alert: ExternalDnsResolutionDown
+          annotations:
+            description: |-
+              brain ({{ $labels.instance }}) answers local names but cannot
+              resolve a public name (github.com) -- every client on the LAN
+              loses internet name resolution. TRIAGE: check ForwarderDnsDown
+              (pihole+unbound on beast, 192.168.6.66); if that is fine, check
+              named's forwarders and query log on brain, and brain's WAN.
+          expr: |-
+            probe_success{job="probe/observability/dns-external", instance="brain:53"} == 0
+            unless on() (probe_success{job="probe/observability/dns-brain"} == 0)
+          for: 5m
+          labels:
+            severity: critical
+        # Same check through CoreDNS: pods lose public names while brain still
+        # resolves them. Warning, and silent while brain itself fails, so one
+        # root event pages once.
+        - alert: CoreDNSExternalResolutionDown
+          annotations:
+            description: |-
+              CoreDNS ({{ $labels.instance }}) cannot resolve a public name
+              (github.com) although brain can -- pods lose internet names and
+              Flux cannot reach GitHub. Check the CoreDNS forward block and
+              coredns_proxy_healthcheck_failures_total.
+          expr: |-
+            probe_success{job="probe/observability/dns-external", instance="10.43.0.10:53"} == 0
+            unless on() (probe_success{job="probe/observability/dns-external", instance="brain:53"} == 0)
+          for: 5m
+          labels:
+            severity: warning
+        # Direct health probe of the upstream forwarder brain's named forwards
+        # to (pihole+unbound on beast, 192.168.6.66). Disambiguates a forwarder
+        # stall (backpressures named → can masquerade as BrainDnsDown) from a
+        # brain-local DNS fault. Warning, not critical: BrainDnsDown already
+        # carries the house-visible critical page, and one root event shouldn't
+        # double-page. See reference_blackbox_single_replica_false_fires_fleet.
         - alert: ForwarderDnsDown
           annotations:
             description: |-

@@ -19,11 +19,17 @@ come out of the `rook-ceph-cluster` HelmRelease: `ceph-block` (RBD,
 `ceph-bucket` (RGW-backed object storage). `ceph-block` is what almost
 every app-level PVC in this cluster uses.
 
-### No toolbox pod — use a mon pod
+### Ceph CLI — the toolbox
 
-This cluster does **not** run the `rook-ceph-tools` deployment (the
-operator HelmRelease has no `toolbox.enabled: true`). All `ceph` CLI
-work goes through a mon pod with explicit connection flags:
+The cluster HelmRelease enables the `rook-ceph-tools` deployment
+(`toolbox.enabled: true`, added 2026-12-05 for the chassis
+failure-domain change). Run `ceph` there:
+
+```bash
+kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph -s
+```
+
+If the toolbox is down, a mon pod works with explicit connection flags:
 
 ```bash
 MON=$(kubectl get pod -n rook-ceph -l app=rook-ceph-mon -o name | head -1)

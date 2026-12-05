@@ -12,12 +12,13 @@ step.
   `ceph-block` pool (per `storage-class.instructions.md`)
 - Mons live on dedicated control-plane / mon nodes per the
   CephCluster CR
-- **No toolbox pod.** This cluster does not run `rook-ceph-tools`
-  (the operator HelmRelease has no `toolbox.enabled: true`). All
-  `ceph` CLI work goes through a mon pod with explicit connection
-  flags — see `storage_operations.md` → *No toolbox pod — use a mon
-  pod* for the exact `MON=$(…)` / `kubectl exec` recipe. Every
-  `ceph …` command below runs inside that mon-pod exec.
+- **Toolbox.** `ceph` commands below run in the toolbox
+  (`kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph …`).
+  If it is down, use a mon pod — see `storage_operations.md` →
+  *Ceph CLI — the toolbox* for the mon-pod recipe.
+- **Failure domain.** Moving from CRUSH `host` to `chassis`, because
+  worker5-8 are VMs on one physical machine. Check `ceph osd tree` for
+  the current state, and `ceph_chassis_failure_domain.md` for the plan.
 
 ## Tier 1 — Single OSD loss
 

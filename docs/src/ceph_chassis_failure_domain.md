@@ -1,0 +1,205 @@
+# Ceph chassis failure domain
+
+Moves every Rook-Ceph pool from CRUSH failure domain `host` to `chassis`,
+so no placement group keeps more than one copy on the machine that hosts
+the worker5-8 VMs. Planned 2026-12-05; status lines below are updated as
+phases complete.
+
+## Why
+
+worker5, worker6, worker7 and worker8 are KVM guests on one physical
+server. With failure domain `host`, CRUSH treats them as four independent
+machines. On 2026-12-05 a `pg dump` showed 52 of the 128 `ceph-blockpool`
+PGs (9 with all three copies) and 15 of the object-store EC 2+1 PGs had
+two or more copies on that server. Every CNPG cluster lives on
+`ceph-blockpool`, so losing that server would block I/O for about half
+of them.
+
+With `chassis`, that server is one chassis (`beast`) and each bare-metal
+OSD node is its own chassis. Five chassis, size 3: every PG has at most
+one copy on `beast`, and taking it offline leaves every PG active (two
+copies, degraded).
+
+## How the pieces fit
+
+- **Node labels.** `init/nodes.sh` maps each OSD node to a chassis
+  (`CEPH_CHASSIS`). `just cluster ceph-chassis-labels` applies
+  `topology.rook.io/chassis`; `create-cluster.sh` runs the same function
+  before Flux deploys Rook.
+- **Rook reads the label only when it creates an OSD.** Existing OSD
+  deployments keep `--crush-location=root=default host=<host>`. Rook
+  v1.21 never re-derives that location, and Ceph's start-up
+  `create-or-move` only checks that the host bucket holds the OSD, so a
+  host moved under a chassis by hand stays there across OSD restarts.
+- **Pool rules.** Rook creates `<pool>_chassis` rules when a pool spec's
+  `failureDomain` changes (with `enableCrushUpdates: true`). It never
+  updates an existing **erasure-coded** pool's rule, so the object-store
+  data pool is switched by hand once.
+- **No auto-out of a whole chassis.** `mon_osd_down_out_subtree_limit:
+  chassis` stops the mons from marking a whole chassis out. Each
+  bare-metal chassis is one OSD, and re-protecting its data onto the
+  three 932 GiB OSDs would overfill them (see Capacity). A dead
+  bare-metal OSD stays degraded until a human acts. A single `beast` VM
+  going down still auto-outs and recovers inside its chassis.
+
+## Capacity
+
+Simulated from `pg dump` (straw2, approximate; Phase 0 replaces it with
+`osdmaptool`):
+
+| Scenario | 932 GiB OSDs | worker3 (1.8 TiB) | beast OSDs |
+|---|---|---|---|
+| Host failure domain (before) | 47-49% | 43% | 44-49% |
+| Chassis, steady state | ~62% | ~49% | ~31% |
+| worker3 lost, re-protected | ~92% (over backfillfull) | — | ~33% |
+| master1 or worker2 lost, re-protected | ~81% | ~57% | ~33% |
+| beast lost **without** `noout` | ~95% (full) | ~61% | — |
+
+- `ceph df` MAX AVAIL for `ceph-blockpool` drops from about 1.3 TiB to
+  0.5-0.6 TiB. Nothing is lost; the small chassis bound it.
+- About 460 GiB of growth before the small OSDs reach nearfull.
+- Always `ceph osd set noout` before taking `beast` down.
+- A sixth chassis (a new OSD node) fixes the worker3 and growth limits.
+  Keep nearfull/backfillfull/full at 0.85/0.90/0.95 and size at 3.
+
+## Procedure
+
+All `ceph` commands run in the toolbox:
+`kubectl -n rook-ceph exec -it deploy/rook-ceph-tools -- bash`.
+Phases 2-5 are direct Ceph writes and each needs Robert's go.
+
+### Phase 0 — gates (read-only, about 24 h before)
+
+1. `beast` hardware: no new fatal PCIe AER, NVMe reset or
+   `critical_warning` in 7 days (iDRAC SEL, `journalctl -k`, SMART).
+   Otherwise postpone: the backfill loads that controller.
+2. Every CNPG cluster has a base backup under 24 h old and
+   `ContinuousArchiving=True`.
+3. Offline simulation, no bad mappings:
+
+   ```sh
+   ceph osd getmap -o /tmp/om
+   osdmaptool /tmp/om --export-crush /tmp/cm && crushtool -d /tmp/cm -o /tmp/cm.txt
+   # edit /tmp/cm.txt: add chassis buckets + chassis rules, then
+   crushtool -c /tmp/cm.txt -o /tmp/cm.new
+   crushtool -i /tmp/cm.new --test --show-bad-mappings --num-rep 3 --rule <id>
+   osdmaptool /tmp/om --import-crush /tmp/cm.new --test-map-pgs-dump
+   ```
+
+4. Save the before state: `ceph osd tree`, `ceph osd crush rule dump`,
+   `ceph osd pool ls detail`, `ceph osd crush dump`.
+5. List the PGs with two or more copies on osd.3-6 (used in Phase 5).
+
+### Phase 1 — labels (PR)
+
+Merge the toolbox + `CEPH_CHASSIS` PR, wait for `rook-ceph-tools`, then
+`just cluster ceph-chassis-labels`. Inert for existing OSDs.
+
+### Phase 2 — freeze data movement
+
+```sh
+ceph balancer off
+ceph osd set norebalance
+```
+
+Leave `nobackfill` unset so degraded recovery still works if something
+fails mid-change.
+
+### Phase 3 — CRUSH buckets
+
+```sh
+for c in master1 worker2 worker3 worker4 beast; do
+  ceph osd crush add-bucket $c chassis
+  ceph osd crush move $c root=default
+done
+for h in master1 worker2 worker3 worker4; do
+  ceph osd crush move $h-<domain-dashed> chassis=$h
+done
+for h in worker5 worker6 worker7 worker8; do
+  ceph osd crush move $h-<domain-dashed> chassis=beast
+done
+```
+
+Gate: `ceph osd tree` shows five chassis; PGs are `remapped`, none
+inactive or degraded.
+
+Canary: `ceph osd add-noout osd.3`, delete the osd.3 pod, wait for it to
+run, confirm `ceph osd find 3` still shows `chassis: beast`, then
+`ceph osd rm-noout osd.3`. If it moved back to the root, roll back and
+set `osd_crush_update_on_start: "false"` in git before retrying.
+
+Rollback: `ceph osd crush move <host> root=default` for each host, then
+`ceph osd crush rm <chassis>` for each empty chassis.
+
+### Phase 4 — rules (PR + one manual EC switch)
+
+Merge only after Phase 3 passes. The PR sets `failureDomain: chassis`
+and `enableCrushUpdates: true` on the block pool, the CephFS data and
+metadata pools, and the object-store metadata pool; adds a `.mgr`
+CephBlockPool; sets the object-store `dataPool.failureDomain: chassis`
+(new pools only); and sets
+`cephConfig.global.mon_osd_down_out_subtree_limit: chassis`.
+
+Then switch the existing EC pool, back to back:
+
+```sh
+ceph osd erasure-code-profile set ec21-chassis k=2 m=1 plugin=jerasure \
+  technique=reed_sol_van crush-failure-domain=chassis crush-root=default
+ceph osd crush rule create-erasure ceph-objectstore.rgw.buckets.data_chassis ec21-chassis
+ceph osd pool set ceph-objectstore.rgw.buckets.data crush_rule \
+  ceph-objectstore.rgw.buckets.data_chassis
+```
+
+Rook's unused-rule cleanup can delete a new rule before it is in use; if
+the `set` fails, re-create the rule.
+
+Gate: `ceph osd pool ls detail` shows a chassis rule on every pool.
+Rollback: revert the PR and point the EC pool back at its host rule;
+nothing has moved yet.
+
+### Phase 5 — release
+
+```sh
+ceph osd unset norebalance
+ceph pg force-backfill <PGs from Phase 0 step 5>
+```
+
+- Add a time-boxed Alertmanager silence (`--duration=14h`) for
+  `CephHealthWarning`, `CephPGsUnclean` and `CephPGImbalance` only.
+  Never silence `CephPGsInactive`, `CephPGUnavailableBlockingIO`,
+  `CephPGsDamaged`, `CephOSDDown`, the `*Full` alerts,
+  `CephPG*AtRisk` or `CephSlowOps`; any of them is the abort signal
+  (`ceph osd set norebalance`, then assess).
+- About 2.2 TiB of writes, about 1.3 TiB of it over the single 1 GbE
+  link to the switch the `beast` server hangs off. Expect 4-10 h. Start
+  around 21:00 ET on a Friday or Saturday, outside CNPG base-backup
+  windows. Measure the first hour.
+- mClock: stay on `balanced`; overnight optionally
+  `ceph config set osd osd_mclock_profile high_recovery_ops`; switch to
+  `high_client_ops` if CNPG latency or household traffic suffers. Don't
+  set `osd_max_backfills` directly.
+
+### Phase 6 — close
+
+`ceph config rm osd osd_mclock_profile`, `ceph balancer on`, expire the
+silence. Done when all PGs are `active+clean`, every pool uses a chassis
+rule, zero PGs have more than one copy on osd.3-6, and every CNPG
+cluster is healthy with continuous WAL archiving.
+
+## Adding an OSD node later
+
+1. Add the node to `CEPH_CHASSIS` (its own physical machine name) and run
+   `just cluster ceph-chassis-labels` when it joins, even with no Ceph
+   disk yet; the label is inert until Rook creates an OSD.
+2. Add it to `cephClusterSpec.storage.nodes` only once the disk exists.
+   Its OSD lands under its chassis automatically, and the rebalance onto
+   it starts.
+3. With six chassis, re-check whether `mon_osd_down_out_subtree_limit`
+   should stay at `chassis`.
+
+## Maintenance on a chassis
+
+- `beast` offline: `ceph osd set noout` first. All PGs stay active with
+  two copies.
+- One bare-metal OSD node offline (for example a disk swap):
+  `ceph osd add-noout osd.<id>`. All PGs stay active; nothing backfills.

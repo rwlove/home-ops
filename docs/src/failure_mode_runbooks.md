@@ -171,13 +171,10 @@ Stabilizing node-level network reliability is the long-term fix.
 Until then, document the rbd-device-to-image mapping so the
 identification step (3) is faster.
 
-**Operational follow-up.** This cluster has no `rook-ceph-tools`
-pod deployed (`operator/helmrelease.yaml` lacks
-`toolbox.enabled: true`). All ceph CLI work has to go through a
-mon pod with explicit `--conf` / `--keyring` / `-m` flags as in
-step 1. Adding the toolbox to the rook-ceph operator helmrelease
-is a quality-of-life follow-up; the 2026-05-21 incident showed
-the time cost of working without it.
+**Operational follow-up.** The 2026-05-21 incident showed the time
+cost of working without a toolbox. The cluster HelmRelease now
+enables `rook-ceph-tools` (2026-12-05), so step 1's mon-pod exec is
+the fallback, not the default.
 
 ## ZOT cold-start recovery — the secondary failure mode
 

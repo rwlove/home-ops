@@ -23,3 +23,7 @@ kubelet-resync node:
 [doc('Approve pending kubelet CSRs that pass the approver rules (fallback when kubelet-csr-approver is down); --dry-run to preview')]
 approve-csrs *args:
     cd .. && ./init/approve-csrs.sh {{args}}
+
+[doc('Label every Ceph OSD node with its topology.rook.io/chassis from init/nodes.sh (idempotent; run before a new node gets an OSD)')]
+ceph-chassis-labels:
+    cd .. && : "${SECRET_DOMAIN:?SECRET_DOMAIN must be set}" && source ./init/nodes.sh && label_ceph_chassis

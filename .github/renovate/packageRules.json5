@@ -227,6 +227,23 @@
       automerge: false,
     },
     {
+      // rwlove/mcp-gateway is the broker fork image (containers/mcp-gateway):
+      // `v<upstream>` plus a `-N` rebuild suffix when the carried patches
+      // change (v1.1.1 -> v1.1.1-3). Default docker versioning reads `-N` as a
+      // compatibility suffix, so a pin on `v1.1.1` was never offered `-N` and
+      // every fork rebuild was rolled by hand (#16210, #16747). Here `-N` is
+      // the build number, so v1.1.1 < v1.1.1-3 < v1.1.2.
+      //
+      // automerge: false because the broker is a single pod that federates
+      // every agent's tools: each bump restarts it, and a bad fork patch
+      // severs the whole fleet. A human merges and runs the federation check.
+      description: 'Custom versioning for rwlove/mcp-gateway fork rebuilds; human-gated (broker SPOF)',
+      matchDatasources: ['docker'],
+      versioning: 'regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(-(?<build>\\d+))?$',
+      matchPackageNames: ['ghcr.io/rwlove/mcp-gateway'],
+      automerge: false,
+    },
+    {
       // The ollama image serves the fleet's qwen3-next:80b-a3b reasoning
       // model (ollama-spark) which cold-loads in ~9min off ceph — novel
       // hybrid-attention arch + ~50GB weights. Any image bump restarts

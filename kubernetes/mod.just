@@ -96,6 +96,10 @@ pg-backup-now app:
 ma-sendspin-discovery *args:
     cd "{{ justfile_directory() }}" && tools/ma-sendspin-discovery.sh {{ args }}
 
+[doc('Fail on MCP gateway backends that keep sessions and are not allowlisted')]
+mcp-stateless-sweep:
+    cd "{{ justfile_directory() }}" && tools/mcp-stateless-sweep.sh
+
 [doc('Tier-move window gates (docs/src/gitops_layout.md); run with no mode for usage')]
 tier-gate *args:
     cd "{{ justfile_directory() }}" && tools/tier-move-gates.sh {{ args }}

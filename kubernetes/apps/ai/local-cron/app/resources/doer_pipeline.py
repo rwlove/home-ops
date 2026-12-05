@@ -154,6 +154,14 @@ def validate(p):
     return None
 
 
+def _redact(s):
+    """Strip the GitHub token from text bound for Loki or email. A failed
+    `git clone` raises CalledProcessError whose repr includes the full
+    command, i.e. the https://x-access-token:<TOKEN>@github.com/... URL."""
+    s = str(s)
+    return s.replace(TOKEN, "***") if TOKEN else s
+
+
 def git(*args, **kw):
     return subprocess.run(["git", "-C", CLONE, *args], check=True,
                           capture_output=True, text=True, **kw)
@@ -540,6 +548,7 @@ if __name__ == "__main__":
         notify("%s doer: FAILED" % AGENT_NAME, "HTTP %s" % e.code)
         sys.exit(1)
     except Exception as e:
-        log("FATAL: %r" % e)
-        notify("%s doer: FAILED" % AGENT_NAME, repr(e)[:300])
+        # _redact: a clone failure's repr carries the token-bearing URL.
+        log("FATAL: %s" % _redact(repr(e)))
+        notify("%s doer: FAILED" % AGENT_NAME, _redact(repr(e))[:300])
         sys.exit(1)

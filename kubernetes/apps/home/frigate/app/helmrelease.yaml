@@ -466,11 +466,12 @@ spec:
           # it happens, before the daily CronJob overwrites that state with a
           # later edit — has therefore never once run.
           #
-          # Same destination and port the CronJob already reaches, so this
-          # widens frigate-0's egress no further than the snapshot path already
-          # had cluster-wide.
-          - toEntities:
-              - world
+          # Same destination and port the CronJob reaches. github.com is the
+          # only name either path resolves (the remote is git@github.com).
+          # toFQDNs binds on the queried name now that CoreDNS autopath is off
+          # (#12482); DNS visibility comes from the baseline allow-dns policy.
+          - toFQDNs:
+              - matchName: github.com
             toPorts:
               - ports:
                   - port: "22"
@@ -489,11 +490,10 @@ spec:
           egress: false
           ingress: false
         egress:
-          # SSH to github.com to commit + push the config snapshot. world:22
-          # is narrow enough for this single-purpose pod (mirrors the
-          # home-assistant-config-sync-allow pattern).
-          - toEntities:
-              - world
+          # SSH to github.com to commit + push the config snapshot
+          # (git@github.com; the only name 14 nightly runs resolved).
+          - toFQDNs:
+              - matchName: github.com
             toPorts:
               - ports:
                   - port: "22"

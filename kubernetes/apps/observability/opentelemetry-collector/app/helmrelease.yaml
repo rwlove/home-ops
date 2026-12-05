@@ -82,6 +82,18 @@ spec:
           timeout: 1s
           send_batch_size: 1024
 
+        # TEI 1.9 (tei-embed-spark) emits a span per batch-loop iteration
+        # (`next_batch`, `embed`) under a parent that never ends, so each
+        # pod lifetime becomes ONE ever-growing trace that Tempo rejects
+        # with TRACE_TOO_LARGE (218 MB / 109 MB). Drop only those loop
+        # spans; request spans (openai_embed + children) still flow.
+        # TODO: no upstream TEI issue yet; drop this once one is fixed.
+        filter/tei_runaway:
+          error_mode: ignore
+          traces:
+            span:
+              - 'resource.attributes["service.name"] == "tei-embed-spark" and (name == "next_batch" or name == "embed")'
+
         # --- Claude Code metrics pipeline only ---
         # Allowlist: only claude_code.* metrics pass; anything else sent
         # to the LAN-exposed endpoint is dropped here.
@@ -145,7 +157,7 @@ spec:
         pipelines:
           traces:
             receivers: [otlp]
-            processors: [memory_limiter, k8s_attributes, batch]
+            processors: [memory_limiter, filter/tei_runaway, k8s_attributes, batch]
             exporters: [otlp/tempo]
           metrics:
             receivers: [otlp]

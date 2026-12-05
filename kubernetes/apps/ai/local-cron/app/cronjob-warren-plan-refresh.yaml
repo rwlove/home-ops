@@ -48,11 +48,18 @@ spec:
   failedJobsHistoryLimit: 1
   jobTemplate:
     spec:
+      # ONE real retry, in a FRESH pod (restartPolicy: Never below). With
+      # OnFailure the Job controller counts container restarts and fails the Job
+      # as soon as restarts >= backoffLimit, then deletes the pod -- so
+      # backoffLimit 1 meant ZERO effective retries: on 2026-12-01 the retry's
+      # warren session was orphaned 30s in (it went on to finish unobserved)
+      # and the first attempt's result line was deleted before Vector shipped it.
       backoffLimit: 1
       # An Owl solve (Monte Carlo + MILP tax optimization) plus the agent's
-      # tool round-trips can run for minutes on the Spark. 30 min is a
-      # comfortable ceiling; persist-first means a timeout still saves the plan.
-      activeDeadlineSeconds: 1800
+      # tool round-trips can run for minutes on the Spark. Job-wide deadline =
+      # two full BUDGET_SECONDS attempts (2 x 1500) + slack, so the retry is not
+      # cut short; persist-first means a timeout still saves the plan.
+      activeDeadlineSeconds: 3300
       ttlSecondsAfterFinished: 86400
       template:
         metadata:
@@ -67,7 +74,9 @@ spec:
             kubernetes.io/arch: amd64
           serviceAccountName: local-cron
           automountServiceAccountToken: false
-          restartPolicy: OnFailure
+          # Never (not OnFailure): a failed attempt's pod is KEPT (logs readable
+          # via kubectl + shipped to Loki) and the retry runs in a new pod.
+          restartPolicy: Never
           containers:
             - name: refresh
               # Stdlib-only runner (resources/warren_plan_refresh.py) — no more

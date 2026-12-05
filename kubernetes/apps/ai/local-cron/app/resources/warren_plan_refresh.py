@@ -40,8 +40,9 @@ AGENT_URL = os.environ["AGENT_URL"]
 # endpoint -- distinct from AGENT_NAME (log label only).
 AGENT = os.environ["AGENT"]
 AGENT_NAME = os.environ.get("AGENT_NAME", "warren")
-# < the job's activeDeadlineSeconds (1800) so this client-side timeout fires
-# first, matching the old curl --max-time 1500 ceiling.
+# Per attempt; the job's activeDeadlineSeconds (3300) covers two attempts, so
+# this client-side timeout fires first on each, matching the old curl
+# --max-time 1500 ceiling.
 BUDGET = int(os.environ.get("BUDGET_SECONDS", "1500"))
 
 
@@ -51,6 +52,13 @@ def log(m):
 
 def main():
     prompt = os.environ["PROMPT"].strip()
+
+    # Write a line BEFORE the long blocking call. Vector's kubernetes_logs source
+    # ignores a log file "too small to fingerprint" (empty) and only re-globs every
+    # 60s, so a pod whose ONLY output lands at the end and is deleted soon after
+    # ships nothing to Loki (the 2026-12-01 run: result line written 31s before
+    # the pod was deleted -- zero lines in Loki). Fixed vocabulary, no figures.
+    log("warren-plan-refresh: invoking agent=%s budget=%ds" % (AGENT, BUDGET))
 
     text, state = a2a_client.call_agent(
         AGENT_URL, AGENT, prompt, budget=BUDGET, message_id="warren-plan-refresh")

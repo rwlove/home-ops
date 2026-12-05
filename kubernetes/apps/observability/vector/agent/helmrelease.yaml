@@ -102,8 +102,15 @@ spec:
             subPath: vector.yaml
             readOnly: true
 
+      # Read checkpoints must outlive the pod. On an emptyDir every rollout
+      # lost them, kubernetes_logs re-read every on-disk pod log from the
+      # start, and the aggregator's rewrite_timestamp stamped the replay
+      # "now" — 2026-12-05 this re-fired a 9-day-old VPN restart burst as
+      # live log alerts. hostPath keeps one checkpoint dir per node.
       data:
-        type: emptyDir
+        type: hostPath
+        hostPath: /var/lib/vector-agent
+        hostPathType: DirectoryOrCreate
         globalMounts:
           - path: /vector-data-dir
 

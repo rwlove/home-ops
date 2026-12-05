@@ -1,0 +1,246 @@
+---
+# promtool unit tests for prometheusrule.yaml (TLSCertExpiringSoon,
+# TLSCertExpiryImminent, TLSCertProbeFailing). Not a Kubernetes manifest:
+# deliberately absent from kustomization.yaml.
+#
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+# Locally, from the repo root (needs yq + docker or podman):
+#
+#   tools/test-prometheusrules.sh kubernetes/apps/observability/exporters
+#
+# time() is the eval_time in seconds from 0, so an expiry series of 1728000
+# means "20 days after the test start". At eval_time 2h that is 19d 22h left.
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Apiservers ~300d, gateways 80d, every probe succeeding: nothing fires.
+  # The VIP reports 5d and still fires nothing: its expiry is deliberately
+  # not alerted (it mirrors whichever node holds the VIP).
+  - name: healthy certs fire nothing and the VIP expiry is ignored
+    interval: 1m
+    input_series:
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-kube-apiserver", instance="192.168.1.9:6443", namespace="observability"}'
+        values: "25920000x180"
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-kube-apiserver-vip", instance="192.168.6.1:6443", namespace="observability"}'
+        values: "432000x180"
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-gateways", instance="10.45.0.12:443", namespace="observability"}'
+        values: "6912000x180"
+      - series: 'probe_success{job="probe/observability/tls-kube-apiserver", instance="192.168.1.9:6443", namespace="observability"}'
+        values: "1x180"
+      - series: 'probe_success{job="probe/observability/tls-kube-apiserver-vip", instance="192.168.6.1:6443", namespace="observability"}'
+        values: "1x180"
+      - series: 'probe_success{job="probe/observability/tls-gateways", instance="10.45.0.12:443", namespace="observability"}'
+        values: "1x180"
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: TLSCertExpiringSoon
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: TLSCertExpiryImminent
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: TLSCertProbeFailing
+        exp_alerts: []
+
+  # master1's apiserver cert at 20d: warning after `for: 1h` (not at 50m).
+  # A gateway at 20d does NOT warn: its line is 14d.
+  - name: kubeadm cert under 30 days warns, gateway at 20 days does not
+    interval: 1m
+    input_series:
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-kube-apiserver", instance="192.168.1.9:6443", namespace="observability"}'
+        values: "1728000x180"
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-kube-apiserver", instance="192.168.4.9:6443", namespace="observability"}'
+        values: "25920000x180"
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-gateways", instance="10.45.0.12:443", namespace="observability"}'
+        values: "1728000x180"
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: TLSCertExpiringSoon
+        exp_alerts: []
+      - eval_time: 2h
+        alertname: TLSCertExpiringSoon
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: probe/observability/tls-kube-apiserver
+              instance: 192.168.1.9:6443
+              namespace: observability
+            exp_annotations:
+              summary: TLS cert on 192.168.1.9:6443 expires in 19d 22h 0m 0s
+              description: |-
+                192.168.1.9:6443 (probe/observability/tls-kube-apiserver) serves a certificate that expires in
+                19d 22h 0m 0s.
+                This is a kubeadm cert, renewed only by a kubeadm upgrade or by
+                `kubeadm certs renew all` on that control plane followed by a restart of
+                its static pods. etcd and the other kubeadm certs on that node expire at
+                the same time. `kubeadm certs check-expiration` on the node lists them.
+      - eval_time: 2h
+        alertname: TLSCertExpiryImminent
+        exp_alerts: []
+
+  # Gateway cert at 10d: warns (gateway branch of the description).
+  - name: gateway cert under 14 days warns
+    interval: 1m
+    input_series:
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-gateways", instance="10.45.0.12:443", namespace="observability"}'
+        values: "864000x180"
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: TLSCertExpiringSoon
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: probe/observability/tls-gateways
+              instance: 10.45.0.12:443
+              namespace: observability
+            exp_annotations:
+              summary: TLS cert on 10.45.0.12:443 expires in 9d 22h 0m 0s
+              description: |-
+                10.45.0.12:443 (probe/observability/tls-gateways) serves a certificate that expires in
+                9d 22h 0m 0s.
+                This is the cert-manager gateway wildcard and it should have renewed already.
+                Check CertManagerCertRenewalOverdue and `kubectl -n network describe certificate`.
+                If cert-manager shows the new cert, a gateway pod hasn't loaded the Secret:
+                restart that Envoy deployment.
+
+  # A gateway pod serves the old 10d cert until t=2h, then the renewed one.
+  # min_over_time holds the warning while the old cert is in the 1h window
+  # (still firing at 2h30m) and clears once it leaves (3h05m).
+  - name: warning holds while the old cert is in the window, then clears
+    interval: 1m
+    input_series:
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-gateways", instance="10.45.0.13:443", namespace="observability"}'
+        values: "864000x120 6912000x120"
+    alert_rule_test:
+      - eval_time: 2h30m
+        alertname: TLSCertExpiringSoon
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: probe/observability/tls-gateways
+              instance: 10.45.0.13:443
+              namespace: observability
+            exp_annotations:
+              summary: TLS cert on 10.45.0.13:443 expires in 9d 21h 30m 0s
+              description: |-
+                10.45.0.13:443 (probe/observability/tls-gateways) serves a certificate that expires in
+                9d 21h 30m 0s.
+                This is the cert-manager gateway wildcard and it should have renewed already.
+                Check CertManagerCertRenewalOverdue and `kubectl -n network describe certificate`.
+                If cert-manager shows the new cert, a gateway pod hasn't loaded the Secret:
+                restart that Envoy deployment.
+      - eval_time: 3h05m
+        alertname: TLSCertExpiringSoon
+        exp_alerts: []
+
+  # master2 at 5d: critical only (the warning range stops at 7d).
+  - name: cert under 7 days fires critical only
+    interval: 1m
+    input_series:
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-kube-apiserver", instance="192.168.4.9:6443", namespace="observability"}'
+        values: "432000x180"
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: TLSCertExpiringSoon
+        exp_alerts: []
+      - eval_time: 2h
+        alertname: TLSCertExpiryImminent
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: probe/observability/tls-kube-apiserver
+              instance: 192.168.4.9:6443
+              namespace: observability
+            exp_annotations:
+              summary: TLS cert on 192.168.4.9:6443 expires in 4d 22h 0m 0s
+              description: |-
+                192.168.4.9:6443 (probe/observability/tls-kube-apiserver) serves a certificate that expires in
+                4d 22h 0m 0s. Clients will fail TLS at expiry.
+                This is a kubeadm cert: kubelets, controllers and kubectl lose the API
+                when it expires, and etcd's certs on that node expire with it. Run
+                `kubeadm certs renew all` on that control plane and restart its static
+                pods, or do the kubeadm upgrade now.
+
+  # master3's probe succeeds until t=29m, then fails. The last success leaves
+  # the 1h window at 1h29m; `for: 15m` fires it after ~1h44m.
+  - name: persistently failing probe fires
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="probe/observability/tls-kube-apiserver", instance="192.168.4.10:6443", namespace="observability"}'
+        values: "1x29 0x150"
+      - series: 'probe_success{job="probe/observability/tls-kube-apiserver-vip", instance="192.168.6.1:6443", namespace="observability"}'
+        values: "1x180"
+      - series: 'probe_success{job="probe/observability/tls-gateways", instance="10.45.0.12:443", namespace="observability"}'
+        values: "1x180"
+    alert_rule_test:
+      - eval_time: 1h35m
+        alertname: TLSCertProbeFailing
+        exp_alerts: []
+      - eval_time: 2h
+        alertname: TLSCertProbeFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: probe/observability/tls-kube-apiserver
+              instance: 192.168.4.10:6443
+              namespace: observability
+            exp_annotations:
+              summary: TLS expiry probe probe/observability/tls-kube-apiserver 192.168.4.10:6443 is failing
+              description: |-
+                probe/observability/tls-kube-apiserver has had no successful TLS handshake to 192.168.4.10:6443 for over an
+                hour (or reports nothing at all), so that cert's expiry isn't being watched.
+                Either the endpoint serves a cert that fails verification (expired,
+                wrong name, untrusted, or none, e.g. an Envoy SDS wedge), or the prober
+                can't reach it: look for Hubble POLICY_DENIED drops from blackbox-exporter
+                (blackbox-exporter/app/cnp-allow.yaml). For a retired control plane,
+                update the Probe targets in probes.yaml.
+
+  # A probe that succeeds about half the time (one blackbox replica blocked)
+  # still delivers expiry data, so it doesn't fire.
+  - name: intermittent probe does not fire
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="probe/observability/tls-kube-apiserver-vip", instance="192.168.6.1:6443", namespace="observability"}'
+        values: "1 0 1 0 1 0 0 1 0 1 1 0 1 0 1 0 0 1 0 1 1 0 1 0 1 0 0 1 0 1 1 0 1 0 1 0 0 1 0 1 1 0 1 0 1 0 0 1 0 1 1 0 1 0 1 0 0 1 0 1 1 0 1 0 1 0 0 1 0 1 1 0 1 0 1 0 0 1 0 1 1 0 1 0 1 0 0 1 0 1 1 0 1 0 1 0 0 1 0 1"
+      - series: 'probe_success{job="probe/observability/tls-kube-apiserver", instance="192.168.1.9:6443", namespace="observability"}'
+        values: "1x100"
+      - series: 'probe_success{job="probe/observability/tls-gateways", instance="10.45.0.12:443", namespace="observability"}'
+        values: "1x100"
+    alert_rule_test:
+      - eval_time: 99m
+        alertname: TLSCertProbeFailing
+        exp_alerts: []
+
+  # The tls-gateways Probe reports nothing at all (deleted, or never
+  # scraped): absent() fires after `for: 15m`.
+  - name: probe not reporting fires through absent
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="probe/observability/tls-kube-apiserver", instance="192.168.1.9:6443", namespace="observability"}'
+        values: "1x60"
+      - series: 'probe_success{job="probe/observability/tls-kube-apiserver-vip", instance="192.168.6.1:6443", namespace="observability"}'
+        values: "1x60"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: TLSCertProbeFailing
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: TLSCertProbeFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: probe/observability/tls-gateways
+            exp_annotations:
+              summary: TLS expiry probe probe/observability/tls-gateways is failing
+              description: |-
+                probe/observability/tls-gateways has had no successful TLS handshake for over an
+                hour (or reports nothing at all), so that cert's expiry isn't being watched.
+                Either the endpoint serves a cert that fails verification (expired,
+                wrong name, untrusted, or none, e.g. an Envoy SDS wedge), or the prober
+                can't reach it: look for Hubble POLICY_DENIED drops from blackbox-exporter
+                (blackbox-exporter/app/cnp-allow.yaml). For a retired control plane,
+                update the Probe targets in probes.yaml.

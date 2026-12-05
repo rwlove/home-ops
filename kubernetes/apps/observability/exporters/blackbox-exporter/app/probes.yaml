@@ -486,3 +486,87 @@ spec:
     staticConfig:
       static:
         - 10.43.0.10:53
+---
+# yaml-language-server: $schema=https://k8s-schemas.home-operations.com/monitoring.coreos.com/probe_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: tls-kube-apiserver
+spec:
+  # kube-apiserver serving-cert expiry on each control-plane node. These are
+  # kubeadm leaf certs, valid one year and renewed only by `kubeadm upgrade`
+  # or `kubeadm certs renew`, never automatically. Alerts: TLSCert* in
+  # prometheusrule.yaml.
+  #
+  # Keep this list equal to kube-prometheus-stack's `kubeApiServer.endpoints`
+  # and update both when a control plane is added or retired
+  # (docs/src/promote_worker_to_control_plane.md, Phase 4). A retired IP
+  # left here fires TLSCertProbeFailing; a new one missing from here is
+  # silently unwatched.
+  #
+  # etcd (:2379) isn't probed. Its serving cert comes from the same kubeadm
+  # run and has the same notAfter as that node's apiserver cert (checked on
+  # all three members 2026-12-05), and kubeadm issues and renews its other
+  # leaf certs together with them. So this probe stands in for all of them
+  # as long as renewals cover every cert
+  # (`kubeadm certs renew all`, or an upgrade). A direct probe would complete
+  # its TLS 1.3 handshake without a client cert, but it couldn't verify
+  # against the etcd CA (not readable in-cluster), and etcd logs a
+  # "rejected connection" warning for every probe.
+  #
+  # 2m cadence keeps every sample inside Prometheus's 5m lookback. The
+  # alerts read *_over_time windows, so one missed scrape resets nothing.
+  interval: 2m
+  module: tls_kube_apiserver
+  prober:
+    url: blackbox-exporter.observability.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - 192.168.1.9:6443    # master1
+        - 192.168.4.9:6443    # master2
+        - 192.168.4.10:6443   # master3
+---
+# yaml-language-server: $schema=https://k8s-schemas.home-operations.com/monitoring.coreos.com/probe_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: tls-kube-apiserver-vip
+spec:
+  # The API VIP (kube-vip, controlPlaneEndpoint), which every kubelet and
+  # kubeconfig uses. It serves whichever node holds it, so its expiry adds
+  # nothing to tls-kube-apiserver and is left out of the expiry alerts (it
+  # would also jump whenever the VIP moves). What it does check: the holder
+  # presents a cert that is trusted and carries the VIP as a SAN. A failure
+  # fires TLSCertProbeFailing. Separate Probe so the alerts can tell it
+  # apart by job.
+  interval: 2m
+  module: tls_kube_apiserver
+  prober:
+    url: blackbox-exporter.observability.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - 192.168.6.1:6443
+---
+# yaml-language-server: $schema=https://k8s-schemas.home-operations.com/monitoring.coreos.com/probe_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: tls-gateways
+spec:
+  # The gateway wildcard cert as the internal and external Envoy gateways
+  # actually serve it (both reference the same cert-manager Secret). Catches
+  # what the cert-manager metrics can't: a renewal cert-manager completed but
+  # a gateway pod never loaded. Targets are the gateway LoadBalancer IPs from
+  # cluster-config, so DNS isn't in the path and the probe always reaches our
+  # Envoy, never Cloudflare's edge. The tls_gateway module sets the SNI.
+  interval: 2m
+  module: tls_gateway
+  prober:
+    url: blackbox-exporter.observability.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - "${SVC_GATEWAY_INT_ADDR}:443"
+        - "${SVC_GATEWAY_EXT_ADDR}:443"

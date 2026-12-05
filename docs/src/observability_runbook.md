@@ -545,6 +545,57 @@ kubectl -n observability get pods -l app.kubernetes.io/name=kube-state-metrics
 prom_execute_query 'up{job=~".*kube-state-metrics.*"}'
 ```
 
+## Certificate expiry
+
+Two independent views, added 2026-12-05 after a review found that nothing
+alerted on any certificate's expiry:
+
+- **cert-manager state:** `kubernetes/apps/cert-manager/cert-manager/app/prometheusrule.yaml`,
+  from the controller's `certmanager_certificate_*` metrics. Covers every
+  Certificate (the gateway wildcard, webhook and CNPG plugin certs, the
+  internal CA).
+- **What is actually served:** blackbox TLS-handshake probes
+  (`tls-kube-apiserver`, `tls-kube-apiserver-vip`, `tls-gateways` in
+  `exporters/blackbox-exporter/app/probes.yaml`), alerting from
+  `exporters/blackbox-exporter/app/prometheusrule.yaml`. Covers the kubeadm
+  apiserver certs, which nothing renews automatically, and the gateway cert
+  as Envoy serves it.
+
+| Alert | Fires when | Severity |
+|---|---|---|
+| `CertManagerCertRenewalOverdue` | a Certificate is more than 6h past its renewal time (at least three issuance attempts failed) and more than 7 days from expiry | warning |
+| `CertManagerCertExpiringSoon` | a Certificate expires in under 7 days | critical |
+| `CertManagerCertNotReady` | a Certificate has been Ready≠True for 30m | warning |
+| `CertManagerAbsent` | no healthy controller scrape for 30m, so none of the above can fire | warning |
+| `TLSCertExpiringSoon` | a served cert is under 30 days (apiserver) or under 14 days (gateway), down to 7 days | warning |
+| `TLSCertExpiryImminent` | a served cert is under 7 days | critical |
+| `TLSCertProbeFailing` | a TLS probe has had no successful handshake for an hour, or reports nothing | warning |
+
+The gateway's served-cert warning is 14 days, not 30, because cert-manager
+renews at 1/3 of a cert's lifetime: Let's Encrypt moves to 64-day certs on
+2027-02-10, which renew at about 21 days left. `CertManagerCertRenewalOverdue`
+is the early warning for a failed renewal.
+
+What to do:
+
+- **Gateway / any cert-manager cert:** `kubectl -n <ns> describe certificate
+  <name>`, then its CertificateRequest, Order and Challenge. A Let's Encrypt
+  429 is a rate limit. A Hubble `POLICY_DENIED` drop from cert-manager means
+  its egress (`cert-manager/app/cnp-allow.yaml`) is missing the ACME,
+  Cloudflare or DoH endpoint. If cert-manager has the new cert but a gateway
+  still serves the old one, the Envoy pod didn't reload the Secret.
+- **kube-apiserver (kubeadm):** the next `kubeadm upgrade` renews every
+  kubeadm cert. Between upgrades, run `kubeadm certs renew all` on each
+  control plane and restart its static pods. etcd's certs share the
+  apiserver cert's date and are watched only through it (etcd needs a client
+  cert, so it isn't probed directly). `kubeadm certs check-expiration` on the
+  node lists them all.
+- **`TLSCertProbeFailing`:** either the endpoint fails verification
+  (expired, wrong name, untrusted, or no cert at all) or blackbox can't reach
+  it (check Hubble drops from `blackbox-exporter`). The apiserver targets are
+  a static list kept equal to kube-prometheus-stack's
+  `kubeApiServer.endpoints`; update both when a control plane changes.
+
 ## Common failure triage — quick index
 
 | Symptom | First check |
@@ -556,6 +607,7 @@ prom_execute_query 'up{job=~".*kube-state-metrics.*"}'
 | A real alert seems to have been missed | Check `ALERTS{alertstate="firing"}` against Pushover history, then walk the routing tree + active `Silence` CRs — don't assume delivery failure |
 | No logs for an app in Loki | Agent → aggregator → Loki pipeline, in that order (see Loki section) |
 | No traces for an app in Tempo | App emitting OTLP at all? Then collector `memory_limiter`, then CNP egress (see Tempo section) |
+| A `CertManager*` or `TLSCert*` alert | See "Certificate expiry" above: Certificate → Order → Challenge for cert-manager certs, `kubeadm certs` for the apiserver |
 | Grafana dashboard renders blank/broken after a ConfigMap edit | Confirm the dashboard JSON is valid and the `grafana_folder` annotation matches an existing provider path — a downloaded dashboard with no matching `dashboardProviders` entry crashes the init container, not just the panel |
 
 ## What this is NOT

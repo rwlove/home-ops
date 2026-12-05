@@ -58,6 +58,11 @@ EXT_REQ = bytes.fromhex("06092a864886f70d01090e")  # DER OID 1.2.840.113549.1.9.
 SERVING = {"digital signature", "key encipherment", "server auth"}
 CLIENT = {"digital signature", "key encipherment", "client auth"}
 DNS_OK = re.compile(r"[a-z0-9.-]+")
+# Exactly one PEM block and nothing else. Go's pem.Decode (what the API server
+# and controller-manager use) and cryptography's PEM reader disagree about
+# junk around blocks and about which of several blocks counts, so this script
+# decodes the one block itself: the DER checked here is the DER that gets signed.
+PEM_ONE = re.compile(rb"-----BEGIN CERTIFICATE REQUEST-----\n([A-Za-z0-9+/=\n]+)-----END CERTIFICATE REQUEST-----\n?")
 
 def tlv(b, i):
     tag, length = b[i], b[i + 1]
@@ -89,8 +94,13 @@ def check(csr):
     spec = csr["spec"]
     signer, user, usages = spec["signerName"], spec["username"], set(spec.get("usages", []))
     try:
-        req = x509.load_pem_x509_csr(base64.b64decode(spec["request"]))
-        der = req.public_bytes(Encoding.DER)
+        pem = PEM_ONE.fullmatch(base64.b64decode(spec["request"], validate=True))
+        if not pem:
+            return "request is not exactly one PEM CERTIFICATE REQUEST block"
+        der = base64.b64decode(pem.group(1).replace(b"\n", b""), validate=True)
+        req = x509.load_der_x509_csr(der)
+        if req.public_bytes(Encoding.DER) != der:
+            return "request DER is not canonical"
     except Exception as e:
         return f"unparseable request ({type(e).__name__})"
     if not req.is_signature_valid:
@@ -158,7 +168,7 @@ for csr in csrs["items"]:
     except Exception as e:  # a malformed object is skipped, never approved
         reason = f"malformed CSR object ({type(e).__name__})"
     fields = [meta.get("name", "?"), spec.get("signerName", "?"), spec.get("username", "?"), reason or ""]
-    print("\t".join(str(f).replace("\t", " ").replace("\n", "\\n") for f in fields))
+    print("\x1f".join(str(f).replace("\x1f", " ").replace("\n", "\\n") for f in fields))
 PY
 
 # Captured first (not a process substitution) so a parser crash aborts the
@@ -166,7 +176,7 @@ PY
 decisions=$(printf '%s' "$csrs" | python3 -I -c "$decide" "$regex" "$prefixes" "$nodes")
 
 approved=0 skipped=0
-while IFS=$'\t' read -r name signer user reason; do
+while IFS=$'\x1f' read -r name signer user reason; do
     [ -n "$name" ] || continue
     if [ -z "$reason" ]; then
         echo "approve  $name  $signer  $user"

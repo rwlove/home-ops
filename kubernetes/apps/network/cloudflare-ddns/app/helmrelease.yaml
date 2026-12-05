@@ -86,12 +86,19 @@ spec:
           egress: false
           ingress: false
         egress:
-          # api.cloudflare.com (zone record updates) + cloudflare.com/cdn-cgi
-          # /trace (IP4 detection via IP4_PROVIDER=cloudflare.trace).
-          # Cilium matchPattern unreliable for these canonical FQDNs — use
-          # `toEntities: [world]` + 443/TCP.
-          - toEntities:
-              - world
+          # api.cloudflare.com: zone record updates and the primary
+          # /cdn-cgi/trace IPv4 detection (IP4_PROVIDER=cloudflare.trace).
+          # favonia v1.18 falls back to www.cloudflare.com and then
+          # connectivity.cloudflareclient.com for the trace, and both
+          # fallbacks fired in 14 days, so all three stay. A miss is SILENT
+          # until the WAN IP changes, when the VPN hostname goes stale.
+          # Re-audited 2026-12-05.
+          # toFQDNs binds on the queried name now that CoreDNS autopath is off
+          # (#12482); DNS visibility comes from the baseline allow-dns policy.
+          - toFQDNs:
+              - matchName: api.cloudflare.com
+              - matchName: www.cloudflare.com
+              - matchName: connectivity.cloudflareclient.com
             toPorts:
               - ports:
                   - port: "443"

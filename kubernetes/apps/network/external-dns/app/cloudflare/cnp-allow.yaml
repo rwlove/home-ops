@@ -21,13 +21,14 @@ spec:
   # Ingress :7979 (metrics) covered by baseline allow-monitoring-scrape
   # + allow-host-probes.
   egress:
-    # api.cloudflare.com (DNS record sync). Canonical FQDN — Cilium
-    # matchPattern is unreliable for non-CNAME FQDNs (see
-    # project_cilium_matchpattern_fqdn_limits.md), so use
-    # `toEntities: [world]` + 443/TCP. external-dns also fetches the
-    # Cloudflare API at /client/v4/* exclusively over HTTPS.
-    - toEntities:
-        - world
+    # api.cloudflare.com (DNS record sync, /client/v4/* over HTTPS only):
+    # the only external name in 14 days (re-audited 2026-12-05).
+    # cert-manager already runs this exact matchName. A miss is loud
+    # (ExternalDNSStale, and a fatal CrashLoop at startup).
+    # toFQDNs binds on the queried name now that CoreDNS autopath is off
+    # (#12482); DNS visibility comes from the baseline allow-dns policy.
+    - toFQDNs:
+        - matchName: api.cloudflare.com
       toPorts:
         - ports:
             - port: "443"

@@ -65,6 +65,19 @@ fixed, which only *exposed* that the backend↔real-app hop had never
 been wired at all. Check every app the new backend's env vars point
 at, not just the gateway hop.
 
+## The backend must be stateless
+
+Network policy is not the only thing a new backend has to get right. The
+broker opens one backend session per client session and never DELETEs
+it, so a backend that keeps sessions and never reaps idle ones grows
+until it is OOM-killed (netbox-mcp, 2026-12-04). After the backend is
+live, run `just k8s mcp-stateless-sweep`. It fails on any backend that
+returns an `Mcp-Session-Id` and isn't on the script's allowlist. Fix it
+in the server: fastmcp `FASTMCP_STATELESS_HTTP=true`; the official `mcp`
+SDK ignores that env var and needs `FastMCP(..., stateless_http=True)`;
+a stdio server behind `mcp-proxy` needs `--stateless`. Only allowlist a
+backend that holds real per-client state and reaps idle sessions.
+
 ## A retired false belief — do not reintroduce
 
 Several backends shipped with a comment reading `No istio-egress

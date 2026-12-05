@@ -51,6 +51,7 @@ discoverable via `just --list` and can't rot into dead doc links. Reserve
 |---|---|
 | `check_jellyfin-internal.sh` | curl the internal jellyfin hostname. |
 | `clear-stuck-cni-sandbox.sh` | Force-remove a cri-o sandbox stuck on a missing CNI plugin. |
+| `mcp-stateless-sweep.sh` | Probe every MCP gateway backend with one `initialize` and fail on any that returns an `Mcp-Session-Id` and isn't on its allowlist (the broker never closes backend sessions, so those leak). Run when adding an MCP backend; also `just k8s mcp-stateless-sweep`. |
 
 ## GPU / NVIDIA
 

@@ -113,7 +113,9 @@ async def _gather(method: str, account: str, params: dict[str, Any]) -> dict[str
     return results
 
 
-mcp = FastMCP("rick-gonic", host="0.0.0.0", port=8099)
+# Stateless: the gateway broker never DELETEs backend sessions, and each
+# stateful session held ~73 KB that idle reaping did not return to the OS.
+mcp = FastMCP("rick-gonic", host="0.0.0.0", port=8099, stateless_http=True)
 # httpx logs every request URL at INFO, and Subsonic auth rides in the query
 # string (u, t = md5(password + salt), s). A logged t+s pair is a replayable
 # credential, so keep httpx at WARNING.

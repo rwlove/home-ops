@@ -64,7 +64,9 @@ MB_UA = "rick-library-mcp/1.0 ( https://github.com/rwlove/home-ops )"  # MB requ
 MB_CACHE_PATH = os.path.join(BACKUP_ROOT, "mb-cache.json")
 _mb_last = [0.0]  # last request time (for the <=1 req/s rate limit)
 
-mcp = FastMCP("rick-library", host="0.0.0.0", port=PORT)
+# Stateless: the gateway broker never DELETEs backend sessions, and each
+# stateful session held ~73 KB that idle reaping did not return to the OS.
+mcp = FastMCP("rick-library", host="0.0.0.0", port=PORT, stateless_http=True)
 
 
 # ---------------------------------------------------------------------------

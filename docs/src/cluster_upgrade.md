@@ -668,7 +668,22 @@ ssh root@master1.${SECRET_DOMAIN} '
 ### Other control planes (master2, master3): `kubeadm upgrade node`
 
 Same as master1 but replace `kubeadm upgrade apply v1.35.4 --yes` with
-`kubeadm upgrade node`. Wait for `ceph -s HEALTH_OK` between each.
+`kubeadm upgrade node --config /etc/kubernetes/upgradeconfiguration.yaml`,
+after syncing the node's kubelet patches. A bare `kubeadm upgrade node`
+re-renders the kubelet config without the small-control-plane memory
+override (see [Kubelet Tuning](kubelet_tuning.md)).
+`tools/cluster-upgrade/rolling-upgrade.sh` does both. Wait for
+`ceph -s HEALTH_OK` between each.
+
+The upgrade also re-renders etcd on master2 and master3 with a one-member
+`--initial-cluster` and without `--initial-cluster-state=existing`.
+`kubeadm` always renders etcd that way (`CreateLocalEtcdStaticPodManifestFile`
+passes no member list). It is harmless while the member's
+`/var/lib/etcd` holds data, because etcd ignores both flags then. Never
+start a member with an **empty** data directory from such a manifest: it
+would form a separate one-node cluster. Remove the member and rejoin the
+node instead (see
+[Promote a worker to control plane](promote_worker_to_control_plane.md)).
 
 ### Workers (with hardware-pinned variants)
 

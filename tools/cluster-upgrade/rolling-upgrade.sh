@@ -44,6 +44,11 @@
 #   - kubeadm renews admin.conf on the masters but not the operator's
 #     ~/.kube/config copy, which then expires 1 year after bring-up.
 #     refresh_kubeconfig re-pulls it after the final verify.
+#   - `kubeadm upgrade node` re-renders the kubelet config from the
+#     kubelet-config ConfigMap. Without the node's patches it silently drops
+#     master2/3's small-control-plane memory override, so pkg_upgrade_reboot
+#     syncs the patches and passes init/upgradeconfiguration.yaml, exactly as
+#     `just cluster kubelet-resync` does (docs/src/kubelet_tuning.md).
 # ============================================================================
 set -uo pipefail
 : "${SECRET_DOMAIN:?export SECRET_DOMAIN=your.cluster.domain}"
@@ -57,6 +62,9 @@ kc(){ local a q=""; for a in "$@"; do q+=" $(printf '%q' "$a")"; done; ssh -o Co
 nssh(){ local h=$1; shift; ssh -o ConnectTimeout=8 -o BatchMode=yes root@$h.$D "$@"; }
 die(){ echo "!!!!! ABORT: $* !!!!!"; exit 1; }
 ts(){ date '+%H:%M:%S'; }
+ROOT=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel) || die "run from the home-ops repo"
+# shellcheck source=../../init/nodes.sh
+source "$ROOT/init/nodes.sh"   # sync_kubelet_patches
 
 verify_quorum(){ # require 3/3 etcd members healthy (adjust count for your CP size)
   local out h
@@ -185,9 +193,12 @@ drain_node(){ # pre-delete empty IM pods (their PDB blocks drain) + OSD-host-PDB
 
 pkg_upgrade_reboot(){ # CentOS/cri-o RPM node. $2 optional dnf exclude (e.g. GPU driver hold)
   local w=$1 excl="${2:-}"
+  ( cd "$ROOT" && sync_kubelet_patches "$w" ) || die "$w kubelet patch sync failed"
+  scp -q "$ROOT/init/upgradeconfiguration.yaml" "root@$w.$D:/etc/kubernetes/upgradeconfiguration.yaml" \
+    || die "$w upgradeconfiguration copy failed"
   nssh $w "set -e
     dnf install -y kubeadm-$KVER kubelet-$KVER kubectl-$KVER
-    kubeadm upgrade node --ignore-preflight-errors=CoreDNSUnsupportedPlugins,CoreDNSMigration
+    kubeadm upgrade node --config /etc/kubernetes/upgradeconfiguration.yaml --ignore-preflight-errors=CoreDNSUnsupportedPlugins,CoreDNSMigration
     if [ -n \"$excl\" ]; then ( set -o noglob; dnf upgrade -y $excl ); else dnf upgrade -y; fi  # portable noglob (nodes run zsh; bash 'set -f' != noglob in zsh)
     LK=\$(ls -1 /boot/vmlinuz-* | grep -v rescue | sort -V | tail -1 | sed 's|/boot/vmlinuz-||')
     [ -f /boot/initramfs-\${LK}.img ] || dracut -f /boot/initramfs-\${LK}.img \$LK
@@ -253,7 +264,10 @@ upgrade_worker(){ # $1 short, $2 optional dnf exclude
 ##### RUN — edit node list/order for your topology #####
 echo "########## ROLLING UPGRADE START $(ts) — target $VER ##########"
 verify_quorum
-# Control planes first (the FIRST one must already have had `kubeadm upgrade apply`):
+# Control planes first (the FIRST one must already have had `kubeadm upgrade apply`).
+# One at a time with the etcd quorum gate between: both are VMs on beast, so
+# two down at once loses quorum.
+upgrade_master_light master2
 upgrade_master_light master3
 # Workers (hardware-pinned / GPU last; pass a dnf --exclude to hold a pinned GPU driver):
 upgrade_worker worker7
@@ -271,6 +285,12 @@ upgrade_master_light master1   # or a heavy variant with cnpg_failover/longhorn_
 echo "########## FINAL VERIFY $(ts) ##########"
 KHOST=master1; ETCDHOST=master1
 kc get nodes -o custom-columns=NAME:.metadata.name,STATUS:.status.conditions[-1].type,VERSION:.status.nodeInfo.kubeletVersion --no-headers 2>/dev/null
+# Every node this script manages must be on the target (spark is upgraded
+# separately, see README). A node left behind keeps its old control-plane
+# certs, and the next minor upgrade would be a two-minor jump kubeadm refuses.
+lag=$(kc get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.nodeInfo.kubeletVersion}{"\n"}{end}' 2>/dev/null \
+  | awk -v v="$VER" 'NF && $2 != v && $1 !~ /^spark[.]/ {print $1 "=" $2}')
+[ -z "$lag" ] || die "nodes not at $VER: $lag"
 ceph_gate none; longhorn_wait_healthy; verify_quorum
 refresh_kubeconfig
 echo "########## ROLLING UPGRADE COMPLETE $(ts) — restore Longhorn settings + resume descheduler (Phase 5) ##########"

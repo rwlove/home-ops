@@ -134,17 +134,20 @@ On **master1** (the node the cluster was initialised on), `kubeadm`
 reproduces the manifest byte-for-byte apart from the flags you added
 (verified with `--dry-run`, 2026-12-05).
 
-**On master2 and master3 it does not.** They joined an existing
-cluster, and `kubeadm init phase etcd local` renders them as a new
-one-member cluster: `--initial-cluster` lists only that node and
-`--initial-cluster-state=existing` is dropped (verified with `--dry-run`,
-2026-12-05). A member with existing data ignores both flags, but if its
-data directory were ever wiped, that manifest would start a separate
-one-node cluster instead of rejoining. So the diff check above stops you
-on master2 and master3: do not run the apply step there. A way to apply
-an etcd flag change on the joined members without that rewrite is not
-worked out yet; settle it (and verify it with `--dry-run`) before the
-next timer change.
+On **master2 and master3**, which joined an existing cluster, the diff
+also shows `--initial-cluster` shrinking to that one member and
+`--initial-cluster-state=existing` disappearing (verified with `--dry-run`,
+2026-12-05). That is expected. It is exactly what every `kubeadm upgrade`
+writes too: `kubeadm` renders etcd with no member list on every path. It is
+harmless while the member's `/var/lib/etcd` holds data, because etcd ignores
+both flags then. On those two nodes, accept a diff of exactly your flags
+plus those two lines.
+
+The one thing never to do is start a member with an **empty** data
+directory from such a manifest: it would form a separate one-node cluster
+instead of rejoining. A member whose data is gone is removed and rejoined
+(see [Promote a worker to control plane](promote_worker_to_control_plane.md)),
+not restarted.
 
 If a `--dry-run` diff ever shows more than your intended change, stop:
 applying it would break that member.

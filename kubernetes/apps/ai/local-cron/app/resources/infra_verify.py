@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Deterministic ground-truth backstop for the infra-triage watcher.
+
+Opt-in (INFRA_VERIFY=true, set only on cronjob-infra-triage.yaml): before the
+shared triage_run.py send-gate emails a PROBLEM body, two classes of claim the
+local model can get wrong are checked against Prometheus. A chunk is dropped
+(together with the "next step / fix" chunk that follows it) ONLY when
+Prometheus positively contradicts it.
+
+Why: the first manual run of infra-triage (2026-12-05) made 23 grounded tool
+calls and still reported "SNMP exporter targets up=1 but zero device-specific
+metrics scraped -- no UPS battery/load/runtime or BMC metrics in Prometheus".
+Every UPS series (`upsBasicOutputStatus`, `upsAdvBatteryRunTimeRemaining`,
+`upsAdvBatteryCapacity`, `upsAdvBatteryReplaceIndicator`, `upsAdvOutputLoad`)
+existed for both UPS targets and the BMC job had hundreds of series; the model
+had searched for the wrong metric names. The runner then dropped the page only
+by accident (see triage_run.is_empty_finding). Per the fleet rule (model
+reasoning false positive -> fix deterministically in the harness, not by
+prompt-steering) the claims are tested here.
+
+1. MISSING-METRICS CLAIMS. A chunk that says UPS / BMC (iDRAC) / SNMP metrics
+   are absent, empty, zero, missing or not scraped is dropped when the series
+   exist: every UPS alert-rule metric has >= 1 series, and the BMC job has
+   >= BMC_MIN_SERIES series. Scope follows the chunk: UPS-only claims need the
+   UPS truth, BMC-only claims need the BMC truth, a generic "SNMP" claim needs
+   both.
+
+2. UPS STATE CLAIMS, tested with the SAME conditions as the alert rules in
+   observability/exporters/snmp-exporter/app/apc-ups/prometheusrule.yaml over
+   the watcher's window (so a brief event earlier in the window keeps the
+   claim):
+     on battery        upsBasicOutputStatus == 3
+     low runtime       on battery AND upsAdvBatteryRunTimeRemaining < 60000
+     low capacity      upsAdvBatteryCapacity < 50
+     replace flag      upsAdvBatteryReplaceIndicator == 2
+     high load         upsAdvOutputLoad > 80
+   A claim is dropped only when the underlying series exist (the query
+   answers) AND no series met the condition in the window. A chunk that is a
+   judgment against a budget/headroom/trend (not a rule-threshold claim) is
+   never treated as a state claim.
+
+FAIL-SAFE DIRECTION: PROM_URL unset, Prometheus unreachable, an empty or
+unparseable result -> the body is returned UNCHANGED. A verify failure must
+never bury a real finding.
+
+Stdlib only -- no deps, matches the rest of this app.
+"""
+import os
+import re
+
+import cilium_verify  # reuse _query / _drop_claims (same discipline)
+import longhorn_verify  # reuse its markdown chunk splitter
+
+WINDOW = "6h"  # matches the infra-triage cadence
+BMC_MIN_SERIES = 20  # the BMC job exposes hundreds; any real scrape clears this
+
+UPS_RULE_METRICS = (
+    "upsBasicOutputStatus",
+    "upsAdvBatteryRunTimeRemaining",
+    "upsAdvBatteryCapacity",
+    "upsAdvBatteryReplaceIndicator",
+    "upsAdvOutputLoad",
+)
+UPS_JOB = "snmp-exporter-apc-ups"
+BMC_JOB = "snmp-exporter-dell-idrac"
+
+# --- claim detection ---------------------------------------------------------
+_UPS = re.compile(r"(?i)\bups(es)?\b|\bapc\b|upsAdv|upsBasic")
+_BMC = re.compile(r"(?i)\bidrac\b|\bbmc\b|\bracadm\b|power[ \t-]*suppl|\bchassis\b")
+_SNMP = re.compile(r"(?i)\bsnmp\b|\bexporter\b")
+_MISSING = re.compile(
+    r"(?i)(\bno\b|\bzero\b|\bmissing\b|\bempty\b|\babsent\b|\bnot[ \t]+(?:being[ \t]+)?"
+    r"(?:scraped|exported|collected|reporting|returned)|\bwithout\b|\bblind\b|"
+    r"\bno[ \t]+data\b|\bnothing\b)"
+)
+_METRICS = re.compile(r"(?i)\bmetrics?\b|\bseries\b|\btelemetry\b|\bOIDs?\b")
+
+
+def is_missing_metrics_claim(chunk):
+    """UPS/BMC/SNMP telemetry claimed absent. Needs a device-or-exporter
+    subject, an absence word, and a metrics word, so an unrelated finding that
+    merely mentions an exporter is untouched."""
+    return bool(
+        (_UPS.search(chunk) or _BMC.search(chunk) or _SNMP.search(chunk))
+        and _MISSING.search(chunk) and _METRICS.search(chunk)
+    )
+
+
+# A chunk judging a value against a budget / headroom / trend is not a bare
+# rule-threshold claim -- the thresholds below do not disprove it.
+_JUDGMENT = re.compile(r"(?i)graceful|budget|headroom|trend|approach|margin|unverified")
+
+_STATE_CLAIMS = (
+    # name, regex, ground-truth "condition met in window" expr
+    ("on-battery",
+     re.compile(r"(?i)on[ \t-]+battery|running[ \t]+on[ \t]+battery|power[ \t]+(?:outage|loss)|"
+                r"mains[ \t]+(?:loss|failure)"),
+     "count(max_over_time(upsBasicOutputStatus[%s]) == 3)"),
+    ("low-runtime",
+     re.compile(r"(?i)low[ \t]+(?:battery[ \t]+)?runtime|runtime[ \t]+(?:is[ \t]+)?(?:critically[ \t]+)?low|"
+                r"runtime[ \t]+(?:below|under|<)"),
+     "count((max_over_time(upsBasicOutputStatus[%s]) == 3) and "
+     "(min_over_time(upsAdvBatteryRunTimeRemaining[%s]) < 60000))"),
+    ("low-capacity",
+     re.compile(r"(?i)low[ \t]+battery[ \t]+(?:capacity|charge)|battery[ \t]+(?:capacity|charge)"
+                r"[ \t]+(?:is[ \t]+)?(?:low|below|under|<)|battery[ \t]+(?:is[ \t]+)?low|"
+                r"battery[ \t]+depleted"),
+     "count(min_over_time(upsAdvBatteryCapacity[%s]) < 50)"),
+    ("replace-flag",
+     re.compile(r"(?i)replace[ \t]+(?:the[ \t]+)?batter|battery[ \t]+replace(?:ment)?[ \t]+"
+                r"(?:flag|indicator|needed|required|due)|needs?[ \t]+(?:a[ \t]+)?(?:new[ \t]+)?batter"),
+     "count(max_over_time(upsAdvBatteryReplaceIndicator[%s]) == 2)"),
+    ("high-load",
+     re.compile(r"(?i)high[ \t]+load|overload|load[ \t]+(?:is[ \t]+)?(?:high|above|over|exceed)|"
+                r"load[ \t]+(?:>|above)[ \t]*80"),
+     "count(max_over_time(upsAdvOutputLoad[%s]) > 80)"),
+)
+# "series exist" probe per claim: the metric the condition is read from.
+_STATE_BASE = {
+    "on-battery": ("upsBasicOutputStatus",),
+    "low-runtime": ("upsBasicOutputStatus", "upsAdvBatteryRunTimeRemaining"),
+    "low-capacity": ("upsAdvBatteryCapacity",),
+    "replace-flag": ("upsAdvBatteryReplaceIndicator",),
+    "high-load": ("upsAdvOutputLoad",),
+}
+
+
+def state_claim_kinds(chunk):
+    """Rule-threshold state claims a chunk makes (UPS subject required)."""
+    if not _UPS.search(chunk) or _JUDGMENT.search(chunk):
+        return []
+    return [name for name, rx, _ in _STATE_CLAIMS if rx.search(chunk)]
+
+
+def _q(prom_url, query):
+    return query or (lambda expr: cilium_verify._query(prom_url, expr))
+
+
+def _count(q, expr):
+    """Series count from a count()/instant query; empty vector -> 0."""
+    vals = q(expr)
+    return int(sum(vals)) if vals else 0
+
+
+def ups_metrics_present(q, log=None):
+    missing = [m for m in UPS_RULE_METRICS if _count(q, "count(%s)" % m) < 1]
+    if log:
+        log("infra-verify: ups rule metrics present=%d/%d%s"
+            % (len(UPS_RULE_METRICS) - len(missing), len(UPS_RULE_METRICS),
+               " missing=" + ",".join(missing) if missing else ""))
+    return not missing
+
+
+def bmc_metrics_present(q, log=None):
+    n = _count(q, 'count({job="%s"})' % BMC_JOB)
+    if log:
+        log("infra-verify: bmc job series=%d (floor %d)" % (n, BMC_MIN_SERIES))
+    return n >= BMC_MIN_SERIES
+
+
+def _is_claim_any(chunk):
+    return is_missing_metrics_claim(chunk) or bool(state_claim_kinds(chunk))
+
+
+def verify(body, log=None, query=None):
+    """Drop chunks Prometheus positively contradicts (plus the fix chunk that
+    follows each). Anything unconfirmed, and any failure, leaves the body
+    UNCHANGED."""
+    try:
+        prom_url = os.environ.get("PROM_URL", "").rstrip("/")
+        if not prom_url and query is None:
+            return body
+        chunks = longhorn_verify._split_chunks(body)
+        if not any(_is_claim_any(c) for c in chunks):
+            return body
+        q = _q(prom_url, query)
+        cache = {}
+
+        def cached(key, fn):
+            if key not in cache:
+                try:
+                    cache[key] = fn()
+                except Exception as e:  # noqa: BLE001 -- any failure: don't confirm
+                    if log:
+                        log("infra-verify: prometheus query failed (%s) -- "
+                            "not confirmed" % e)
+                    cache[key] = False
+            return cache[key]
+
+        def contradicted(chunk):
+            # 1. missing-metrics claim
+            if is_missing_metrics_claim(chunk):
+                need_ups = bool(_UPS.search(chunk))
+                need_bmc = bool(_BMC.search(chunk))
+                if not need_ups and not need_bmc:  # generic SNMP/exporter claim
+                    need_ups = need_bmc = True
+                ok = True
+                if need_ups:
+                    ok = ok and cached("ups", lambda: ups_metrics_present(q, log))
+                if need_bmc:
+                    ok = ok and cached("bmc", lambda: bmc_metrics_present(q, log))
+                if ok:
+                    return "missing-metrics"
+            # 2. rule-threshold state claims: contradicted only if EVERY kind
+            # the chunk makes is positively disproved.
+            kinds = state_claim_kinds(chunk)
+            if kinds:
+                def disproved(kind):
+                    expr = next(e for n, _, e in _STATE_CLAIMS if n == kind)
+                    expr = expr % tuple([WINDOW] * expr.count("%s"))
+
+                    def probe():
+                        exist = all(_count(q, "count(%s)" % m) >= 1
+                                    for m in _STATE_BASE[kind])
+                        met = _count(q, expr)
+                        if log:
+                            log("infra-verify: %s claim: series_exist=%s "
+                                "condition_met_in_%s=%d" % (kind, exist, WINDOW, met))
+                        return exist and met == 0
+                    return cached("state:" + kind, probe)
+                if all(disproved(k) for k in kinds):
+                    return "state:" + "+".join(kinds)
+            return None
+
+        kept, dropped, prev_dropped, reasons = [], 0, False, []
+        for c in chunks:
+            why = contradicted(c)
+            if why:
+                dropped += 1
+                prev_dropped = True
+                reasons.append(why)
+                continue
+            if prev_dropped and cilium_verify._FIX_LEAD.match(c):
+                dropped += 1
+                continue
+            kept.append(c)
+            prev_dropped = False
+        if not dropped:
+            return body
+        if log:
+            log("infra-verify: dropped %d claim/fix chunk(s) contradicted by live "
+                "Prometheus series (%s)" % (dropped, ", ".join(sorted(set(reasons)))))
+        return "\n\n".join(kept).rstrip()
+    except Exception as e:  # noqa: BLE001
+        if log:
+            log("infra-verify: verify failed (%s) -- passing body through "
+                "unchanged" % e)
+        return body

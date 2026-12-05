@@ -40,7 +40,14 @@ persona):
 - `infra-triage` — the physical/host layer (rack UPS runtime vs load, BMC
   hardware health, host-OS drift and pending reboots), paired with the
   `infra-operator` agent. Read-only; every reboot, power or firmware item is a
-  human-only proposal.
+  human-only proposal. `resources/infra_verify.py` (`INFRA_VERIFY`) tests a
+  claim that UPS/BMC metrics are missing, and UPS on-battery / low-runtime /
+  low-capacity / replace-flag / high-load claims, against Prometheus (same
+  conditions as the alert rules, over the 6h window) and drops a contradicted
+  chunk plus its fix chunk; Prometheus unreachable or an unconfirmed claim
+  passes through. Ships **suspended** until a manual run shows a false claim
+  caught. Tests: `cd resources && PYTHONPATH=. python3 -m unittest
+  test_infra_verify`.
 - `ml-triage` / `ml-doer`
 - `network-triage` — a claimed flow-table / conntrack / BPF-map exhaustion is
   checked against Prometheus (CT/NAT map pressure, Hubble lost events

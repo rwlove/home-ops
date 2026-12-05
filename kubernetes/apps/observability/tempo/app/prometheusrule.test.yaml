@@ -1,0 +1,53 @@
+---
+# promtool unit tests for prometheusrule.yaml (TempoDiscardingSpans). Not
+# a Kubernetes manifest: deliberately absent from kustomization.yaml.
+#
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: no discards fires nothing
+    interval: 1m
+    input_series:
+      - series: 'tempo_discarded_spans_total{job="tempo", reason="trace_too_large"}'
+        values: "0x60"
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: TempoDiscardingSpans
+        exp_alerts: []
+
+  - name: a short burst below `for` does not fire
+    interval: 1m
+    input_series:
+      - series: 'tempo_discarded_spans_total{job="tempo", reason="trace_too_large"}'
+        values: "0x10 0+60x5 300x45"
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: TempoDiscardingSpans
+        exp_alerts: []
+
+  - name: sustained trace_too_large fires
+    interval: 1m
+    input_series:
+      - series: 'tempo_discarded_spans_total{job="tempo", reason="trace_too_large"}'
+        values: "0+60x60"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: TempoDiscardingSpans
+        exp_alerts:
+          - exp_labels:
+              reason: trace_too_large
+              severity: warning
+            exp_annotations:
+              summary: Tempo is discarding spans (trace_too_large)
+              description: |-
+                Tempo has discarded spans for 15m with reason
+                trace_too_large (1 spans/s). Traces
+                are arriving incomplete. For trace_too_large, find the trace ID
+                with `kubectl -n observability logs tempo-0 | grep -i too_large`
+                and drop the offending spans in the OTel collector (see the
+                filter/tei_runaway processor for the pattern).

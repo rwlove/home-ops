@@ -18,6 +18,10 @@ spec:
             runAsGroup: 1000
             runAsNonRoot: true
             runAsUser: 1000
+            # Secret volume files are owned by root; fsGroup makes them
+            # group 1000 so the non-root process can read the SSH key
+            # (with defaultMode 0440 below).
+            fsGroup: 1000
         annotations:
           reloader.stakater.com/auto: "true"
 
@@ -83,7 +87,11 @@ spec:
       ssh-key:
         type: secret
         name: kodi-playback-watcher-ssh
-        defaultMode: 0400
+        # 0440 + pod fsGroup 1000: owner root, group-readable by the
+        # UID/GID 1000 process. At 0400 the key was root-only, the SSH
+        # log tail never started, and it logged "permission denied" every
+        # 30 s (2026-12-04).
+        defaultMode: 0440
         globalMounts:
           - path: /etc/kpw-ssh
             readOnly: true

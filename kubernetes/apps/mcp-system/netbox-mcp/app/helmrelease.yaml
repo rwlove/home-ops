@@ -33,6 +33,12 @@ spec:
               # fastmcp checks pypi.org for updates at every start by default
               # (fastmcp settings check_for_updates). Default-on telemetry off: no unexpected third-party egress (2026-11-21 audit).
               FASTMCP_CHECK_FOR_UPDATES: "off"
+              # Stateless streamable-HTTP. Stateful mode keeps every MCP session
+              # (~66 KB each) until the client sends DELETE, and the mcp-gateway
+              # broker never DELETEs its backend sessions: the working set grew
+              # ~15 MB/day until the pod was OOMKilled on 2026-12-04. Same setting
+              # as esphome-mcp / memory-mcp.
+              FASTMCP_STATELESS_HTTP: "true"
               NETBOX_URL: https://netbox.${SECRET_DOMAIN}
               TRANSPORT: http
               HOST: 0.0.0.0
@@ -45,12 +51,7 @@ spec:
                 cpu: 10m
                 memory: 128Mi
               limits:
-                # TODO: drop back to 256Mi once the v1.1.0 memory leak is fixed in
-                # the image. Working set grows ~15 MB/day from a ~85 MB start; at
-                # 256Mi it stopped answering, then was OOMKilled on 2026-12-04 after
-                # ~12.5 days, which dropped the netbox_* tools from the gateway.
-                # 512Mi buys ~4 more weeks between restarts, not a fix.
-                memory: 512Mi
+                memory: 256Mi
             securityContext:
               allowPrivilegeEscalation: false
               readOnlyRootFilesystem: true

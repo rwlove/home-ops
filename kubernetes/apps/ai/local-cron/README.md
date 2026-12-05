@@ -30,13 +30,17 @@ The load-bearing design points:
 
 ## Workflows
 
-19 CronJobs today (`cronjob-*.yaml`; the files are authoritative for exact
+20 CronJobs today (`cronjob-*.yaml`; the files are authoritative for exact
 schedules). They fall into three groups:
 
 **Operator triage / doer** — per-domain health surfacing and remediation
 proposals on the local models (paired with the matching kagent operator
 persona):
 
+- `infra-triage` — the physical/host layer (rack UPS runtime vs load, BMC
+  hardware health, host-OS drift and pending reboots), paired with the
+  `infra-operator` agent. Read-only; every reboot, power or firmware item is a
+  human-only proposal.
 - `ml-triage` / `ml-doer`
 - `network-triage` — a claimed flow-table / conntrack / BPF-map exhaustion is
   checked against Prometheus (CT/NAT map pressure, Hubble lost events

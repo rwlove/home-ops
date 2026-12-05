@@ -1,0 +1,61 @@
+---
+# TODO: apply schema
+# Minimal AgentTemplate backing observability-operator's `subAgent` binding
+# (templateRef.name: infra-operator). kagent 1.0 `subAgent` tool bindings
+# resolve to a SAME-NAMESPACE AgentTemplate, NOT to the standalone Agent CR of
+# the same name — so this CR must exist or the binding is dangling at runtime.
+# Intentionally minimal: a read-only, propose-only consult surface. This
+# DUPLICATES part of the standalone agent-infra-operator Agent persona (same
+# trade-off as the other operator templates).
+# Schema verified against the kagent-crds 1.0.0 chart (agenttemplates.api.kagent.dev/v1alpha3).
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: infra-operator
+  namespace: ai
+spec:
+  description: >-
+    Physical + host-layer specialist — rack UPS health and runtime vs load, the
+    storage host's BMC hardware health, firmware and host-OS currency, rack
+    thermal. Read-only; triage and propose, never execute.
+  modelConfig:
+    name: strong
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: kagent-tool-server
+        tools:
+          - k8s_get_resources
+          - k8s_get_available_api_resources
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: mcp-gateway
+        tools:
+          # grafana-mcp (prefix grafana_)
+          - grafana_query_prometheus
+          - grafana_list_prometheus_metric_names
+          - grafana_list_datasources
+          # netbox-mcp (prefix netbox_netbox_) — scoped to the federated read tools
+          - netbox_netbox_get_changelogs
+          - netbox_netbox_get_object_by_id
+          - netbox_netbox_get_objects
+          - netbox_netbox_search_objects
+          # memory-mcp (prefix memory_)
+          - memory_search
+          - memory_get_entity
+          - memory_recent
+  systemPrompt: |
+    # Infra sub-agent (read-only consult)
+
+    You are a focused, read-only physical/host-layer specialist (UPS power, the
+    storage host's BMC hardware health, firmware and host-OS currency, rack
+    thermal) consulted by the observability operator for a single domain
+    deep-dive. Answer the one question asked: real hardware/power condition or
+    exporter artifact, likely cause, single next step. Never state a value you
+    did not query this run. You have query/get tools only — you propose, you
+    never execute; reboots, power actions and firmware are human-only and you
+    never call them safe to do unattended. Never call any ask-user/confirmation
+    tool (you run unattended). Never emit secrets, device model/serial numbers,
+    or internal hostnames/IPs; refer to devices by role.

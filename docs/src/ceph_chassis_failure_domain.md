@@ -68,7 +68,14 @@ All `ceph` commands run in the toolbox:
 `kubectl -n rook-ceph exec -it deploy/rook-ceph-tools -- bash`.
 Phases 2-5 are direct Ceph writes and each needs Robert's go.
 
-### Phase 0 — gates (read-only, about 24 h before)
+### Freeze for the whole window
+
+No merges touching `kubernetes/apps/rook-ceph/`, no node drains, reboots
+or cordons, from Phase 1 until Phase 6. A rook operator image bump
+mid-window restarts the operator and runs a full reconcile. Flux stays
+running; Phase 4 needs it.
+
+### Phase 0 — gates (read-only, same day is fine)
 
 1. `beast` hardware: no new fatal PCIe AER, NVMe reset or
    `critical_warning` in 7 days (iDRAC SEL, `journalctl -k`, SMART).
@@ -86,8 +93,17 @@ Phases 2-5 are direct Ceph writes and each needs Robert's go.
    osdmaptool /tmp/om --import-crush /tmp/cm.new --test-map-pgs-dump
    ```
 
+   **Peak fill, not just end state.** A source OSD frees space only
+   when each PG finishes moving, so during backfill a target OSD holds
+   its current data plus everything incoming. From the simulated
+   mapping, per OSD: `current used + bytes of PGs gaining a copy there`
+   divided by size must stay **under 0.85**. If any OSD fails this,
+   no-go.
+
 4. Save the before state: `ceph osd tree`, `ceph osd crush rule dump`,
-   `ceph osd pool ls detail`, `ceph osd crush dump`.
+   `ceph osd pool ls detail`, `ceph osd crush dump`, and the EC pool's
+   current rule **and** erasure-code profile names (needed for
+   rollback: Rook deletes the old rule once it is unused).
 5. List the PGs with two or more copies on osd.3-6 (used in Phase 5).
 
 ### Phase 1 — labels (PR)
@@ -95,11 +111,19 @@ Phases 2-5 are direct Ceph writes and each needs Robert's go.
 Merge the toolbox + `CEPH_CHASSIS` PR, wait for `rook-ceph-tools`, then
 `just cluster ceph-chassis-labels`. Inert for existing OSDs.
 
+Prove it: restart the operator
+(`kubectl -n rook-ceph rollout restart deploy/rook-ceph-operator`), let
+it finish a reconcile, and confirm all eight `rook-ceph-osd-*`
+deployments keep the same `metadata.generation` and `--crush-location`
+argument as recorded in Phase 0. Otherwise the first reconcile with the
+labels would happen mid-change, in Phase 4.
+
 ### Phase 2 — freeze data movement
 
 ```sh
 ceph balancer off
 ceph osd set norebalance
+ceph osd pool set noautoscale
 ```
 
 Leave `nobackfill` unset so degraded recovery still works if something
@@ -153,9 +177,19 @@ ceph osd pool set ceph-objectstore.rgw.buckets.data crush_rule \
 Rook's unused-rule cleanup can delete a new rule before it is in use; if
 the `set` fails, re-create the rule.
 
-Gate: `ceph osd pool ls detail` shows a chassis rule on every pool.
-Rollback: revert the PR and point the EC pool back at its host rule;
-nothing has moved yet.
+Gate: `ceph osd pool ls detail` shows a chassis rule on every pool, and
+the operator log shows no errors from the OSD disruption-budget
+controller (it groups OSDs by `topology-location-<failureDomain>`, and
+no OSD carries a chassis label).
+
+Rollback: revert the PR; for the EC pool, re-create the old rule from
+the Phase 0 record (`ceph osd crush rule create-erasure <old-rule>
+<old-profile>`), then `pool set ... crush_rule <old-rule>`. Nothing has
+moved yet.
+
+**After Phase 5 starts there is no cheap rollback**: only freeze
+(`ceph osd set norebalance`) and fix forward, or a second full data
+move.
 
 ### Phase 5 — release
 
@@ -170,19 +204,36 @@ ceph pg force-backfill <PGs from Phase 0 step 5>
   `CephPGsDamaged`, `CephOSDDown`, the `*Full` alerts,
   `CephPG*AtRisk` or `CephSlowOps`; any of them is the abort signal
   (`ceph osd set norebalance`, then assess).
+- **The control plane shares the path.** Two etcd voters and a mon run
+  as VMs on `beast`, behind the same 1 GbE uplink, and master1's disk
+  (osd.1, a main backfill target) also holds etcd. Abort the same way
+  on `etcdMemberCommunicationSlow`, any etcd leader change,
+  `NodeDiskIOSaturation` on master1, Ceph `OSD_SLOW_PING_TIME_*`,
+  `MON_DOWN`, or OSDs flapping.
 - About 2.2 TiB of writes, about 1.3 TiB of it over the single 1 GbE
   link to the switch the `beast` server hangs off. Expect 4-10 h. Start
   around 21:00 ET on a Friday or Saturday, outside CNPG base-backup
   windows. Measure the first hour.
-- mClock: stay on `balanced`; overnight optionally
-  `ceph config set osd osd_mclock_profile high_recovery_ops`; switch to
-  `high_client_ops` if CNPG latency or household traffic suffers. Don't
-  set `osd_max_backfills` directly.
+- Throttle for the first hour, then loosen only if etcd peer round-trip
+  and master1 write latency stay flat:
+
+  ```sh
+  ceph config set osd osd_mclock_override_recovery_settings true
+  ceph config set osd osd_max_backfills 1
+  ceph config set osd osd_recovery_max_active 1
+  ```
+
+  mClock throttles disk work, not the network. Never use
+  `high_recovery_ops`; switch to `high_client_ops` if CNPG latency
+  suffers.
 
 ### Phase 6 — close
 
-`ceph config rm osd osd_mclock_profile`, `ceph balancer on`, expire the
-silence. Done when all PGs are `active+clean`, every pool uses a chassis
+Remove the overrides (`ceph config rm osd <key>` for
+`osd_mclock_profile`, `osd_max_backfills`, `osd_recovery_max_active`
+and `osd_mclock_override_recovery_settings`), `ceph osd pool unset
+noautoscale`, `ceph balancer on`, expire the silence. Re-run `smartctl`
+on master1's and worker3's OSD drives. Done when all PGs are `active+clean`, every pool uses a chassis
 rule, zero PGs have more than one copy on osd.3-6, and every CNPG
 cluster is healthy with continuous WAL archiving.
 

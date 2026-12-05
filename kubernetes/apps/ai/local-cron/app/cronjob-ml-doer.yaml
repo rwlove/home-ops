@@ -22,7 +22,12 @@ spec:
   failedJobsHistoryLimit: 1
   jobTemplate:
     spec:
-      backoffLimit: 1
+      # NO retry: every failure path in doer_pipeline.py emails "doer: FAILED"
+      # before exiting 1, so a retry would send a second email (and re-push a
+      # branch that may already exist). Its internal backend requeue window
+      # already covers GPU blips. restartPolicy: Never keeps the failed pod +
+      # logs for KubeJobFailed.
+      backoffLimit: 0
       activeDeadlineSeconds: 1500
       ttlSecondsAfterFinished: 86400
       template:
@@ -38,7 +43,9 @@ spec:
             kubernetes.io/arch: amd64
           serviceAccountName: local-cron
           automountServiceAccountToken: false
-          restartPolicy: OnFailure
+          # Never (not OnFailure): a failed attempt's pod and logs are KEPT, and
+          # any retry runs in a fresh pod.
+          restartPolicy: Never
           containers:
             - name: doer
               image: docker.io/library/python:3.15@sha256:05b4c03bc012030c217aa4bcdb7bcb67f24e99701bb3ec73b365d0dd0e1f4d2d

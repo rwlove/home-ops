@@ -53,10 +53,16 @@ spec:
   failedJobsHistoryLimit: 1
   jobTemplate:
     spec:
+      # ONE real retry, in a FRESH pod (restartPolicy: Never below). OnFailure +
+      # backoffLimit 1 meant ZERO effective retries: the Job failed as soon as
+      # the container restarted and deleted the pod (see warren-plan-refresh).
+      # Safe: the one designed non-zero exit (invoke did not complete) happens
+      # BEFORE the email, and the email is the last, non-fatal step.
       backoffLimit: 1
-      # > the client's 800s A2A budget so the client's graceful timeout fires
-      # first and exits 0 (silent), rather than the Job deadline killing it.
-      activeDeadlineSeconds: 1000
+      # Two attempts x (the client's 800s A2A budget + the runner's Vikunja,
+      # calendar and notify calls) + slack, so each attempt's graceful client
+      # timeout fires first and the retry is not cut short.
+      activeDeadlineSeconds: 2000
       ttlSecondsAfterFinished: 86400
       template:
         metadata:
@@ -73,7 +79,9 @@ spec:
             kubernetes.io/arch: amd64
           serviceAccountName: local-cron
           automountServiceAccountToken: false
-          restartPolicy: OnFailure
+          # Never (not OnFailure): a failed attempt's pod and logs are KEPT, and
+          # any retry runs in a fresh pod.
+          restartPolicy: Never
           containers:
             - name: brief
               image: docker.io/library/python:3.15@sha256:05b4c03bc012030c217aa4bcdb7bcb67f24e99701bb3ec73b365d0dd0e1f4d2d

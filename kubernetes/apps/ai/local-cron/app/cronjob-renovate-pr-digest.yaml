@@ -32,8 +32,13 @@ spec:
   failedJobsHistoryLimit: 1
   jobTemplate:
     spec:
+      # ONE real retry, in a FRESH pod (restartPolicy: Never below). OnFailure +
+      # backoffLimit 1 meant ZERO effective retries: the Job failed as soon as
+      # the container restarted and deleted the pod (see warren-plan-refresh).
+      # Safe: the single email is the LAST step, so a failed attempt never sent it.
       backoffLimit: 1
-      # 5 min hard cap: one GitHub REST call + jq. No model call anymore.
+      # 5 min hard cap covers both attempts: each is one GitHub REST call (60s
+      # max) + jq + one notify-mcp POST (30s max). No model call anymore.
       activeDeadlineSeconds: 300
       ttlSecondsAfterFinished: 86400
       template:
@@ -50,7 +55,9 @@ spec:
             kubernetes.io/arch: amd64
           serviceAccountName: local-cron
           automountServiceAccountToken: false
-          restartPolicy: OnFailure
+          # Never (not OnFailure): a failed attempt's pod and logs are KEPT, and
+          # any retry runs in a fresh pod.
+          restartPolicy: Never
           containers:
             - name: digest
               # Carries curl + jq (alpine/k8s). NOTE: `date` is busybox — the

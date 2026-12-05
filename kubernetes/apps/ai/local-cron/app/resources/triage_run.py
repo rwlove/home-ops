@@ -440,6 +440,11 @@ def main():
     # see the kagent-triage LogQL rules; empty/malformed stay log-only.
     result = None
     drift_retry_used = False
+    # Log BEFORE the long blocking agent call so Vector has a non-empty file
+    # to ship even if the pod is killed mid-call (same fix as
+    # warren_plan_refresh.py). Fixed vocabulary, no figures.
+    log("triage: invoking agent=%s budget=%ds per call, backend window=%ds"
+        % (AGENT, per_call, backend_window))
     while True:
         prompt = prompt_retry if drift_retry_used else prompt_first
         mid = "triage-cron-retry" if drift_retry_used else "triage-cron"

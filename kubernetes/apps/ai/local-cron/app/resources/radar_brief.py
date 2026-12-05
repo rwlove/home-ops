@@ -58,7 +58,8 @@ a public sink, never a remote model. Stdlib only (runs on the shared
 local-cron python image).
 
 Idempotency posture: matches crusher_review.py / the sibling digest runners —
-`concurrencyPolicy: Forbid` + `backoffLimit: 1` + a fresh per-run A2A session
+`concurrencyPolicy: Forbid` + `backoffLimit: 1` (one retry in a fresh pod,
+`restartPolicy: Never`) + a fresh per-run A2A session
 (a2a_client appends a uuid4 per call) is the accepted at-least-once posture
 for this whole digest family; a crash between a successful notify_email() and
 clean exit could in principle double-send, same residual risk the siblings
@@ -554,6 +555,10 @@ def main():
     prompt = date_context + os.environ["PROMPT"].strip() + CONTRACT
     day = today.isoformat()
 
+    # Log BEFORE the long blocking agent call so Vector has a non-empty file
+    # to ship even if the pod is killed mid-call (same fix as
+    # warren_plan_refresh.py). Fixed vocabulary, no figures.
+    log("radar-brief: invoking agent=%s budget=%ds" % (AGENT, BUDGET))
     text, state = a2a_client.call_agent(AGENT_URL, AGENT, prompt, budget=BUDGET, message_id="radar-brief")
     text = _clean(text)
 

@@ -23,7 +23,13 @@ spec:
   failedJobsHistoryLimit: 1
   jobTemplate:
     spec:
+      # ONE real retry, in a FRESH pod (restartPolicy: Never below). OnFailure +
+      # backoffLimit 1 meant ZERO effective retries: the Job failed as soon as
+      # the container restarted and deleted the pod (see warren-plan-refresh).
+      # Safe: the single email is the LAST step; with findings, failed lookups
+      # are noted in the mail rather than failing the run (see below).
       backoffLimit: 1
+      # Covers both attempts: each is a few 30s-capped HTTP calls.
       activeDeadlineSeconds: 600
       ttlSecondsAfterFinished: 86400
       template:
@@ -38,7 +44,9 @@ spec:
             kubernetes.io/arch: amd64
           serviceAccountName: local-cron
           automountServiceAccountToken: false
-          restartPolicy: OnFailure
+          # Never (not OnFailure): a failed attempt's pod and logs are KEPT, and
+          # any retry runs in a fresh pod.
+          restartPolicy: Never
           containers:
             - name: recall
               image: docker.io/alpine/k8s:1.37.3@sha256:13dc944ef9f90986517337e9145e0f25457a825ff2b5c285e06252542326e5aa
@@ -113,8 +121,8 @@ spec:
 
                   echo "----- cooter recall watch ($$N vehicles, last $$WINDOW days) -----"
                   # A failed lookup must not read as "no recalls". With nothing
-                  # to report, fail the run (OnFailure retries; KubeJobFailed if
-                  # it persists). With findings, mail them and note the gap
+                  # to report, fail the run (one retry in a fresh pod; KubeJobFailed
+                  # if it persists). With findings, mail them and note the gap
                   # instead, so a retry can't send a duplicate email.
                   if [ "$$FAILED" -gt 0 ] && [ ! -s /tmp/findings.txt ]; then
                     echo "FATAL: $$FAILED of $$N NHTSA lookups failed; recall status unknown"

@@ -206,10 +206,14 @@ spec:
               - ports:
                   - port: "4747"
                     protocol: TCP
-          # -> PyPI (443) for the ephemeral `uv run --with` dependency fetch at
-          # container start. Broad HTTPS egress; could be tightened to toFQDNs.
-          - toEntities:
-              - world
+          # -> PyPI (443) for the `uv run --with` dependency fetch at container
+          # start; the server itself only calls gonic (rule above). Re-audited
+          # 2026-12-04.
+          # toFQDNs binds on the queried name now that CoreDNS autopath is off
+          # (#12482); DNS visibility comes from the baseline allow-dns policy.
+          - toFQDNs:
+              - matchName: pypi.org
+              - matchName: files.pythonhosted.org
             toPorts:
               - ports:
                   - port: "443"

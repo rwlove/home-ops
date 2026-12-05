@@ -78,11 +78,17 @@ spec:
             - port: "8080"
               protocol: TCP
   egress:
-    # → Google Calendar API (www/oauth2/accounts.googleapis.com) + PyPI for the
-    # ephemeral `uv run --with` dependency fetch. Broad HTTPS egress; could be
-    # tightened to toFQDNs later.
-    - toEntities:
-        - world
+    # → Google Calendar REST (www.googleapis.com/calendar/v3), service-account
+    # token refresh (oauth2.googleapis.com), and PyPI for the `uv run --with`
+    # dependency fetch at pod start. Exactly these four in 14 days of Hubble DNS
+    # metrics (re-audited 2026-12-04).
+    # toFQDNs binds on the queried name now that CoreDNS autopath is off
+    # (#12482); DNS visibility comes from the baseline allow-dns policy.
+    - toFQDNs:
+        - matchName: www.googleapis.com
+        - matchName: oauth2.googleapis.com
+        - matchName: pypi.org
+        - matchName: files.pythonhosted.org
       toPorts:
         - ports:
             - port: "443"

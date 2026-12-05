@@ -14,11 +14,12 @@ spec:
     egress: false
     ingress: false
   egress:
-    # GitHub search API (api.github.com) — a canonical FQDN behind a CDN; Cilium
-    # matchPattern FQDN rules are unreliable there (see project_cilium_matchpattern_fqdn_limits),
-    # so this collapses to world:443 like the other external-HTTPS callers in ai.
-    - toEntities:
-        - world
+    # GitHub search API only (exporter.py SEARCH); the only external name in 14
+    # days of Hubble DNS metrics (re-audited 2026-12-04).
+    # toFQDNs binds on the queried name now that CoreDNS autopath is off
+    # (#12482); DNS visibility comes from the baseline allow-dns policy.
+    - toFQDNs:
+        - matchName: api.github.com
       toPorts:
         - ports:
             - port: "443"

@@ -1,0 +1,166 @@
+---
+# promtool unit tests for prometheusrule-container-memory.yaml
+# (ContainerMemoryNearLimit). Not a Kubernetes manifest: deliberately absent
+# from kustomization.yaml.
+#
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+# Locally, from the repo root (needs yq + docker or podman):
+#
+#   tools/test-prometheusrules.sh
+#
+# Limit is 256Mi = 268435456 bytes. 85% = 228170137.6, 75% = 201326592.
+# Series are sampled every 1m; `X+0x59` holds X for 60 samples.
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Leak / undersized limit: working set 95% and RSS 92% of the limit for
+  # the whole hour. Pending until 30m of dwell, firing after.
+  - name: sustained working set and rss near limit fires
+    interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{namespace="demo", pod="leaky-0", container="app"}'
+        values: "255000000+0x59"
+      - series: 'container_memory_rss{namespace="demo", pod="leaky-0", container="app"}'
+        values: "247000000+0x59"
+      - series: 'kube_pod_container_resource_limits{namespace="demo", pod="leaky-0", container="app", resource="memory", node="n1"}'
+        values: "268435456+0x59"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ContainerMemoryNearLimit
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: ContainerMemoryNearLimit
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: demo
+              pod: leaky-0
+              container: app
+            exp_annotations:
+              description: |-
+                Container app in pod demo/leaky-0
+                has held a working set of 94.99% of its memory
+                limit, with anonymous (RSS) memory also above 75%, for 30 minutes.
+                Not page cache. Either a leak or a limit that is too small; the
+                container will be OOM-killed if it keeps climbing. Compare against
+                the Goldilocks VPA recommendation for the workload and its 14-day
+                working-set peak before changing the limit.
+              summary: Container app in demo/leaky-0 is above 85% of its memory limit
+
+  # Page cache: working set 97% of the limit but RSS only 40%. This is a
+  # file-serving or mmap workload sitting high by design. Must not fire.
+  - name: high working set from page cache does not fire
+    interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{namespace="demo", pod="cache-0", container="app"}'
+        values: "260000000+0x59"
+      - series: 'container_memory_rss{namespace="demo", pod="cache-0", container="app"}'
+        values: "107000000+0x59"
+      - series: 'kube_pod_container_resource_limits{namespace="demo", pod="cache-0", container="app", resource="memory"}'
+        values: "268435456+0x59"
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: ContainerMemoryNearLimit
+        exp_alerts: []
+
+  # Transient burst: 95%/92% for only 20m, then back to normal. Shorter than
+  # `for: 30m`, so it never fires.
+  - name: short burst does not fire
+    interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{namespace="demo", pod="burst-0", container="app"}'
+        values: "100000000+0x9 255000000+0x19 100000000+0x30"
+      - series: 'container_memory_rss{namespace="demo", pod="burst-0", container="app"}'
+        values: "90000000+0x9 247000000+0x19 90000000+0x30"
+      - series: 'kube_pod_container_resource_limits{namespace="demo", pod="burst-0", container="app", resource="memory"}'
+        values: "268435456+0x59"
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: ContainerMemoryNearLimit
+        exp_alerts: []
+
+  # Below threshold: 80% working set, 78% RSS. Under the 85% line, no fire.
+  - name: below threshold does not fire
+    interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{namespace="demo", pod="ok-0", container="app"}'
+        values: "214748365+0x59"
+      - series: 'container_memory_rss{namespace="demo", pod="ok-0", container="app"}'
+        values: "209000000+0x59"
+      - series: 'kube_pod_container_resource_limits{namespace="demo", pod="ok-0", container="app", resource="memory"}'
+        values: "268435456+0x59"
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: ContainerMemoryNearLimit
+        exp_alerts: []
+
+  # No memory limit: kube-state-metrics emits no limit series, so the join
+  # has nothing to divide by. Huge usage, still no alert and no error.
+  - name: container without a limit does not fire
+    interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{namespace="demo", pod="nolimit-0", container="app"}'
+        values: "8000000000+0x59"
+      - series: 'container_memory_rss{namespace="demo", pod="nolimit-0", container="app"}'
+        values: "7900000000+0x59"
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: ContainerMemoryNearLimit
+        exp_alerts: []
+
+  # A limit series that exists but is 0 (guard for the `> 0` filter): no
+  # division by zero, no fire.
+  - name: zero limit does not fire
+    interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{namespace="demo", pod="zero-0", container="app"}'
+        values: "255000000+0x59"
+      - series: 'container_memory_rss{namespace="demo", pod="zero-0", container="app"}'
+        values: "247000000+0x59"
+      - series: 'kube_pod_container_resource_limits{namespace="demo", pod="zero-0", container="app", resource="memory"}'
+        values: "0+0x59"
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: ContainerMemoryNearLimit
+        exp_alerts: []
+
+  # Only the over-limit-ratio container among neighbours fires: the pause
+  # container (container="POD") and a healthy sibling are ignored.
+  - name: only the offending container fires
+    interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{namespace="demo", pod="multi-0", container="app"}'
+        values: "255000000+0x59"
+      - series: 'container_memory_rss{namespace="demo", pod="multi-0", container="app"}'
+        values: "247000000+0x59"
+      - series: 'kube_pod_container_resource_limits{namespace="demo", pod="multi-0", container="app", resource="memory"}'
+        values: "268435456+0x59"
+      - series: 'container_memory_working_set_bytes{namespace="demo", pod="multi-0", container="sidecar"}'
+        values: "20000000+0x59"
+      - series: 'container_memory_rss{namespace="demo", pod="multi-0", container="sidecar"}'
+        values: "15000000+0x59"
+      - series: 'kube_pod_container_resource_limits{namespace="demo", pod="multi-0", container="sidecar", resource="memory"}'
+        values: "268435456+0x59"
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: ContainerMemoryNearLimit
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: demo
+              pod: multi-0
+              container: app
+            exp_annotations:
+              description: |-
+                Container app in pod demo/multi-0
+                has held a working set of 94.99% of its memory
+                limit, with anonymous (RSS) memory also above 75%, for 30 minutes.
+                Not page cache. Either a leak or a limit that is too small; the
+                container will be OOM-killed if it keeps climbing. Compare against
+                the Goldilocks VPA recommendation for the workload and its 14-day
+                working-set peak before changing the limit.
+              summary: Container app in demo/multi-0 is above 85% of its memory limit

@@ -1,0 +1,71 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: container-memory-rules
+spec:
+  groups:
+    # Early warning for a container creeping toward its memory limit,
+    # BEFORE the kernel OOM-kills it. The existing OOMKilled alert
+    # (addons/alerts/oomkilled.yaml) only fires after a kill, and by design
+    # stays silent on a single self-healed OOM, so a slow leak (netbox-mcp,
+    # OOMKilled 2026-12-04 after ~3 days above 85%) produced no warning.
+    #
+    # Two gates, both against the container's memory LIMIT:
+    #   - working set >= 85%. This is what the kernel/kubelet act on, but it
+    #     includes reclaimable page cache, so on its own it fires all day on
+    #     containers that are SUPPOSED to sit high: file-serving apps,
+    #     batch jobs, metrics-server, Prometheus (mmap'd TSDB), Frigate.
+    #   - RSS (anonymous memory, not reclaimable) >= 75%. This is the gate
+    #     that removes those. A leak or an undersized limit shows up in both;
+    #     cache pressure only in the first.
+    # 14-day backtest (5m resolution, 30m sustained): working set alone would
+    # have fired for 11 workloads (7 of them cache-driven, one of those 65
+    # separate times); the combined gate fires for 4. Goldilocks agrees on
+    # all 4: three have a VPA target above the current limit, the fourth has
+    # its upperBound at 94% of the limit.
+    #
+    # Containers with no memory limit never match: the divisor comes from
+    # kube_pod_container_resource_limits, which kube-state-metrics only emits
+    # when a limit is set, and `> 0` drops a literal zero. The `on(...)` join
+    # therefore silently drops them instead of dividing by zero.
+    #
+    # for: 30m. A leak or undersized limit sits above the line for hours to
+    # days (shortest real episode in the backtest 5h+); anything that clears
+    # in under 30m is a transient burst the OOMKilled alert already covers if
+    # it turns into a kill. keep_firing_for: 30m stops a container hovering
+    # on the 85% line from flapping resolved/firing.
+    #
+    # severity: warning. Alertmanager routes by alertname, not severity, so
+    # ContainerMemoryNearLimit is listed in the `email` alertname regex in
+    # alertmanagerconfig.yaml: a heads-up for the next workday, not a page.
+    - name: container-memory
+      rules:
+        - alert: ContainerMemoryNearLimit
+          annotations:
+            description: |-
+              Container {{ $labels.container }} in pod {{ $labels.namespace }}/{{ $labels.pod }}
+              has held a working set of {{ $value | humanizePercentage }} of its memory
+              limit, with anonymous (RSS) memory also above 75%, for 30 minutes.
+              Not page cache. Either a leak or a limit that is too small; the
+              container will be OOM-killed if it keeps climbing. Compare against
+              the Goldilocks VPA recommendation for the workload and its 14-day
+              working-set peak before changing the limit.
+            summary: Container {{ $labels.container }} in {{ $labels.namespace }}/{{ $labels.pod }} is above 85% of its memory limit
+          expr: |-
+            (
+              max by (namespace, pod, container) (container_memory_working_set_bytes{container!="", container!="POD"})
+              / on (namespace, pod, container)
+              (max by (namespace, pod, container) (kube_pod_container_resource_limits{resource="memory"}) > 0)
+            ) >= 0.85
+            and on (namespace, pod, container)
+            (
+              max by (namespace, pod, container) (container_memory_rss{container!="", container!="POD"})
+              / on (namespace, pod, container)
+              (max by (namespace, pod, container) (kube_pod_container_resource_limits{resource="memory"}) > 0)
+            ) >= 0.75
+          for: 30m
+          keep_firing_for: 30m
+          labels:
+            severity: warning

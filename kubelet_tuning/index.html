@@ -15,7 +15,7 @@
         <link rel="canonical" href="https://rwlove.github.io/home-ops/kubelet_tuning/">
       
       
-        <link rel="prev" href="../etcd_raft_timers/">
+        <link rel="prev" href="../control_plane_flags/">
       
       
         <link rel="next" href="../power-outage/">
@@ -754,6 +754,8 @@
       
         
       
+        
+      
     
     
     
@@ -954,6 +956,34 @@
     
   
     etcd Raft Timer Tuning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../control_plane_flags/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Changing kube-apiserver Flags
   
 
     
@@ -2702,13 +2732,18 @@ that keeps failing takes that node's :10250 down. The
 <code>KubeletServerCertificateExpiration</code> and
 <code>KubeletServerCertificateRenewalErrors</code> alerts cover this.</p>
 <p>Rolled out to every node on 2026-12-04. Because the certificates are now
-CA-signed, both scrapers verify them: metrics-server checks against the
-in-cluster CA (it connects by InternalIP, which is in the certificate), and
-the Prometheus kubelet ServiceMonitor checks against the <code>kube-root-ca.crt</code>
-ConfigMap. The API server still does not verify kubelet certificates (no
-<code>--kubelet-certificate-authority</code>). If you roll a node back to a
-self-signed certificate, metrics and scrapes for that node fail until it
-has a CA-signed one again.</p>
+CA-signed, every client of :10250 verifies them:</p>
+<ul>
+<li>metrics-server checks against the in-cluster CA (it connects by
+  InternalIP, which is in the certificate);</li>
+<li>the Prometheus kubelet ServiceMonitor checks against the
+  <code>kube-root-ca.crt</code> ConfigMap;</li>
+<li>the API server (<code>--kubelet-certificate-authority</code>, since 2026-12-05,
+  see <a href="../control_plane_flags/">Changing kube-apiserver Flags</a>) checks on
+  <code>kubectl logs</code>/<code>exec</code>/<code>port-forward</code>.</li>
+</ul>
+<p>If you roll a node back to a self-signed certificate, all of these fail
+for that node until it has a CA-signed one again.</p>
 <p>Check a node's certificate (the issuer should be <code>CN=kubernetes</code>):</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>openssl<span class="w"> </span>s_client<span class="w"> </span>-connect<span class="w"> </span>&lt;node-ip&gt;:10250<span class="w"> </span>&lt;/dev/null<span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="w"> </span><span class="se">\</span>
 </span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>openssl<span class="w"> </span>x509<span class="w"> </span>-noout<span class="w"> </span>-issuer<span class="w"> </span>-enddate
@@ -2798,7 +2833,7 @@ pods you want moved instead of cordoning.</p>
       <nav class="md-footer__inner md-grid" aria-label="Footer" >
         
           
-          <a href="../etcd_raft_timers/" class="md-footer__link md-footer__link--prev" aria-label="Previous: etcd Raft Timer Tuning">
+          <a href="../control_plane_flags/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Changing kube-apiserver Flags">
             <div class="md-footer__button md-icon">
               
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
@@ -2808,7 +2843,7 @@ pods you want moved instead of cordoning.</p>
                 Previous
               </span>
               <div class="md-ellipsis">
-                etcd Raft Timer Tuning
+                Changing kube-apiserver Flags
               </div>
             </div>
           </a>

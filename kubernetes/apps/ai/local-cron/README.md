@@ -45,8 +45,8 @@ persona):
   low-capacity / replace-flag / high-load claims, against Prometheus (same
   conditions as the alert rules, over the 6h window) and drops a contradicted
   chunk plus its fix chunk; Prometheus unreachable or an unconfirmed claim
-  passes through. Ships **suspended** until a manual run shows a false claim
-  caught. It also fixes sentences inside an otherwise real chunk: a battery
+  passes through. Unsuspended 2026-12-05 after a validated manual run (true
+  UPS finding kept, no contradicted claim mailed). It also fixes sentences inside an otherwise real chunk: a battery
   "past replace date" claim is checked per UPS against the
   `upsAdvBatteryRecommendedReplaceDate` label (true for some UPSes only: rewritten
   to the verified set), `ReplaceIndicator=1` cited as needing replacement is

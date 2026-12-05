@@ -2,7 +2,7 @@
 #
 # Laptop-driven, end-to-end cluster bring-up. Run from the repo root on the
 # LAPTOP (the repo no longer needs to exist on master1). Orchestrates master1
-# over ssh: kube-vip → kubeadm init → join masters/workers → Longhorn labels →
+# over ssh: kube-vip → kubeadm init → join masters/workers → Longhorn + Ceph chassis labels →
 # in-cluster bootstrap apps. Equivalent to the old create-cluster.sh (on
 # master1) + initialize-cluster.sh (on laptop), collapsed into one flow.
 #
@@ -13,7 +13,8 @@ set -eu -o pipefail
 
 : "${SECRET_DOMAIN:?SECRET_DOMAIN must be set (export SECRET_DOMAIN=<your-cluster-domain>)}"
 
-# Canonical node lists (MASTER_INIT, JOIN_MASTERS, WORKERS, LONGHORN_NODES).
+# Canonical node lists (MASTER_INIT, JOIN_MASTERS, WORKERS, LONGHORN_NODES,
+# CEPH_CHASSIS) and label_ceph_chassis.
 source "$(dirname "${BASH_SOURCE[0]}")/nodes.sh"
 
 # kube-vip static-pod params — keep in sync with init/kube-vip.sh, which is the
@@ -87,7 +88,7 @@ for worker_host in "${WORKERS[@]}" ; do
     ssh "root@${worker_host}.${SECRET_DOMAIN}" "mkdir -p /etc/kubernetes/manifests && ${worker_join_cmd}"
 done
 
-echo "#### [5/6] Longhorn disk labels + make ${MASTER_INIT} schedulable ####"
+echo "#### [5/6] Longhorn disk labels, Ceph chassis labels + make ${MASTER_INIT} schedulable ####"
 # worker8 intentionally excluded (diskless in Longhorn — see nodes.sh).
 for longhorn_host in "${LONGHORN_NODES[@]}" ; do
     node="${longhorn_host}.${SECRET_DOMAIN}"
@@ -95,6 +96,8 @@ for longhorn_host in "${LONGHORN_NODES[@]}" ; do
     kubectl label nodes "${node}" "node.longhorn.io/create-default-disk=true" --overwrite
 done
 kubectl taint nodes "${MASTER_INIT}.${SECRET_DOMAIN}" node-role.kubernetes.io/control-plane:NoSchedule- || true
+# Before Flux deploys Rook: the chassis label only counts at OSD creation.
+label_ceph_chassis
 
 echo "#### [6/6] Bootstrap in-cluster apps ####"
 for ns in flux-system observability network cert-manager external-secrets ; do

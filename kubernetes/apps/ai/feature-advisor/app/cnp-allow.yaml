@@ -23,7 +23,21 @@ spec:
     egress: false
     ingress: false
   egress:
-    - toEntities: [world]
+    # The advisor is an LLM agent holding a GitHub PR token and a Claude token
+    # while reading untrusted release notes, so its egress is an allowlist
+    # rather than world. Hosts: the Claude API, npm (CLI install), GitHub
+    # (clone/PR via git, gh and REST) and raw.githubusercontent.com (raw
+    # changelogs). Release notes hosted outside GitHub are unreachable by
+    # design; add the host here if one matters. Observed over 14 days: all but
+    # raw.githubusercontent.com (re-audited 2026-12-04).
+    # toFQDNs binds on the queried name now that CoreDNS autopath is off
+    # (#12482); DNS visibility comes from the baseline allow-dns policy.
+    - toFQDNs:
+        - matchName: api.anthropic.com
+        - matchName: registry.npmjs.org
+        - matchName: github.com
+        - matchName: api.github.com
+        - matchName: raw.githubusercontent.com
       toPorts:
         - ports:
             - port: "443"

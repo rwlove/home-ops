@@ -32,9 +32,10 @@ spec:
       # 6h, meant as multiple runs). restartPolicy: Never keeps the failed pod
       # + logs (OnFailure deleted them when the Job failed).
       backoffLimit: 0
-      # One attempt: the 900s backend requeue window + the 800s budget +
-      # slack, so the client's own graceful exit fires before the deadline.
-      activeDeadlineSeconds: 2100
+      # One attempt: the 900s backend requeue window + the 800s budget + the
+      # 900s transient-recheck wait + one 400s re-check call + slack, so the
+      # client's own graceful exit fires before the deadline.
+      activeDeadlineSeconds: 3300
       ttlSecondsAfterFinished: 86400
       template:
         metadata:
@@ -108,6 +109,13 @@ spec:
                   value: "true"
                 - name: PROM_URL
                   value: http://kube-prometheus-stack-prometheus.observability.svc.cluster.local:9090
+                # Transient recheck (resources/recheck.py): a possibly-transient
+                # finding goes under RECHECK:, is recorded in memory-mcp, and is
+                # re-checked after this many seconds; only what persists (or
+                # recurs 3x in 7 days) is mailed. Unset/0 = off. A RECHECK item
+                # naming a firing alert is answered from PROM_URL's live ALERTS.
+                - name: RECHECK_DELAY_SECONDS
+                  value: "900"
                 - name: PROMPT
                   value: >-
                     Using your read-only tools, check both network layers.
@@ -125,6 +133,7 @@ spec:
                     routing fault), the likely cause, and the single next
                     step you would propose (flag anything that points at
                     physical/core infra as human-only).
+                    A possibly transient finding goes under RECHECK:, not PROBLEM:.
               resources:
                 requests:
                   cpu: 50m

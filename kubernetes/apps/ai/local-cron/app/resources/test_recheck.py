@@ -303,6 +303,38 @@ class AlertRecheck(unittest.TestCase):
         self.assertIsNone(recheck.alert_verdict(ref, q(other_inst)))  # ask the agent
         self.assertEqual(recheck.alert_verdict(ref[:2] + (None,), q(other_inst)), "present")
 
+    def test_item_verdict_finds_alert_in_description(self):
+        seen = 'count(max_over_time(ALERTS{alertname="leaderChangesHigh"}[6h]))'
+        firing = 'ALERTS{alertname="leaderChangesHigh",alertstate="firing"}'
+        item = {"key": "demo-sys/store",
+                "desc": "leaderChangesHigh firing after a blip; OOMKilled not seen. Fix: wait."}
+        self.assertIsNone(recheck.item_verdict(item, q({})))          # no known alert
+        self.assertEqual(recheck.item_verdict(item, q({seen: [({}, 1.0)]})), "cleared")
+        self.assertEqual(recheck.item_verdict(item, q({
+            seen: [({}, 1.0)], firing: [({"namespace": "demo-sys"}, 1.0)]})), "present")
+        # Scoped to the key's namespace: the same alert elsewhere doesn't count.
+        self.assertEqual(recheck.item_verdict(item, q({
+            seen: [({}, 1.0)], firing: [({"namespace": "other"}, 1.0)]})), "cleared")
+        # No namespace in the key: any namespace counts.
+        self.assertEqual(recheck.item_verdict(dict(item, key="auto-x"), q({
+            seen: [({}, 1.0)], firing: [({"namespace": "other"}, 1.0)]})), "present")
+
+    def test_item_verdict_any_firing_alert_wins(self):
+        item = {"key": "auto-x", "desc": "ArchiveStalled and BackupLagging both fired"}
+        both = {SEEN: [({}, 1.0)],
+                'count(max_over_time(ALERTS{alertname="BackupLagging"}[6h]))': [({}, 1.0)],
+                'ALERTS{alertname="BackupLagging",alertstate="firing"}': [({}, 1.0)]}
+        self.assertEqual(recheck.item_verdict(item, q(both)), "present")
+        self.assertEqual(recheck.item_verdict(item, q({SEEN: [({}, 1.0)]})), "cleared")
+
+    def test_component_keyed_alert_answered_without_agent(self):
+        item = "- [demo-db/archiver] ArchiveStalled started firing 3m ago. Fix: wait."
+        _, mail, calls, logs, _, store = run_main(
+            ["RECHECK:\n" + item], prom={SEEN: [({}, 1.0)]})
+        self.assertEqual(len(calls), 1)          # no re-ask
+        mail.assert_not_called()
+        self.assertEqual(len(events(store, "cleared")), 1)
+
     def test_drop_rechecked(self):
         items = [{"key": "auto-x", "desc": "demo-db/ArchiveStalled-app-c: check"}]
         body, n = recheck.drop_rechecked("PROBLEM:\n" + ALERT_PROBLEM + "\n" + PROBLEM_ITEM, items)

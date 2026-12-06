@@ -15,9 +15,9 @@ waiting:
   3. Each item is recorded as `flagged` on a per-agent memory-mcp entity
      (`triage-recheck-<agent>`), so the history survives the stateless pod.
   4. The runner sleeps RECHECK_DELAY_SECONDS, then re-checks. An item that names
-     a Prometheus alert (`<namespace>/<AlertName>`) is answered from live
-     ALERTS (alert_verdict); only the rest go back to the agent (fresh
-     session): `[key] STILL PRESENT` / `[key] CLEARED`. An LLM re-diagnosis of a
+     a Prometheus alert (`<namespace>/<AlertName>`, or an alert name anywhere in
+     its description) is answered from live ALERTS (item_verdict); only the
+     rest go back to the agent (fresh session): `[key] STILL PRESENT` / `[key] CLEARED`. An LLM re-diagnosis of a
      named alert read broad logs and overflowed the model's context
      (2026-12-06), so the deterministic path comes first.
   5. Only STILL PRESENT items are mailed. CLEARED and unanswered ones are
@@ -183,13 +183,14 @@ def alert_verdict(ref, query):
     """Answer a named alert from live ALERTS. `query(expr)` returns a list of
     (labels, value). "present" / "cleared", or None when this can't tell (not
     an alert Prometheus has seen recently, or the named instance isn't
-    identifiable among the firing series), so the caller re-asks the agent."""
+    identifiable among the firing series), so the caller re-asks the agent.
+    A None namespace matches the alert in any namespace."""
     ns, name, suffix = ref
-    sel = 'alertname="%s"' % name   # _ALERT_REF limits name to [A-Za-z0-9]
+    sel = 'alertname="%s"' % name   # callers limit name to [A-Za-z0-9]
     if not query("count(max_over_time(ALERTS{%s}[6h]))" % sel):
         return None
     firing = [m for m, _ in query('ALERTS{%s,alertstate="firing"}' % sel)
-              if m.get("namespace") in (None, ns)]
+              if ns is None or m.get("namespace") in (None, ns)]
     if not firing:
         return "cleared"   # resolved or back to pending
     if suffix and not any(suffix.lower() in str(v).lower()
@@ -258,3 +259,38 @@ def run_id(now=None):
     not counted twice; the 6h/daily/weekly crons never share an hour."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     return now.strftime("%Y-%m-%dT%H")
+
+
+# An alert name anywhere in the description, for items keyed by component
+# rather than by alert (`[kube-system/etcd] etcdHighNumberOfLeaderChanges
+# firing ...`, 2026-12-06). Any camelCase word qualifies (alert names may start
+# lower-case); Prometheus decides which are alerts, so words like OOMKilled cost
+# one query and are discarded.
+_ALERT_WORD = re.compile(r"(?<![\w/.-])([A-Za-z][a-z0-9]*[A-Z][A-Za-z0-9]{3,})(?![\w-])")
+_KEY_NS = re.compile(r"^([a-z0-9][a-z0-9-]{0,62})/")
+MAX_ALERT_WORDS = 4
+
+
+def item_verdict(item, query):
+    """Verdict for one RECHECK item from live ALERTS, or None (ask the agent).
+
+    An item that names `<namespace>/<AlertName>` is answered by alert_verdict.
+    Otherwise every alert-like word in the description is tried, scoped to the
+    key's namespace when it has one. Words Prometheus has not seen as an alert
+    are ignored. If any of the remaining alerts is firing the item is
+    "present", if all have cleared it is "cleared", and with none left it's
+    None."""
+    ref = alert_ref(item)
+    if ref:
+        return alert_verdict(ref, query)
+    m = _KEY_NS.match(item.get("key", ""))
+    ns = m.group(1) if m else None
+    names = []
+    for w in _ALERT_WORD.findall(item.get("desc", "")):
+        if w not in names:
+            names.append(w)
+    verdicts = [v for v in (alert_verdict((ns, w, None), query)
+                            for w in names[:MAX_ALERT_WORDS]) if v]
+    if not verdicts:
+        return None
+    return "present" if "present" in verdicts else "cleared"

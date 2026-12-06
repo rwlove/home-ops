@@ -14,7 +14,7 @@ spec:
     - ReadWriteOnce
   nfs:
     server: "${NFS_HOST}"
-    path: "${NFS_PATH}"
+    path: "${SCAN1_NFS_PATH}"
 
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolumeclaim-v1.json
@@ -30,4 +30,40 @@ spec:
     requests:
       storage: 20Ti
   volumeName: videodupfinder-scan-pv
+  storageClassName: videodupfinder-scan-storage-class
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolume-v1.json
+# Second, lower-priority share. Copies here are binned in favour of the
+# first share's copies, never the other way round (see the app README).
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: videodupfinder-scan2-pv
+  labels:
+    type: nfs
+spec:
+  storageClassName: videodupfinder-scan-storage-class
+  capacity:
+    storage: 20Ti
+  accessModes:
+    - ReadWriteOnce
+  nfs:
+    server: "${NFS_HOST}"
+    path: "${SCAN2_NFS_PATH}"
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolumeclaim-v1.json
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: videodupfinder-scan2-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: 20Ti
+  volumeName: videodupfinder-scan2-pv
   storageClassName: videodupfinder-scan-storage-class

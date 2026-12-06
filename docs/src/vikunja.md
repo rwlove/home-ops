@@ -78,7 +78,9 @@ in the same operation so ESO refetches immediately instead of waiting out its 1h
 `kubernetes/apps/ai/vikunja-mcp/` is a `ghcr.io/rwlove/mcp-openapi-proxy`
 (matthewhand, streamable-http) bridge, federated through the Kuadrant
 `mcp-gateway` (`kubernetes/apps/mcp-system/vikunja-mcp/`, prefix `vikunja_`) and
-scoped into the kagent-tier `MCPVirtualServer`. It gives the in-cluster kagent
+scoped into the kagent-tier `MCPVirtualServer` (only `vikunja_get_v1_projects`
+stays exposed there, as the mcp-conformance canary; the other four tools are
+federated but unbound since the 2026-12-06 wave-2 trim). It gives the in-cluster kagent
 fleet read access to the "Fleet Todos" project without reaching for the
 laptop's curl-based `_shared/vikunja.py` helper. No agent is wired to it
 today (see **Consumers** below).

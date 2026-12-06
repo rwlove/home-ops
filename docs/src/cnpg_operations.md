@@ -166,6 +166,23 @@ kubectl cnpg -n databases status postgres-<app>
 
 Then drain the now-standby-holding node as normal.
 
+### Synchronous replication (self-healing mode)
+
+Every cluster sets `spec.postgresql.synchronous: {method: any, number: 1,
+dataDurability: preferred}`. A commit waits for one healthy standby to
+confirm, so a failover promotes a replica that already holds every
+acknowledged commit (RPO ~ 0 while a standby is healthy). With
+`preferred`, only *healthy* standbys are listed in
+`synchronous_standby_names` and the required count shrinks to the number
+available, so losing replicas never blocks writes (unlike `required`).
+Trade-offs: one extra replica round-trip per commit, and if every standby
+is down the cluster silently falls back to async until one returns.
+`synchronous_standby_names` is a `sighup` parameter: changing the stanza
+reloads the config, it does not restart pods or switch over. The
+instance-manager rewrites it on its own whenever a standby goes
+unhealthy/healthy, so `SHOW synchronous_standby_names;` on the primary
+reflects live replica health, not a static string.
+
 ### Unplanned failover
 
 If the primary pod or its node dies outright, the operator promotes
@@ -192,7 +209,7 @@ as a healthy standby rather than getting stuck:
 ```sh
 kubectl cnpg -n databases status postgres-<app>
 # the old primary's row under "Instances status" should read
-# "Standby (async)" / "OK" — not missing, not "Standby (sync)"-stuck-catching-up
+# "Standby (sync)" or "Standby (async)" / "OK" — not missing, not stuck catching up
 ```
 
 If it doesn't rejoin cleanly, see "old-timeline replica" under

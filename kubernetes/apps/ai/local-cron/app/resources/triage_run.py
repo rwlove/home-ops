@@ -44,9 +44,16 @@ SILENT skipped run — the next scheduled sweep covers it — and only genuine,
 tagged findings ever reach a sink. Root-cause note: F1 in
 plans/wise-tinkering-fern.md. Stdlib only.
 
+Transient recheck (opt-in, resources/recheck.py): with RECHECK_DELAY_SECONDS
+set, the agent may put a possibly-transient item under RECHECK: instead of
+PROBLEM:. The runner records it in memory-mcp, waits, re-asks the agent about
+only those items, and mails only the ones still present (or recurring).
+
 Env: AGENT_URL AGENT AGENT_NAME TITLE PROMPT
      [BUDGET_SECONDS=800] [NOTIFY_URL=http://notify-mcp.mcp-system:8060/send]
      [PROMPT_OVERRIDE]  (test hook — replaces PROMPT only, gate is unchanged)
+     [RECHECK_DELAY_SECONDS=0 (off)] [RECHECK_RECUR_THRESHOLD=3]
+     [RECHECK_RECUR_DAYS=7] [MEMORY_MCP_URL]
 """
 import datetime
 import json
@@ -61,7 +68,9 @@ import cilium_verify
 import ha_verify
 import infra_verify
 import longhorn_verify
+import memory_mcp_client
 import observability_verify
+import recheck
 import scrub
 from english_gate import is_non_english
 
@@ -465,6 +474,106 @@ def is_ungrounded(turn, tool_calls=None):
     return n == 0
 
 
+def gate_body(text):
+    """Deterministic backstops applied to everything that can be mailed: drop
+    any trailing healthy/"not actionable" roster the model appended despite the
+    contract (adherence wall), then any roster written as ordinary benign list
+    items, then the per-domain verifiers the cron opted into."""
+    body = strip_benign_items(strip_roster(strip_preamble(text)), log=log)
+    if os.environ.get("LONGHORN_VERIFY_BACKUPS") == "true":
+        body = longhorn_verify.suppress_confirmed(body, log=log)
+    if os.environ.get("CILIUM_VERIFY_FLOWS") == "true":
+        body = cilium_verify.suppress_false_exhaustion(body, log=log)
+    if os.environ.get("CILIUM_VERIFY_BGP") == "true":
+        body = cilium_verify.suppress_false_bgp_auth(body, log=log)
+    if os.environ.get("OBS_VERIFY") == "true":
+        body = observability_verify.verify(body, log=log)
+    if os.environ.get("HA_VERIFY") == "true":
+        body = ha_verify.verify(body, log=log)
+    if os.environ.get("INFRA_VERIFY") == "true":
+        body = infra_verify.verify(body, log=log)
+    return body
+
+
+def _record(entity, key, kind, run):
+    try:
+        ok = memory_mcp_client.append_observation(
+            entity, recheck.event(key, kind, run), "triage_recheck", "ops",
+            "triage-" + AGENT_NAME)
+    except Exception as e:  # noqa: BLE001 — the store is best-effort
+        ok = False
+        log("recheck: memory-mcp write failed (%s)" % type(e).__name__)
+    if not ok:
+        log("recheck: could not record %s for one item" % kind)
+
+
+def run_recheck(items, delay, per_call):
+    """Record, wait, re-ask, and return (mail_lines, counts).
+
+    mail_lines are markdown bullets for the items to mail: still present after
+    the wait, or recurring. Cleared and unanswered items return nothing."""
+    entity = recheck.entity_name(AGENT_NAME)
+    run = recheck.run_id()
+    threshold = int(os.environ.get("RECHECK_RECUR_THRESHOLD", "3"))
+    days = int(os.environ.get("RECHECK_RECUR_DAYS", "7"))
+    try:
+        history = memory_mcp_client.get_observations(entity)
+    except Exception as e:  # noqa: BLE001
+        history = None
+        log("recheck: memory-mcp read failed (%s)" % type(e).__name__)
+    if history is None:
+        log("recheck: history unavailable — recurrence not counted this run")
+
+    counts = {"cleared": 0, "present": 0, "recurring": 0, "inconclusive": 0}
+    recurring, pending = [], []
+    for it in items:
+        n = recheck.prior_flags(history, it["key"], run, days) or 0
+        _record(entity, it["key"], "flagged", run)
+        if n + 1 >= threshold:
+            recurring.append(it)
+        else:
+            pending.append(it)
+    for it in recurring:
+        _record(entity, it["key"], "recurring", run)
+    counts["recurring"] = len(recurring)
+
+    present = []
+    if pending:
+        minutes = max(1, delay // 60)
+        log("recheck: %d item(s) flagged possibly transient — re-checking in %ds"
+            % (len(pending), delay))
+        time.sleep(delay)
+        text, state, turn = a2a_client.call_agent_detail(
+            AGENT_URL, AGENT, recheck.recheck_prompt(pending, minutes),
+            budget=per_call, message_id="triage-cron-recheck")
+        if not text or is_non_english(text) or is_ungrounded(turn):
+            verdicts = {it["key"]: None for it in pending}
+            log("recheck: no usable re-check reply (state=%s) — treating all as "
+                "inconclusive; the next sweep covers a real problem" % state)
+        else:
+            verdicts = recheck.parse_verdicts(text, pending)
+        for it in pending:
+            v = verdicts.get(it["key"])
+            kind = v or "inconclusive"
+            counts[kind] += 1
+            _record(entity, it["key"], kind, run)
+            if v == "present":
+                present.append(it)
+
+    lines = []
+    if present:
+        lines.append("Still present after a %d-minute re-check:" % max(1, delay // 60))
+        lines += ["- " + it["desc"] for it in present]
+    if recurring:
+        lines.append("Recurring (flagged as transient %d+ times in %d days):"
+                     % (threshold, days))
+        lines += ["- " + it["desc"] for it in recurring]
+    log("RECHECK_RESULT cleared=%(cleared)d present=%(present)d "
+        "recurring=%(recurring)d inconclusive=%(inconclusive)d agent=" % counts
+        + AGENT_NAME)
+    return lines, counts
+
+
 def _post(url, data, ctype, timeout=30):
     req = urllib.request.Request(url, data=data, headers={"Content-Type": ctype})
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -488,8 +597,12 @@ def notify_email(subject, body):
 def main():
     base = (os.environ.get("PROMPT_OVERRIDE") or os.environ["PROMPT"]).strip()
     day = datetime.date.today().isoformat()
-    prompt_first = base + CONTRACT
-    prompt_retry = RETRY_PREFACE + base + CONTRACT
+    # Transient recheck (resources/recheck.py) is opt-in per cron. Off, the
+    # contract and the gate are exactly as before.
+    recheck_delay = int(os.environ.get("RECHECK_DELAY_SECONDS", "0") or 0)
+    contract = CONTRACT + (recheck.CONTRACT_TAIL if recheck_delay > 0 else "")
+    prompt_first = base + contract
+    prompt_retry = RETRY_PREFACE + base + contract
 
     # Per-call budget. The two ADHERENCE attempts (first + one corrective re-ask)
     # SPLIT the budget, so their combined wall time stays ≤ BUDGET.
@@ -517,6 +630,8 @@ def main():
     # see the kagent-triage LogQL rules; empty/malformed stay log-only.
     result = None
     drift_retry_used = False
+    mail_body = None    # gated PROBLEM body, sent after any recheck
+    rc_items = []       # RECHECK items from the productive reply
     # Log BEFORE the long blocking agent call so Vector has a non-empty file
     # to ship even if the pod is killed mid-call (same fix as
     # warren_plan_refresh.py). Fixed vocabulary, no figures.
@@ -570,37 +685,34 @@ def main():
             # malformed → silent, so a bad run can NEVER notify. A CJK-bearing reply
             # is forced to None here so even a correctly English-tagged-but-
             # non-English-bodied finding is held back (English-only; re-asked once).
+            problem_text, items = text, []
+            if recheck_delay > 0:
+                problem_text, items = recheck.split(text)
             if is_non_english(text):
                 tag = None
+                items = []
                 log("non-English reply (CJK detected) — English-only contract "
                     "violated; not notifying")
             else:
-                tag = classify_tag(text)
-            if tag == "allclear":
-                result = "allclear"
-                log("ALL CLEAR — nothing sent")
-            elif tag == "problem" and is_ungrounded(turn):
+                tag = classify_tag(problem_text)
+                if tag is None and items:
+                    tag = "recheck-only"
+            if (tag == "problem" or items) and is_ungrounded(turn):
                 result = "ungrounded"
-                log("PROBLEM reply made zero tool calls (session %s task %s) — "
+                log("PROBLEM/RECHECK reply made zero tool calls (session %s task %s) — "
                     "nothing in it was read this run; not notifying"
                     % (turn.get("session_id"), turn.get("task_id")))
+            elif tag in ("allclear", "recheck-only"):
+                result = "allclear"
+                rc_items = items
+                if not items:
+                    log("ALL CLEAR — nothing sent")
             elif tag == "problem":
                 # Deterministic backstop: drop any trailing healthy/"not actionable"
                 # roster the model appended despite the contract (adherence wall),
                 # then any roster written as ordinary benign list items.
-                body = strip_benign_items(strip_roster(strip_preamble(text)), log=log)
-                if os.environ.get("LONGHORN_VERIFY_BACKUPS") == "true":
-                    body = longhorn_verify.suppress_confirmed(body, log=log)
-                if os.environ.get("CILIUM_VERIFY_FLOWS") == "true":
-                    body = cilium_verify.suppress_false_exhaustion(body, log=log)
-                if os.environ.get("CILIUM_VERIFY_BGP") == "true":
-                    body = cilium_verify.suppress_false_bgp_auth(body, log=log)
-                if os.environ.get("OBS_VERIFY") == "true":
-                    body = observability_verify.verify(body, log=log)
-                if os.environ.get("HA_VERIFY") == "true":
-                    body = ha_verify.verify(body, log=log)
-                if os.environ.get("INFRA_VERIFY") == "true":
-                    body = infra_verify.verify(body, log=log)
+                body = gate_body(problem_text)
+                rc_items = items
                 if is_empty_finding(body):
                     # Nothing but a roster under a bare tag → nothing actionable.
                     result = "allclear"
@@ -611,7 +723,7 @@ def main():
                     if body != text:
                         log("stripped preamble/narration/roster (%d -> %d chars)"
                             % (len(text), len(body)))
-                    notify_email("%s — %s" % (TITLE, day), body)
+                    mail_body = body
             else:
                 result = "malformed"
                 log("no PROBLEM:/ALL CLEAR tag — malformed agent output, not notifying")
@@ -626,6 +738,23 @@ def main():
             log("unproductive (%s), backend reachable — re-asking once with corrective preface" % result)
             continue
         break
+
+    # Possibly-transient items: wait, re-check, and add only what persisted.
+    # Problems already found are held until then so the run sends ONE mail.
+    if rc_items:
+        lines, counts = run_recheck(rc_items, recheck_delay, per_call)
+        extra = ""
+        if lines:
+            gated = gate_body("PROBLEM:\n" + "\n".join(lines))
+            if not is_empty_finding(gated):
+                extra = _TAG_RE.sub("", gated, count=1).strip()
+        if extra:
+            mail_body = (mail_body + "\n\n" + extra) if mail_body else "PROBLEM:\n" + extra
+            result = "sent"
+        elif result == "allclear" and counts["cleared"]:
+            result = "cleared"
+    if mail_body:
+        notify_email("%s — %s" % (TITLE, day), mail_body)
 
     log("TRIAGE_RESULT=%s agent=%s" % (result, AGENT_NAME))
     # Vikunja #88 / home-ops#15855-#15856: during the ~42h kagent 1.0 ATE

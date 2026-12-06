@@ -145,6 +145,28 @@ a fully invented network report in 7 s. If the count can't be read (ids
 missing, controller error, clipped turn) the reply is sent as before. Tests:
 `cd resources && PYTHONPATH=. python3 -m unittest test_triage_run`.
 
+**Transient recheck** (opt-in per cron with `RECHECK_DELAY_SECONDS`; on for
+`observability-triage` only so far). kagent has no scheduler, so the runner
+waits instead of the agent. The contract lets the agent list a possibly
+transient item (rollout in progress, a restarting pod, one failed run, an alert
+that just started firing) under `RECHECK:` as `- [key] description and fix`.
+`resources/recheck.py` splits that section off, records each item as `flagged`
+on the memory-mcp entity `triage-recheck-<agent>`, sleeps the delay, and asks
+the agent (fresh session) about only those items: `[key] STILL PRESENT` or
+`[key] CLEARED`. Only still-present items are mailed, in the same mail as any
+`PROBLEM:` findings and through the same gate. Cleared items, and items the
+re-check did not answer or answered with zero tool calls, are recorded and stay
+silent; the next sweep covers a real problem. An item flagged
+`RECHECK_RECUR_THRESHOLD` times (default 3) within `RECHECK_RECUR_DAYS`
+(default 7) without being mailed is mailed as recurring, without waiting, and
+mailing resets its count. If memory-mcp is unreachable the recurrence count is
+skipped and the re-check still runs. The log carries
+`RECHECK_RESULT cleared= present= recurring= inconclusive=`, and a run whose
+only items all cleared ends `TRIAGE_RESULT=cleared`. A cron that turns this on
+needs `activeDeadlineSeconds` raised by the delay plus one re-check call
+(observability: 3300). Tests:
+`cd resources && PYTHONPATH=. python3 -m unittest test_recheck`.
+
 **Concierge digests** — scheduled per-persona life-admin jobs:
 
 - `arnold-queue-check` — training queue check

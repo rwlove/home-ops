@@ -4,11 +4,8 @@
 # spec.harnessRef.name: kagent. kagent 1.0 moved the per-agent runtime knobs
 # (compaction, substrate placement) off the Agent CRs and onto the Harness.
 #
-# Schema verified against the live-cluster-bound kagent-crds 1.0.0 chart
-# (harnesses.api.kagent.dev/v1alpha3, served+storage). NOTE: the api.kagent.dev
-# CRDs are NOT yet installed on the cluster (kagent-crds is still pinned 0.10.6
-# until the OCIRepository bump in this PR), so this was verified against the
-# chart, not `kubectl explain`.
+# Schema: harnesses.api.kagent.dev/v1alpha3 (`kubectl explain
+# harnesses.api.kagent.dev.spec --recursive`).
 #
 # spec.substrate is REQUIRED (workerPoolRef.name must be non-empty;
 # snapshotPolicy.location must be whitespace-free). Exactly one adapter of
@@ -28,7 +25,11 @@ spec:
     # Compaction settings dropped from the individual Agent CRs in the 1.0
     # rewrite — they are a Harness-level concern now.
     compaction:
-      tokenThreshold: 120000
+      # The `strong` primary serves --max-model-len 131072, and qwen3.6's
+      # reasoning tokens spend from the same window. 120k left ~11k for
+      # reasoning + reply + the next tool result (one Loki/API-discovery result
+      # can exceed that). 85k keeps ~45k of headroom.
+      tokenThreshold: 85000
       eventRetentionSize: 50
       compactionInterval: 100000
       overlapSize: 2

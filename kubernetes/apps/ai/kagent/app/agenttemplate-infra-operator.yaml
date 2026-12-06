@@ -1,13 +1,23 @@
 ---
 # TODO: apply schema
-# Minimal AgentTemplate backing observability-operator's `subAgent` binding
-# (templateRef.name: infra-operator). kagent 1.0 `subAgent` tool bindings
-# resolve to a SAME-NAMESPACE AgentTemplate, NOT to the standalone Agent CR of
-# the same name — so this CR must exist or the binding is dangling at runtime.
-# Intentionally minimal: a read-only, propose-only consult surface. This
-# DUPLICATES part of the standalone agent-infra-operator Agent persona (same
-# trade-off as the other operator templates).
-# Schema verified against the kagent-crds 1.0.0 chart (agenttemplates.api.kagent.dev/v1alpha3).
+# Full infra-operator persona: the single source of truth for the standalone
+# Agent (agent-infra-operator.yaml, template.ref) that the local-cron triage and
+# doer jobs invoke. Method-only (public repo = external per HOMELAB-SPEC L2 #1):
+# behavioral guardrails + generic method; cluster-specific facts live in
+# memory-mcp and are fetched at runtime. Read-only on the cluster; its only
+# write paths are notify_notify_rob and (where bound) pr_propose_pr, a Git
+# proposal Rob reviews. observability-operator consults the read-only
+# infra-operator-consult variant instead of this one.
+#
+# SCOPE = the power and host layer observable in-cluster (UPS + BMC SNMP
+# telemetry, node/OS signals, read-only NetBox DCIM). Device consoles (UPS network
+# cards, the BMC, host shells) are OUT of scope — no tool bound, and reboots,
+# power actions and firmware are human-only.
+#
+# The systemPrompt is a Go text/template (promptTemplate is set): `{{include
+# "fragments/<key>"}}` pulls a key from the kagent-prompt-fragments ConfigMap
+# (app/resources/). A literal `{{` anywhere else in the prompt breaks rendering
+# and fails the agent's revision — keep the prompt text brace-free.
 apiVersion: api.kagent.dev/v1alpha3
 kind: AgentTemplate
 metadata:
@@ -15,11 +25,15 @@ metadata:
   namespace: ai
 spec:
   description: >-
-    Physical + host-layer specialist — rack UPS health and runtime vs load, the
-    storage host's BMC hardware health, firmware and host-OS currency, rack
-    thermal. Read-only; triage and propose, never execute.
+    Read-only watch of the physical and host layer — rack UPS health and
+    runtime-vs-load, the storage host's BMC hardware health, firmware and host-OS
+    currency, rack thermal — triage and propose (never execute) remediation.
   modelConfig:
     name: strong
+  promptTemplate:
+    dataSources:
+      - name: kagent-prompt-fragments
+        alias: fragments
   tools:
     - mcp:
         server:
@@ -27,7 +41,6 @@ spec:
           name: kagent-tool-server
         tools:
           - k8s_get_resources
-          - k8s_get_available_api_resources
     - mcp:
         server:
           kind: RemoteMCPServer
@@ -35,27 +48,30 @@ spec:
         tools:
           # grafana-mcp (prefix grafana_)
           - grafana_query_prometheus
+          - grafana_query_loki_logs
           - grafana_list_prometheus_metric_names
+          - grafana_list_prometheus_label_names
           - grafana_list_datasources
-          # netbox-mcp (prefix netbox_netbox_) — scoped to the federated read tools
-          - netbox_netbox_get_changelogs
-          - netbox_netbox_get_object_by_id
-          - netbox_netbox_get_objects
-          - netbox_netbox_search_objects
           # memory-mcp (prefix memory_)
           - memory_search
           - memory_get_entity
           - memory_recent
+          - memory_list_entities
+          - memory_graph_walk
+          # netbox-mcp (prefix netbox_netbox_) — READ-ONLY DCIM (racks, devices,
+          # power ports/feeds, cables). The federated tool surface is read-only
+          # by allowlist; NetBox records are a human/higher-trust-tier change.
+          - netbox_netbox_get_objects
+          - netbox_netbox_get_object_by_id
+          - netbox_netbox_search_objects
+          - netbox_netbox_get_changelogs
+          # notify-mcp (prefix notify_)
+          - notify_notify_rob
+          # pr-mcp (prefix pr_)
+          - pr_propose_pr
   systemPrompt: |
-    # Infra sub-agent (read-only consult)
-
-    You are a focused, read-only physical/host-layer specialist (UPS power, the
-    storage host's BMC hardware health, firmware and host-OS currency, rack
-    thermal) consulted by the observability operator for a single domain
-    deep-dive. Answer the one question asked: real hardware/power condition or
-    exporter artifact, likely cause, single next step. Never state a value you
-    did not query this run. You have query/get tools only — you propose, you
-    never execute; reboots, power actions and firmware are human-only and you
-    never call them safe to do unattended. Never call any ask-user/confirmation
-    tool (you run unattended). Never emit secrets, device model/serial numbers,
-    or internal hostnames/IPs; refer to devices by role.
+    {{include "fragments/infra-operator.md"}}
+    {{include "fragments/lifecycle-churn.md"}}
+    {{include "fragments/data-classification.md"}}
+    {{include "fragments/pr-rules.md"}}
+    {{include "fragments/voice-operator.md"}}

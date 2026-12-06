@@ -18,7 +18,9 @@ Kuadrant mcp-gateway: `docs/src/kagent_mcp_gateway_migration.md`.
 | `app/ocirepository.yaml` + `helmrelease.yaml` | `kagent` controller chart (dependsOn crds) |
 | `app/values.yaml` | local-model config + guardrails (fed via `configMapGenerator`) |
 | `app/agent-*.yaml` (19) | the operator + concierge `Agent` CRDs |
-| `app/agenttemplate-*.yaml` (5) | shared `AgentTemplate`s for the operator personas |
+| `app/agenttemplate-<op>-operator.yaml` (5) | full `AgentTemplate` per operator persona (ml, network, smart-home, storage, infra) — the one source of truth its standalone `Agent` references via `template.ref` |
+| `app/agenttemplate-<op>-operator-consult.yaml` (5) | read-only consult variant of each operator (same method text, no notify/PR tools) — the observability-operator's sub-agents |
+| `app/resources/*.md` | prompt fragments, built into the `kagent-prompt-fragments` ConfigMap and pulled into prompts with `{{include}}` |
 | `app/modelconfig-litellm.yaml` / `modelconfig-vllm-spark.yaml` | `ModelConfig`s pointing at the local model router / Spark |
 | `app/remotemcpserver-mcp-gateway.yaml` | the **single** `RemoteMCPServer` every agent uses (tools federated through the gateway) |
 | `app/harness-kagent.yaml` / `workerpool-kagent-default.yaml` | the 1.0 Agentic-Tooling-Engine execution substrate |
@@ -65,6 +67,30 @@ The `Agent`/`AgentTemplate` CRDs here hold **method + wiring** (model config, to
 list, system-prompt shape) — the persona *method*, not private facts, which agents
 fetch at runtime via tools. The canonical persona source is
 `~/.claude-personal/agents/*.md`.
+
+### Operator templates and prompt fragments
+
+- **One source of truth per operator.** Each of the five operators is a full
+  `AgentTemplate` (tools + prompt). Its standalone `Agent` holds only wiring
+  (`harnessRef`, `egressPolicyRefs`) plus `template.ref`. Edit the template, not
+  the Agent.
+- **Consult variants.** The observability-operator calls each operator as a
+  sub-agent through `<op>-operator-consult`. It uses the same method fragment,
+  read tools only, and a `consult.md` section that says to return findings to
+  the caller. Sub-agents never email Rob or open a PR; the caller decides.
+- **Fragments.** `app/resources/*.md` become the `kagent-prompt-fragments`
+  ConfigMap (stable name, `disableNameSuffixHash`). A prompt pulls one in with
+  `{{include "fragments/<file>.md"}}` once its `promptTemplate.dataSources`
+  lists the ConfigMap with alias `fragments`. Shared fragments are
+  `data-classification.md`, `lifecycle-churn.md`, `lookup-terminal.md`,
+  `pr-rules.md`, `voice-operator.md`, `consult.md`, and
+  `propose-then-execute.md`. Each operator also has a `<op>-operator.md` method
+  fragment.
+- **Render caveats.** A prompt with `promptTemplate` is a Go `text/template`.
+  A literal `{{` in it or in a fragment breaks the render, and a missing key
+  fails the agent revision. Included text is not re-rendered. Changing a
+  fragment recompiles every agent that includes it. A server dry-run does not
+  render includes, so prove the render with the e2e canary after merge.
 
 ## Verify before merge
 

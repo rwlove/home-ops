@@ -15,46 +15,39 @@ spec:
     # kube-state-metrics bridge is the only live path to this signal).
     - name: node-problem-detector.xfs-shutdown
       rules:
-        # XfsShutdown latches True until the node reboots — it does not
-        # self-clear. Routed to the non-paging `email` receiver
-        # (alertmanagerconfig.yaml), NOT pushover, specifically because this
-        # condition is known to go durably True for weeks-to-months at a
-        # time with no outstanding action: a repeat-interval page for an
-        # already-triaged, non-urgent latch is the flood half of the
-        # flood/mute tradeoff, and training the on-call human to swipe away
-        # a known alert is worse than the (small) risk of under-escalating
-        # a genuinely new XFS shutdown while this one is outstanding. If a
-        # *new* node joins the latched set, the alert's `for: 15m` plus the
-        # `node` label in the firing alert's own text make that visible in
-        # the same email, so this isn't blind to additional occurrences —
-        # it just doesn't wake anyone for the known ones.
+        # XfsShutdown is an NPD *permanent* kernel-monitor rule: once latched
+        # it stays True until the NPD pod restarts (verified 2026-12-06:
+        # `kubectl -n kube-system rollout restart ds/node-problem-detector`
+        # cleared every latched condition without a reboot). The condition
+        # therefore only means "NPD saw the kernel log line since it last
+        # started", not "a mount is dead right now" (a shut-down XFS still
+        # answers statfs, so node_filesystem_* cannot confirm it either).
         #
-        # First occurrence: master1, worker2, worker3 latched True within
-        # 44s of each other on 2026-09-30 ~13:49 UTC, exactly the Longhorn
-        # 1.13.0 upgrade window (see
-        # reference_longhorn_113_partial_migration_worker34_outofcpu.md).
-        # This is a clean block-device-removal XFS shutdown from the
-        # upgrade's iSCSI detach, NOT metadata corruption — confirmed via
-        # `reason: XfsHasShutdown` and the tight multi-node timing cluster.
-        # Clears only on reboot: worker2/worker3 are slated for the Phase-2
-        # CS10 bare-metal rebuild (project_todo_cs10_vm_rebuild.md, not
-        # imminent); master1 has no reboot scheduled. Do not re-triage this
-        # as a new incident while investigating a *different* alert unless
-        # the affected node set or `reason` changes.
+        # NPD is configured (helmrelease.yaml, settings.custom_monitor_definitions)
+        # to latch only on shutdown causes that indicate bad disk/metadata
+        # (in-memory/on-disk corruption, metadata or log I/O error). A
+        # Longhorn iSCSI drop during a network blip logs `Block device
+        # removal` and is a temporary event only, so it no longer reaches
+        # this alert. Anything that does latch is a real XFS shutdown:
+        # check `dmesg` on the node, then `xfs_repair` after unmount/reboot.
+        #
+        # Routed to the non-paging `email` receiver (alertmanagerconfig.yaml),
+        # NOT pushover: a latch can sit True for days until someone restarts
+        # NPD or reboots, and a repeat-interval page for an already-triaged
+        # latch is the flood half of the flood/mute tradeoff. A new node
+        # joining the latched set shows up as a new `node` label in the
+        # firing alert, so additional occurrences stay visible.
         - alert: NodeXfsShutdown
           annotations:
             description: |-
               Node {{ $labels.node }} has the XfsShutdown condition latched True
-              (NPD reason: XfsHasShutdown). This condition does not self-clear —
-              it persists until the node reboots. If this is master1, worker2,
-              or worker3 and no new investigation is open, this is the known,
-              already-triaged 2026-09-30 Longhorn 1.13.0 upgrade event (clean
-              iSCSI-detach-triggered XFS shutdown, not corruption) — no action
-              needed beyond the already-planned reboot/rebuild. If this is a
-              node NOT in {master1, worker2, worker3}, or `reason` differs from
-              XfsHasShutdown, treat as a new, uninvestigated XFS shutdown and
-              check `dmesg`/kernel log on that node.
-            summary: Node {{ $labels.node }} XfsShutdown latched True (known-latched until reboot)
+              (NPD reason: XfsHasShutdown): the kernel shut an XFS filesystem down
+              after a corruption or metadata/log I/O error (Longhorn iSCSI
+              block-device removal does not latch this). Check `dmesg`/kernel log
+              on the node for the device and cause. The condition clears when the
+              NPD pod restarts or the node reboots; confirm the filesystem is
+              healthy (`xfs_repair` after unmount) before clearing it.
+            summary: Node {{ $labels.node }} XFS filesystem shut down (corruption or I/O error)
           expr: |-
             kube_node_status_condition{condition="XfsShutdown", status="true"} == 1
           for: 15m
@@ -73,9 +66,11 @@ spec:
             description: |-
               Node {{ $labels.node }} has the ReadonlyFilesystem condition latched
               True. The node's root filesystem (or another NPD-watched mount)
-              went read-only, typically from an uncorrectable disk error or a
-              filesystem-level shutdown. Check `dmesg`/kernel log on the node.
-              This condition does not self-clear — it persists until reboot.
+              went read-only, typically from an uncorrectable disk error. Check
+              `dmesg`/kernel log on the node.
+              NPD latches this for node-local block devices only (not Longhorn
+              iSCSI volumes); it clears when the NPD pod restarts or the node
+              reboots.
             summary: Node {{ $labels.node }} filesystem is read-only
           expr: |-
             kube_node_status_condition{condition="ReadonlyFilesystem", status="true"} == 1
@@ -88,8 +83,8 @@ spec:
               Node {{ $labels.node }} has the KernelDeadlock condition latched
               True (NPD's kernel-monitor detected a hung-task / deadlock
               signature in the kernel log). This condition does not self-clear
-              — it persists until reboot. Check `dmesg`/kernel log on the node
-              immediately; a kernel deadlock can precede a full node hang.
+              — it persists until the NPD pod restarts or the node reboots. Check
+              `dmesg`/kernel log on the node immediately; a kernel deadlock can precede a full node hang.
             summary: Node {{ $labels.node }} kernel deadlock detected
           expr: |-
             kube_node_status_condition{condition="KernelDeadlock", status="true"} == 1

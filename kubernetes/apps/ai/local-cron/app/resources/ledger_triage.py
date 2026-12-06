@@ -4,6 +4,10 @@
 Why this is its own runner, not triage_run.py: the first manual run of the
 shared runner emailed document titles (including a medical provider name, a
 property document and a vendor) even though the agent's prompt forbade titles.
+A second iteration still allowed short free-text names in the correspondent /
+type / tags fields, which can carry a provider or vendor name just the same, so
+those fields are now KEYWORD-ONLY: the email carries integers, fixed words and
+the runner's own links, nothing the model wrote in its own words.
 A prompt is not a control. triage_run.py passes the agent's prose through (strip
 heuristics + a PROBLEM:/ALL CLEAR tag gate), which cannot enforce "no titles"
 because a title is just text. This runner inverts that: the agent must answer in
@@ -15,26 +19,24 @@ reach the sink or the log pipeline.
 
 Line grammar (the only thing that can reach the email):
 
-  <doc_id> | correspondent: <v> | type: <v> | tags: <v[, v...]> | duplicate-of: <doc_id|none>
+  <doc_id> | correspondent: <v> | type: <v> | tags: <v> | duplicate-of: <doc_id|none>
 
-  doc_id / duplicate-of   integers
-  correspondent / type    NEW | ok | a short name
-  tags                    NEW | ok | up to 6 short names
-  short name              [A-Za-z0-9][A-Za-z0-9 &'./-]{0,39}   (no parentheses,
-                          quotes, colons, brackets, asterisks or underscores, so
-                          nothing can open markdown/HTML in the rendered email)
-  or the single line      ALL CLEAR
+  doc_id / duplicate-of        integers
+  correspondent / type / tags  ok | fix   (fix synonyms: new, needed, missing,
+                               wrong, change -- all normalised to fix)
+  or the single line           ALL CLEAR
+
+Robert sees WHICH fields a document needs and opens the link; the actual
+proposal (which correspondent, which tags) is made in Paperless or by asking the
+interactive ledger agent, never in the email.
 
 Further deterministic controls:
   * grounding: a reply from a turn with zero tool calls read nothing this run, so
     it is not sent (same fail-open rule as triage_run.is_ungrounded).
-  * scrub: every name field is checked with scrub.scrub; a line whose fields
-    contain an internal IP / hostname is DROPPED (not mangled). The final body is
-    NOT passed through scrub, because it carries the Paperless link host, which
-    is under the scrubbed cluster domain. The links are built here from the
-    integer ids and PAPERLESS_URL, after the fields have been vetted, so the only
-    non-scrubbed host in the body is the one this runner wrote.
-  * the charset is ASCII-only, so it also subsumes the english_gate CJK check.
+  * no scrub: the body is NOT passed through scrub.scrub, because it carries the
+    Paperless link host, which is under the scrubbed cluster domain. Nothing
+    agent-written can reach the body (integers + fixed keywords only), so the
+    only host in it is the one this runner wrote from PAPERLESS_URL.
 
 Rendering: each document id and each duplicate-of id is a markdown link to
 <PAPERLESS_URL>/documents/<id>/details. notify-mcp's /send renders
@@ -46,7 +48,7 @@ overflow, error. Only `error` exits non-zero.
 
 Env: AGENT_URL AGENT PROMPT PAPERLESS_URL
      [AGENT_NAME=ledger] [TITLE] [BUDGET_SECONDS=800] [BACKEND_RETRY_SECONDS=900]
-     [NOTIFY_URL=http://notify-mcp.mcp-system:8060/send] [SCRUB_DOMAINS]
+     [NOTIFY_URL=http://notify-mcp.mcp-system:8060/send]
 """
 import datetime
 import json
@@ -57,22 +59,22 @@ import time
 import urllib.request
 
 import a2a_client
-import scrub
 
 MAX_LINES = 25
-MAX_TAGS = 6
-FOOTER = "Proposals only. Ledger applied nothing."
+FOOTER = ("Open a document to fix it in Paperless, or ask the ledger agent for "
+          "proposals. Ledger applied nothing.")
 
-_KEYWORDS = {"new", "ok", "none"}
-_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 &'./-]{0,39}", re.ASCII)
+# Every value the model may write is one of these words; all but "ok" mean fix.
+_FIX_WORDS = ("fix", "new", "needed", "missing", "wrong", "change")
+_FLAG = r"(?:ok|%s)" % "|".join(_FIX_WORDS)
 _LINE = re.compile(
     r"(?:[-*]\s+)?"
     r"(?P<doc>\d{1,9})\s*\|\s*"
-    r"correspondent:\s*(?P<corr>[^|]+?)\s*\|\s*"
-    r"type:\s*(?P<type>[^|]+?)\s*\|\s*"
-    r"tags:\s*(?P<tags>[^|]+?)\s*\|\s*"
+    r"correspondent:\s*(?P<corr>" + _FLAG + r")\s*\|\s*"
+    r"type:\s*(?P<type>" + _FLAG + r")\s*\|\s*"
+    r"tags:\s*(?P<tags>" + _FLAG + r")\s*\|\s*"
     r"duplicate-of:\s*(?P<dup>\d{1,9}|none)",
-    re.ASCII,
+    re.ASCII | re.IGNORECASE,
 )
 _ALL_CLEAR = re.compile(r"ALL CLEAR\.?", re.IGNORECASE)
 
@@ -86,15 +88,11 @@ CONTRACT = (
     "  <doc_id> | correspondent: <value> | type: <value> | tags: <value> | "
     "duplicate-of: <doc_id or none>\n"
     "- <doc_id> and duplicate-of are plain integers.\n"
-    "- correspondent and type: the word ok if the document already has an "
-    "acceptable one, the word NEW if no existing one fits, otherwise the exact "
-    "name of an EXISTING correspondent / document type you read this run.\n"
-    "- tags: the word ok if its tags are fine, NEW if none fits, otherwise a "
-    "comma-separated list of up to 6 EXISTING tag names.\n"
-    "- Names use only letters, digits, spaces and & ' - . / and are at most 40 "
-    "characters. No parentheses, quotes, colons, asterisks or brackets anywhere.\n"
-    "- NEVER write a document title, filename, a name taken from a document's "
-    "content, a date, an amount, or any account / policy / claim / member number.\n"
+    "- correspondent, type and tags: the single word ok if the document's current "
+    "value is acceptable, or the single word fix if it is missing or wrong. "
+    "NOTHING else is allowed in these fields: no names, no suggestions.\n"
+    "- NEVER write a name, title, filename, date, amount or number other than "
+    "document IDs.\n"
     "- No bullets, headings, bold, preamble, explanation or closing text. At most "
     "%d lines.\n"
     "- If no document needs triage, reply with exactly: ALL CLEAR\n"
@@ -114,26 +112,8 @@ def log(m):
     print(m, flush=True)
 
 
-def _field_ok(v):
-    """A correspondent/type value: keyword or conservative short name."""
-    return v.lower() in ("new", "ok") or bool(_NAME.fullmatch(v))
-
-
-def _parse_tags(v):
-    """Return the normalised tags value, or None if invalid."""
-    if v.lower() in ("new", "ok"):
-        return "NEW" if v.lower() == "new" else "ok"
-    parts = [p.strip() for p in v.split(",")]
-    if not parts or len(parts) > MAX_TAGS:
-        return None
-    for p in parts:
-        if not _NAME.fullmatch(p) or p.lower() in _KEYWORDS:
-            return None
-    return parts
-
-
 def _norm(v):
-    return {"new": "NEW", "ok": "ok"}.get(v.lower(), v)
+    return "ok" if v.lower() == "ok" else "fix"
 
 
 def parse(text):
@@ -155,15 +135,6 @@ def parse(text):
         if not m:
             dropped += 1
             continue
-        corr, typ, tags = m["corr"].strip(), m["type"].strip(), _parse_tags(m["tags"].strip())
-        if not _field_ok(corr) or not _field_ok(typ) or tags is None:
-            dropped += 1
-            continue
-        # Scrub gate: an internal IP/hostname in any name field drops the line.
-        probe = " | ".join([corr, typ] + (tags if isinstance(tags, list) else [tags]))
-        if scrub.scrub(probe)[1]:
-            dropped += 1
-            continue
         doc = int(m["doc"])
         if doc in seen:
             dropped += 1
@@ -171,10 +142,10 @@ def parse(text):
         seen.add(doc)
         rows.append({
             "doc": doc,
-            "corr": _norm(corr),
-            "type": _norm(typ),
-            "tags": tags,
-            "dup": None if m["dup"] == "none" else int(m["dup"]),
+            "corr": _norm(m["corr"]),
+            "type": _norm(m["type"]),
+            "tags": _norm(m["tags"]),
+            "dup": None if m["dup"].lower() == "none" else int(m["dup"]),
         })
     return rows, dropped, all_clear
 
@@ -188,23 +159,17 @@ def doc_link(base, doc_id):
     return "[%d](%s/documents/%d/details)" % (doc_id, base, doc_id)
 
 
-def _show(v):
-    return "new needed" if v == "NEW" else v
-
-
 def render(rows, base):
-    """Markdown body built only from vetted fields + the runner's own link base."""
-    out = ["Proposed Paperless inbox triage, one line per document:", ""]
+    """Markdown body built only from ints, fixed words and the runner's link base."""
+    out = ["Paperless inbox documents that need filing, one line per document:", ""]
     for r in rows:
         bits = []
-        for label, v in (("correspondent", r["corr"]), ("type", r["type"])):
-            if v != "ok":
-                bits.append("%s: %s" % (label, _show(v)))
-        t = r["tags"]
-        if t != "ok":
-            bits.append("tags: %s" % ("new needed" if t == "NEW" else ", ".join(t)))
+        need = [f for f, k in (("correspondent", "corr"), ("type", "type"),
+                               ("tags", "tags")) if r[k] == "fix"]
+        if need:
+            bits.append("needs " + ", ".join(need))
         if r["dup"] is not None:
-            bits.append("duplicate of %s" % doc_link(base, r["dup"]))
+            bits.append("possible duplicate of %s" % doc_link(base, r["dup"]))
         out.append("- Document %s - %s" % (doc_link(base, r["doc"]), "; ".join(bits)))
     out += ["", FOOTER]
     return "\n".join(out)
@@ -222,7 +187,7 @@ def is_ungrounded(agent_url, turn, tool_calls=None):
 
 def notify_email(url, agent_name, subject, body):
     # Deliberately NO scrub.scrub(body): the body carries the Paperless link host
-    # (under the scrubbed cluster domain). Name fields were vetted in parse().
+    # (under the scrubbed cluster domain) and nothing agent-written (parse()).
     data = json.dumps({"subject": subject, "body": body, "agent": agent_name}).encode()
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:

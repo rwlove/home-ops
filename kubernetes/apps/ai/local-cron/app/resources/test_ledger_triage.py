@@ -13,7 +13,7 @@ from unittest import mock
 # so main() runs under an explicit env (ENV) rather than relying on setdefault.
 ENV = {"AGENT_URL": "http://agent.test/mcp", "AGENT": "ledger", "AGENT_NAME": "ledger",
        "TITLE": "ledger inbox triage", "PROMPT": "triage",
-       "PAPERLESS_URL": "https://paperless.example.test", "SCRUB_DOMAINS": "example.test"}
+       "PAPERLESS_URL": "https://paperless.example.test"}
 for _k, _v in ENV.items():
     os.environ.setdefault(_k, _v)
 
@@ -31,8 +31,13 @@ def setUpModule():
 def tearDownModule():
     _env_patch.stop()
 
-GOOD = ("796 | correspondent: Acme Dental | type: Invoice | tags: Health, Inbox"
-        " | duplicate-of: none")
+
+GOOD = "796 | correspondent: fix | type: ok | tags: fix | duplicate-of: none"
+
+
+def line(corr="ok", typ="ok", tags="ok", dup="none", doc="5"):
+    return "%s | correspondent: %s | type: %s | tags: %s | duplicate-of: %s" % (
+        doc, corr, typ, tags, dup)
 
 
 def run_main(reply, tool_calls=3, state="completed"):
@@ -55,17 +60,22 @@ class Parse(unittest.TestCase):
         rows, dropped, clear = lt.parse(GOOD)
         self.assertEqual(dropped, 0)
         self.assertFalse(clear)
-        self.assertEqual(rows, [{"doc": 796, "corr": "Acme Dental", "type": "Invoice",
-                                 "tags": ["Health", "Inbox"], "dup": None}])
+        self.assertEqual(rows, [{"doc": 796, "corr": "fix", "type": "ok",
+                                 "tags": "fix", "dup": None}])
 
-    def test_keywords_and_bullet_prefix(self):
-        rows, dropped, _ = lt.parse(
-            "- 12 | correspondent: NEW | type: ok | tags: new | duplicate-of: 7")
-        self.assertEqual(dropped, 0)
-        self.assertEqual(rows[0]["corr"], "NEW")
-        self.assertEqual(rows[0]["type"], "ok")
-        self.assertEqual(rows[0]["tags"], "NEW")
-        self.assertEqual(rows[0]["dup"], 7)
+    def test_fix_synonyms_case_and_bullet_prefix(self):
+        for word in ("fix", "NEW", "needed", "Missing", "wrong", "change"):
+            rows, dropped, _ = lt.parse("- " + line(corr=word, dup="7", doc="12"))
+            self.assertEqual(dropped, 0, word)
+            self.assertEqual(rows[0]["corr"], "fix", word)
+            self.assertEqual(rows[0]["dup"], 7)
+        self.assertEqual(lt.parse(line(typ="OK", dup="None"))[0][0]["type"], "ok")
+
+    def test_any_name_in_a_field_drops_the_line(self):
+        for name in ("Acme Dental", "Invoice", "Health, Inbox", "BMW", "fix Acme",
+                     "ok.", "x.io/path", "new needed"):
+            for kw in ("corr", "typ", "tags"):
+                self.assertEqual(lt.parse(line(**{kw: name}))[0], [], (kw, name))
 
     def test_original_failing_shape_all_dropped(self):
         failing = "\n".join([
@@ -80,91 +90,68 @@ class Parse(unittest.TestCase):
         self.assertEqual(dropped, 4)
         self.assertFalse(clear)
 
-    def test_title_in_parentheses_dropped(self):
-        for line in (
-            "796 (Some Title) | correspondent: Acme | type: Invoice | tags: ok | duplicate-of: none",
-            "796 | correspondent: Acme (Some Title) | type: Invoice | tags: ok | duplicate-of: none",
-            "796 | correspondent: Acme | type: Invoice [x] | tags: ok | duplicate-of: none",
-        ):
-            self.assertEqual(lt.parse(line)[0], [], line)
+    def test_previous_name_grammar_dropped(self):
+        # The first gate's grammar allowed short names; it must no longer pass.
+        prev = ("796 | correspondent: Acme Dental | type: Invoice | tags: Health, Inbox"
+                " | duplicate-of: none")
+        self.assertEqual(lt.parse(prev), ([], 1, False))
 
-    def test_quote_colon_and_markup_dropped(self):
-        for bad in ('"Acme Corp"', "Acme: Corp", "Acme*Corp", "Acme_Corp", "Acme`x`",
-                    "Acme\\Corp", "Acme<b>", "[Acme](http://x)"):
-            line = "5 | correspondent: %s | type: ok | tags: ok | duplicate-of: none" % bad
-            self.assertEqual(lt.parse(line)[0], [], bad)
+    def test_title_and_markup_dropped(self):
+        for bad in ("796 (Some Title) | correspondent: fix | type: ok | tags: ok | duplicate-of: none",
+                    line(corr="fix (Acme)"), line(corr="[fix](http://x)"), line(corr='"fix"')):
+            self.assertEqual(lt.parse(bad)[0], [], bad)
 
     def test_non_integer_ids_dropped(self):
-        for line in (
-            "abc | correspondent: ok | type: ok | tags: NEW | duplicate-of: none",
-            "5 | correspondent: ok | type: ok | tags: NEW | duplicate-of: abc",
-            "5 | correspondent: ok | type: ok | tags: NEW | duplicate-of: 5x",
-        ):
-            self.assertEqual(lt.parse(line)[0], [], line)
-
-    def test_length_and_tag_limits(self):
-        long = "A" * 41
-        self.assertEqual(lt.parse(
-            "5 | correspondent: %s | type: ok | tags: ok | duplicate-of: none" % long)[0], [])
-        self.assertEqual(len(lt.parse(
-            "5 | correspondent: %s | type: ok | tags: ok | duplicate-of: none" % ("A" * 40))[0]), 1)
-        seven = ", ".join("t%d" % i for i in range(7))
-        six = ", ".join("t%d" % i for i in range(6))
-        self.assertEqual(lt.parse(
-            "5 | correspondent: ok | type: ok | tags: %s | duplicate-of: none" % seven)[0], [])
-        self.assertEqual(len(lt.parse(
-            "5 | correspondent: ok | type: ok | tags: %s | duplicate-of: none" % six)[0]), 1)
+        for bad in (line(doc="abc"), line(dup="abc"), line(dup="5x")):
+            self.assertEqual(lt.parse(bad)[0], [], bad)
 
     def test_extra_fields_or_trailing_text_dropped(self):
         self.assertEqual(lt.parse(GOOD + " | note: hello")[0], [])
         self.assertEqual(lt.parse(GOOD + " extra words")[0], [])
 
     def test_non_ascii_dropped(self):
-        line = "5 | correspondent: Café | type: ok | tags: ok | duplicate-of: none"
-        self.assertEqual(lt.parse(line)[0], [])
-        line = "5 | correspondent: 文件 | type: ok | tags: ok | duplicate-of: none"
-        self.assertEqual(lt.parse(line)[0], [])
+        self.assertEqual(lt.parse(line(corr="fíx"))[0], [])
+        self.assertEqual(lt.parse(line(corr="文件"))[0], [])
 
     def test_duplicate_doc_ids_keep_first(self):
-        rows, dropped, _ = lt.parse(GOOD + "\n" + GOOD.replace("Acme Dental", "Other Co"))
+        rows, dropped, _ = lt.parse(GOOD + "\n" + GOOD.replace("type: ok", "type: fix"))
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["corr"], "Acme Dental")
+        self.assertEqual(rows[0]["type"], "ok")
         self.assertEqual(dropped, 1)
-
-    def test_scrub_drops_internal_ip_and_host_in_name_fields(self):
-        for bad in ("192.168.255.254", "10.0.0.1", "db.cluster.local", "wiki.example.test",
-                    "printer.lan"):
-            line = "5 | correspondent: %s | type: ok | tags: ok | duplicate-of: none" % bad
-            rows, dropped, _ = lt.parse(line)
-            self.assertEqual((rows, dropped), ([], 1), bad)
-        line = "5 | correspondent: ok | type: ok | tags: Home, 172.16.0.9 | duplicate-of: none"
-        self.assertEqual(lt.parse(line)[0], [])
 
 
 class Render(unittest.TestCase):
-    def test_links_and_footer(self):
-        rows, _, _ = lt.parse(
-            "796 | correspondent: Acme Dental | type: ok | tags: Health | duplicate-of: 801")
+    def test_links_flags_and_footer(self):
+        rows, _, _ = lt.parse(line(doc="796", corr="fix", tags="new", dup="801"))
         body = lt.render(rows, BASE)
         self.assertIn("[796](%s/documents/796/details)" % BASE, body)
-        self.assertIn("duplicate of [801](%s/documents/801/details)" % BASE, body)
-        self.assertIn("correspondent: Acme Dental", body)
-        self.assertNotIn("type:", body)  # ok fields are omitted
+        self.assertIn("possible duplicate of [801](%s/documents/801/details)" % BASE, body)
+        self.assertIn("needs correspondent, tags", body)
+        self.assertNotIn("type", body.split("\n")[2])  # ok fields are omitted
         self.assertTrue(body.endswith(lt.FOOTER))
 
+    def test_duplicate_only(self):
+        rows, _, _ = lt.parse(line(doc="9", dup="3"))
+        body = lt.render(rows, BASE)
+        self.assertIn("- Document [9](%s/documents/9/details) - possible duplicate of "
+                      "[3](%s/documents/3/details)" % (BASE, BASE), body)
+        self.assertNotIn("needs", body)
+
+    def test_body_has_only_ids_fixed_words_and_links(self):
+        rows, _, _ = lt.parse("\n".join([GOOD, line(doc="12", typ="missing", dup="796")]))
+        body = lt.render(rows, BASE)
+        stripped = body.replace(BASE, "").replace(lt.FOOTER, "")
+        allowed = set("Paperless inbox documents that need filing one line per document"
+                      "Document needs correspondent type tags possible duplicate of"
+                      "/details[]()0123456789-,:; \n")
+        self.assertEqual(set(stripped) - allowed, set())
+
     def test_link_host_survives_even_though_it_is_a_scrubbed_domain(self):
-        # sanity: the shared scrub WOULD rewrite this host...
         import scrub
-        self.assertGreater(scrub.scrub(BASE)[1], 0)
-        # ...but the rendered body (built after vetting, never re-scrubbed) keeps it.
+        with mock.patch.dict(os.environ, {"SCRUB_DOMAINS": "example.test"}):
+            self.assertGreater(scrub.scrub(BASE)[1], 0)  # the shared scrub WOULD rewrite it
         rows, _, _ = lt.parse(GOOD)
         self.assertIn("paperless.example.test/documents/796/details", lt.render(rows, BASE))
-
-    def test_new_needed(self):
-        rows, _, _ = lt.parse("3 | correspondent: NEW | type: NEW | tags: NEW | duplicate-of: none")
-        body = lt.render(rows, BASE)
-        self.assertIn("correspondent: new needed", body)
-        self.assertIn("tags: new needed", body)
 
     def test_base_url_validation(self):
         with mock.patch.dict(os.environ, {"PAPERLESS_URL": "http://paperless.example.test"}):
@@ -176,25 +163,26 @@ class Render(unittest.TestCase):
 
 class Main(unittest.TestCase):
     def test_valid_reply_sends_rendered_body_with_links(self):
-        rc, notify, _ = run_main(GOOD + "\n12 | correspondent: ok | type: NEW | tags: ok | duplicate-of: 796")
+        rc, notify, _ = run_main(GOOD + "\n" + line(doc="12", typ="fix", dup="796"))
         self.assertEqual(rc, 0)
         notify.assert_called_once()
         body = notify.call_args[0][3]
         self.assertIn("[796](%s/documents/796/details)" % BASE, body)
         self.assertIn("[12](%s/documents/12/details)" % BASE, body)
-        self.assertIn("duplicate of [796](%s/documents/796/details)" % BASE, body)
+        self.assertIn("possible duplicate of [796](%s/documents/796/details)" % BASE, body)
         self.assertIn(lt.FOOTER, body)
 
-    def test_internal_host_injected_in_name_never_reaches_email(self):
-        reply = GOOD + "\n9 | correspondent: db.cluster.local | type: ok | tags: ok | duplicate-of: none"
-        _, notify, _ = run_main(reply)
+    def test_name_lines_never_reach_email(self):
+        reply = GOOD + "\n" + line(doc="9", corr="Example Provider")
+        _, notify, logs = run_main(reply)
         body = notify.call_args[0][3]
-        self.assertNotIn("cluster.local", body)
+        self.assertNotIn("Example Provider", body)
         self.assertNotIn("[9]", body)
         self.assertIn("[796]", body)
+        self.assertNotIn("Example Provider", "\n".join(logs))
 
     def test_raw_agent_text_never_emailed_or_logged(self):
-        reply = ("Here you go. Statement for Example Provider\n" + GOOD)
+        reply = "Here you go. Statement for Example Provider\n" + GOOD
         _, notify, logs = run_main(reply)
         body = notify.call_args[0][3]
         self.assertNotIn("Example Provider", body)
@@ -231,9 +219,7 @@ class Main(unittest.TestCase):
         notify.assert_called_once()
 
     def test_line_cap(self):
-        reply = "\n".join(
-            "%d | correspondent: NEW | type: ok | tags: ok | duplicate-of: none" % i
-            for i in range(1, 41))
+        reply = "\n".join(line(doc=str(i), corr="fix") for i in range(1, 41))
         _, notify, _ = run_main(reply)
         body = notify.call_args[0][3]
         self.assertEqual(body.count("- Document ["), lt.MAX_LINES)
@@ -241,8 +227,7 @@ class Main(unittest.TestCase):
         self.assertNotIn("[26](", body)
 
     def test_noop_lines_silent(self):
-        reply = "4 | correspondent: ok | type: ok | tags: ok | duplicate-of: none"
-        _, notify, _ = run_main(reply)
+        _, notify, _ = run_main(line(doc="4"))
         notify.assert_not_called()
 
     def test_empty_reply_silent(self):

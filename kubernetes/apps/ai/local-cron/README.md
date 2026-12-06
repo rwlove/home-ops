@@ -60,23 +60,24 @@ persona):
   dependency PRs that bump a security boundary. Delivered by `triage_run.py`
   (`ALL CLEAR` -> silent). Ships suspended until a manual run is verified.
 - `ledger-inbox-triage` — weekly (Sun 18:00 ET) propose-only Paperless inbox
-  triage from the read-only `ledger` agent: proposed correspondent / type / tags
-  from existing values plus duplicate flags, by opaque document ID. The agent has
-  no write tool; Robert or the interactive ledger applies. Delivered by its own
-  runner, `ledger_triage.py`, NOT `triage_run.py`: the first manual run leaked
-  document titles past a prompt rule, so the output is enforced in code. The agent
-  must reply one line per document (`<id> | correspondent: .. | type: .. | tags:
-  .. | duplicate-of: <id|none>`) or `ALL CLEAR`; a strict regex (integer ids,
-  `NEW`/`ok`/`none` or short `[A-Za-z0-9 &'./-]` names, <=40 chars, <=6 tags)
-  drops every non-matching line (only the drop count is logged), caps at 25
-  lines, and the email is rendered from the parsed fields only. Each document id
-  and each duplicate-of id is a link to `PAPERLESS_URL/documents/<id>/details`
-  (notify-mcp renders `[text](url)` markdown links). Name fields containing an
-  internal IP/hostname (`scrub.py`) drop the line; the final body is not
-  re-scrubbed because it carries the Paperless host, which is built by the runner
-  from integer ids. Zero-tool-call replies, `ALL CLEAR`, and all-malformed replies
-  are silent. Tests: `cd resources && PYTHONPATH=. python3 -m unittest
-  test_ledger_triage`. **Still suspended** pending a manual run
+  triage from the read-only `ledger` agent: which documents need a
+  correspondent / type / tags fixed, plus possible duplicates, by opaque document
+  ID. The agent has no write tool; Robert opens the document (or asks the
+  interactive ledger for proposals) and applies. Delivered by its own runner,
+  `ledger_triage.py`, NOT `triage_run.py`: the first manual run leaked document
+  titles past a prompt rule, so the output is enforced in code, and a later
+  review found free-text name fields could still carry a provider or vendor
+  name, so every field is keyword-only. The agent must reply one line per
+  document (`<id> | correspondent: ok|fix | type: ok|fix | tags: ok|fix |
+  duplicate-of: <id|none>`) or `ALL CLEAR`; a strict regex drops every
+  non-matching line (only the drop count is logged), caps at 25 lines, and the
+  email is rendered from integers and fixed words only. Each document id and each
+  duplicate-of id is a link to `PAPERLESS_URL/documents/<id>/details`
+  (notify-mcp renders `[text](url)` markdown links). The body is not passed
+  through `scrub.py`, since nothing agent-written reaches it and the only host is
+  the Paperless one the runner writes. Zero-tool-call replies, `ALL CLEAR`, and
+  all-malformed replies are silent. Tests: `cd resources && PYTHONPATH=. python3
+  -m unittest test_ledger_triage`. **Still suspended** pending a manual run
   (`kubectl -n ai create job --from=cronjob/local-cron-ledger-inbox-triage
   ledger-triage-test2`) that Robert reads before it is unsuspended.
 - `ml-triage` / `ml-doer`

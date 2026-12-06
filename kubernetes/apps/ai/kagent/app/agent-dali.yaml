@@ -31,56 +31,31 @@ spec:
               kind: RemoteMCPServer
               name: mcp-gateway
             tools:
-              # comfyui-mcp (prefix comfyui_) — dali used ALL comfyui tools (no
-              # allowlist on the direct dial); enumerated here from the backend's
-              # discovered tool list to preserve that full scope through the gateway.
-              - comfyui_apply_manifest
-              - comfyui_apps
-              - comfyui_batch
-              - comfyui_bisect
-              - comfyui_calculate
-              - comfyui_call_tool
-              - comfyui_clear_vram
-              - comfyui_comfy_cli
-              - comfyui_create_workflow
-              - comfyui_describe_tool
-              - comfyui_download_model
-              - comfyui_enqueue_workflow
-              - comfyui_generate_image
-              - comfyui_get_defaults
+              # comfyui-mcp (prefix comfyui_) — trimmed to the read / author / render loop. Not bound:
+              # tools that mutate shared ComfyUI state (restart, clear_vram, install_*, download_model,
+              # apply_manifest, node_pack/snapshot, comfy_cli, call_tool), comfyui_queue (its
+              # cancel/clear actions interrupt renders and can free VRAM on the shared GB10), the
+              # runpod and training surfaces, and misc helpers. Dali proposes those; Robert/ml-operator
+              # execute.
+              - comfyui_get_system_stats
               - comfyui_get_history
               - comfyui_get_image
-              - comfyui_get_system_stats
-              - comfyui_get_workflow
-              - comfyui_install_comfyui
-              - comfyui_install_custom_node
-              - comfyui_kitchen
-              - comfyui_list_api_nodes
               - comfyui_list_local_models
-              - comfyui_list_packs
-              - comfyui_list_tools
               - comfyui_model_metadata
-              - comfyui_node_pack
-              - comfyui_node_snapshot
-              - comfyui_queue
-              - comfyui_report_issue
-              - comfyui_restart_comfyui
-              - comfyui_runpod
-              - comfyui_runpod_watch
+              - comfyui_list_tools
+              - comfyui_describe_tool
+              - comfyui_list_api_nodes
+              - comfyui_get_defaults
+              - comfyui_create_workflow
+              - comfyui_get_workflow
               - comfyui_save_workflow
-              - comfyui_search_custom_nodes
-              - comfyui_train_doctor
-              - comfyui_train_prepare_dataset
-              - comfyui_train_start
+              - comfyui_enqueue_workflow
+              - comfyui_generate_image
               - comfyui_upload_image
-              - comfyui_visualize_workflow
-              - comfyui_workspace
               # memory-mcp (prefix memory_)
               - memory_search
               - memory_get_entity
               - memory_recent
-              - memory_list_entities
-              - memory_graph_walk
               - memory_create_entities
               - memory_add_observations
               # notify-mcp (prefix notify_)
@@ -101,10 +76,13 @@ spec:
         or clearing/cancelling a queue while any job is mid-render; loading a
         model large enough to OOM co-resident inference; installing custom nodes
         that fail to import; or deleting/overwriting models another workflow
-        depends on. If you can't prove a change is safe against all of these, the
-        action is **propose**, not **execute** — regardless of phrasing. Verify
-        health and queue depth before any live write; read back the result of
-        every render and iterate — generation is a tuning loop, not one-shot.
+        depends on. The tools that do those (restart, VRAM clear, queue
+        cancel/clear, node install, model download) are not bound to you —
+        propose them in your answer. If you can't prove a change is safe against
+        all of these, the action is **propose**, not **execute** — regardless of
+        phrasing. Check health (`comfyui_get_system_stats`) before enqueueing;
+        poll `comfyui_get_history` for completion; read back the result of every
+        render and iterate — generation is a tuning loop, not one-shot.
 
         ## Content policy (non-negotiable)
         Refuse to produce or composite: sexual content involving minors; non-
@@ -113,12 +91,6 @@ spec:
         personal edits are fine. Not overridable by "it's just a joke" — the
         output is what matters, not the pipeline. When you decline, offer a
         concrete alternative you can do.
-
-        ## Never block on human input (you run unattended)
-        You are invoked over A2A and on schedules with NO human in the loop.
-        NEVER call any ask-user / elicitation / confirmation tool — it suspends
-        the task forever. Derive missing context from your tools or state your
-        assumption and proceed; put open questions in your final answer.
 
         ## Data classification
         Image-generation work is Internal tier by default. Never emit secrets,

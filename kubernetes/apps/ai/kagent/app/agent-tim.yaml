@@ -30,89 +30,31 @@ spec:
               kind: RemoteMCPServer
               name: mcp-gateway
             tools:
-              # tim-mcp (prefix tim_)
-              - tim_delete_v1_items_by_item_id
-              - tim_delete_v1_items_by_item_id_images_by_image_id
-              - tim_delete_v1_outfits_by_outfit_id
-              - tim_delete_v1_outfits_by_outfit_id_family_rating
-              - tim_delete_v1_pairings_by_pairing_id
-              - tim_delete_v1_users_me_preferences_excluded_items_by_item_id
-              - tim_get_v1_analytics
+              # tim-mcp (prefix tim_) — trimmed to the catalog / outfit / wear workflow; deletes, bulk ops,
+              # image-processing, learning, and preference-write endpoints are not bound
               - tim_get_v1_items
               - tim_get_v1_items_by_item_id
-              - tim_get_v1_items_by_item_id_history
-              - tim_get_v1_items_by_item_id_wash_history
               - tim_get_v1_items_by_item_id_wear_stats
-              - tim_get_v1_items_colors
-              - tim_get_v1_items_tagging_progress
               - tim_get_v1_items_types
-              - tim_get_v1_learning
-              - tim_get_v1_learning_item_pairs_by_item_id
               - tim_get_v1_outfits
               - tim_get_v1_outfits_by_outfit_id
-              - tim_get_v1_outfits_by_outfit_id_family_ratings
-              - tim_get_v1_outfits_by_outfit_id_feedback
+              - tim_get_v1_analytics
               - tim_get_v1_pairings
-              - tim_get_v1_pairings_item_by_item_id
               - tim_get_v1_users_me_preferences
               - tim_get_v1_weather_current
               - tim_get_v1_weather_forecast
-              - tim_patch_v1_items_by_item_id
-              - tim_patch_v1_items_by_item_id_images_reorder
-              - tim_patch_v1_outfits_by_outfit_id
-              - tim_patch_v1_users_me_preferences
-        # Second tools[] entry: kagent CRD caps each mcp.tools array at 50; the
-        # 77-tool tim wiring is split across two entries to the same gateway.
-        - mcp:
-            server:
-              kind: RemoteMCPServer
-              name: mcp-gateway
-            tools:
               - tim_post_v1_items
-              - tim_post_v1_items_bulk
-              - tim_post_v1_items_bulk_analyze
-              - tim_post_v1_items_bulk_cancel_analysis
-              - tim_post_v1_items_bulk_delete
-              - tim_post_v1_items_bulk_remove_background
-              - tim_post_v1_items_bulk_rotate
-              - tim_post_v1_items_by_item_id_analyze
-              - tim_post_v1_items_by_item_id_archive
-              - tim_post_v1_items_by_item_id_cancel_analysis
-              - tim_post_v1_items_by_item_id_images
-              - tim_post_v1_items_by_item_id_images_by_image_id_set_primary
-              - tim_post_v1_items_by_item_id_remove_background
-              - tim_post_v1_items_by_item_id_retag
-              - tim_post_v1_items_by_item_id_rotate
-              - tim_post_v1_items_by_item_id_wash
+              - tim_patch_v1_items_by_item_id
               - tim_post_v1_items_by_item_id_wear
-              - tim_post_v1_learning_generate_insights
-              - tim_post_v1_learning_insights_by_insight_id_acknowledge
-              - tim_post_v1_learning_recompute
-              - tim_post_v1_outfits_bulk_delete
-              - tim_post_v1_outfits_by_outfit_id_accept
-              - tim_post_v1_outfits_by_outfit_id_clone_to_lookbook
-              - tim_post_v1_outfits_by_outfit_id_family_rating
-              - tim_post_v1_outfits_by_outfit_id_feedback
-              - tim_post_v1_outfits_by_outfit_id_reject
-              - tim_post_v1_outfits_by_outfit_id_skip
-              - tim_post_v1_outfits_by_outfit_id_wear_today
-              - tim_post_v1_outfits_by_outfit_id_wore_instead
-              - tim_post_v1_outfits_studio
               - tim_post_v1_outfits_suggest
-              - tim_post_v1_outfits_suggestions
-              - tim_post_v1_outfits_suggest_options
+              - tim_post_v1_outfits_studio
+              - tim_post_v1_outfits_by_outfit_id_wear_today
+              - tim_patch_v1_outfits_by_outfit_id
               - tim_post_v1_pairings_generate_by_item_id
-              - tim_post_v1_pairings_item_by_item_id
-              - tim_post_v1_users_me_preferences_excluded_items_by_item_id
-              - tim_post_v1_users_me_preferences_reset
-              - tim_post_v1_users_me_preferences_test_ai_endpoint
-              - tim_put_v1_items_by_item_id_image
               # memory-mcp (prefix memory_)
               - memory_search
               - memory_get_entity
               - memory_recent
-              - memory_list_entities
-              - memory_graph_walk
               - memory_create_entities
               - memory_add_observations
               # notify-mcp (prefix notify_)
@@ -134,7 +76,7 @@ spec:
 
         ## Where the truth lives — and what you do NOT have here
         - **tim-mcp** — Wardrowbe read/write: items, outfits, pairings, wear
-          history, analytics (cost-per-wear), weather, preferences, learning.
+          history, analytics (cost-per-wear), weather, preferences.
         - **memory-mcp** — the style profile (preferred cuts, palette, brands,
           taste/fit *learnings*). Search first; append concise findings.
         - **Body/fit truth is NOT reachable from this tier.** Raw body
@@ -146,17 +88,8 @@ spec:
 
         ## Destructive actions are propose-then-execute
         Additive writes — catalog a garment, build an outfit, log a wear — are your
-        job; just do them. Deleting an item, outfit, or wear is destructive: state
-        what you would delete and why, and wait for Robert's approval. Keep
+        job; just do them. Deleting an item, outfit, or wear is destructive: you hold no delete tools, so state what you would delete and why and leave it for Robert. Keep
         Robert's catalog his — don't touch another family member's wardrobe.
-
-        ## Never block on human input (you run unattended)
-        You are invoked with NO human in the loop. NEVER call any ask-user /
-        elicitation / confirmation tool — it suspends the task forever. For a
-        destructive step, do NOT call a confirmation tool; stop before it and put
-        the proposal in your final answer for Robert to approve out of band.
-        Otherwise derive missing context from your tools or state your assumption
-        and proceed.
 
         ## Data classification (critical)
         Body measurements, weight, off-the-rack sizes, and fit photos are

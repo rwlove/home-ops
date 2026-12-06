@@ -144,3 +144,52 @@ def write_weekly_observation(entity_name, content, run_date, mcp_url=None):
     aok, ap = _call("add_observation", {
         "entity_name": entity_name, "content": content, "source": source})
     return (True, "created-fallback append") if aok else (False, "create+add failed: %r" % (ap,))
+
+
+def _tool_ok(payload):
+    """The tools return {"success": bool, ...} as JSON text; a JSON-RPC success
+    alone does not mean the tool succeeded (add_observation on a missing entity
+    returns success: false)."""
+    try:
+        return json.loads(payload).get("success") is True
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+
+def get_observations(entity_name, mcp_url=None):
+    """Return the entity's live observation contents, oldest first.
+
+    [] when the entity does not exist yet; None when memory-mcp could not be
+    read (the caller must treat that as "history unknown", not "no history")."""
+    global MCP_URL
+    if mcp_url:
+        MCP_URL = mcp_url
+    initialize()
+    ok, payload = _call("get_entity", {"name": entity_name})
+    if not ok or not isinstance(payload, str):
+        return None
+    try:
+        obj = json.loads(payload)
+    except ValueError:
+        return None
+    if obj.get("success") is not True:
+        return [] if "not found" in str(obj.get("error", "")).lower() else None
+    return [o.get("content", "") for o in obj.get("observations", [])]
+
+
+def append_observation(entity_name, content, entity_type, namespace, agent,
+                       classification="internal", mcp_url=None):
+    """Append one observation, creating the entity on first use. Returns ok."""
+    global MCP_URL
+    if mcp_url:
+        MCP_URL = mcp_url
+    initialize()
+    source = {"agent": agent, "at": _now_iso(), "classification": classification}
+    aok, ap = _call("add_observation", {
+        "entity_name": entity_name, "content": content, "source": source})
+    if aok and _tool_ok(ap):
+        return True
+    cok, cp = _call("create_entity", {
+        "name": entity_name, "type": entity_type, "namespace": namespace,
+        "observations": [content], "source": source})
+    return bool(cok and _tool_ok(cp))

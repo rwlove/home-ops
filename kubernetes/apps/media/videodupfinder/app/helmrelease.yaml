@@ -15,8 +15,12 @@ spec:
       videodupfinder:
         pod:
           securityContext:
-            fsGroup: 1000
-            fsGroupChangePolicy: OnRootMismatch
+            # No fsGroup: the only volume is the NFS library, which must keep
+            # its media-group ownership. Join that group instead (setgid,
+            # group-writable dirs) so binning can rename files and rewrite
+            # symlinks.
+            supplementalGroups:
+              - 1001
         annotations:
           reloader.stakater.com/auto: "true"
 
@@ -36,11 +40,12 @@ spec:
           app:
             image:
               repository: ghcr.io/rwlove/videodupfinder
-              tag: v0.3-8@sha256:fca2f1f53db1f69d53a8f41aa433891603664999c09c58d2effb354d61c2b8cb
+              tag: v0.4@sha256:78381e6c2a2a6f0ba4c4a1055813e41f15caf7907b00bae21c46f10512e1055e
 
             env:
               VIDEODUPFINDER_BIN_DIR: /mnt/scan/.videodupfinder-bin
               VIDEODUPFINDER_LOG_FORMAT: json
+              VIDEODUPFINDER_SCAN_WORKERS: "3"
               VIDEODUPFINDER_LISTEN_ADDR: ":8000"
 
             envFrom: *envFrom
@@ -109,8 +114,8 @@ spec:
         type: persistentVolumeClaim
         existingClaim: videodupfinder-scan-pvc
         globalMounts:
-          # Read-only enforces "no changes on disk unless approved by the user".
-          # Flip to false (or remove this line) when you're ready to act on
-          # findings — bin/restore won't work until you do.
+          # Writable: bin/restore rename files within this filesystem (the
+          # bin is a hidden dir inside it) and repoint symlinks. Nothing
+          # changes on disk except through an explicit click in the UI.
           - path: /mnt/scan
-            readOnly: true
+            readOnly: false

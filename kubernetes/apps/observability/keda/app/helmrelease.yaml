@@ -1,0 +1,66 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fluxcd-community/flux2-schemas/main/helmrelease-helm-v2.json
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: keda
+spec:
+  chart:
+    spec:
+      chart: keda
+      sourceRef:
+        kind: HelmRepository
+        name: kedacore
+      version: 2.21.1
+  interval: 30m
+  install:
+    crds: CreateReplace
+    remediation:
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+    cleanupOnFail: true
+    remediation:
+      retries: 3
+  # https://github.com/kedacore/charts/blob/main/keda/values.yaml
+  values:
+    # Why KEDA and not an HPA with minReplicas: 0: HPAScaleToZero is Alpha
+    # (default off) through Kubernetes 1.36 and Beta/on only from 1.37; this
+    # cluster is 1.36 with no gate set. KEDA does 0<->1 itself and only
+    # hands 1..N to a plain HPA, so no control-plane change is needed.
+    # See docs/src/zeroscaler.md.
+    crds:
+      install: true
+    # The admission webhooks only pre-validate ScaledObjects (e.g. two
+    # ScaledObjects on one target). Dropping them removes a pod and a
+    # kube-apiserver -> webhook network hole; the operator still reconciles.
+    webhooks:
+      enabled: false
+    operator:
+      replicaCount: 1
+    metricsServer:
+      replicaCount: 1
+    image:
+      pullPolicy: IfNotPresent
+    resources:
+      operator:
+        requests:
+          cpu: 25m
+          memory: 96Mi
+        limits:
+          memory: 256Mi
+      metricServer:
+        requests:
+          cpu: 25m
+          memory: 64Mi
+        limits:
+          memory: 256Mi
+    prometheus:
+      operator:
+        enabled: true
+        serviceMonitor:
+          enabled: true
+      metricServer:
+        enabled: true
+        serviceMonitor:
+          enabled: true

@@ -25,6 +25,7 @@ For named recurring failure modes with a documented root cause see
 | `kube-state-metrics` | Cluster object-state metrics (pods, deployments, PVCs, …) | `kubernetes/apps/observability/kube-state-metrics/` |
 | `silence-operator` | GitOps-managed Alertmanager silences | `kubernetes/apps/observability/silence-operator/` |
 | `blackbox-exporter` | ICMP / TCP / HTTP / custom-module probes | `kubernetes/apps/observability/exporters/blackbox-exporter/` |
+| KEDA | Scales opted-in apps to 0 while their NFS server is down (see [zeroscaler.md](zeroscaler.md)) | `kubernetes/apps/observability/keda/` |
 
 Retention and durability, for reference when triaging "why is this data
 gone":

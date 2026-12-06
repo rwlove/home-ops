@@ -1,0 +1,22 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fluxcd-community/flux2-schemas/main/kustomization-kustomize-v1.json
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: &app keda
+spec:
+  commonMetadata:
+    labels:
+      app.kubernetes.io/name: *app
+  targetNamespace: observability
+  path: ./kubernetes/apps/observability/keda/app
+  interval: 30m
+  # Hard edge on purpose (flux.dependencies.md): KEDA is a platform provider.
+  # It ships the ScaledObject CRD and the external.metrics.k8s.io APIService
+  # that zeroscaler consumers (the `zeroscaler` component) cannot be applied
+  # or admitted without.
+  timeout: 10m
+  wait: true
+  dependsOn:
+    - name: prometheus-operator-crds
+      namespace: observability

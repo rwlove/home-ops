@@ -30,7 +30,7 @@ The load-bearing design points:
 
 ## Workflows
 
-20 CronJobs today (`cronjob-*.yaml`; the files are authoritative for exact
+22 CronJobs today (`cronjob-*.yaml`; the files are authoritative for exact
 schedules). They fall into three groups:
 
 **Operator triage / doer** — per-domain health surfacing and remediation
@@ -54,6 +54,15 @@ persona):
   than 2x off `upsAdvBatteryRunTimeRemaining / 6000` minutes is replaced with the
   live values. Tests: `cd resources && PYTHONPATH=. python3 -m unittest
   test_infra_verify`.
+- `cypher-posture-digest` — weekly (Mon 07:30 ET) problems-only security
+  posture digest from the read-only `cypher` agent: certificates expiring in
+  under 21 days or not Ready, ExternalSecrets not synced, and long-open
+  dependency PRs that bump a security boundary. Delivered by `triage_run.py`
+  (`ALL CLEAR` -> silent). Ships suspended until a manual run is verified.
+- `ledger-inbox-triage` — weekly (Sun 18:00 ET) propose-only Paperless inbox
+  triage from the read-only `ledger` agent: proposed correspondent / type / tags
+  from existing values plus duplicate flags, by opaque document ID. The agent has
+  no write tool; Robert or the interactive ledger applies. Ships suspended.
 - `ml-triage` / `ml-doer`
 - `network-triage` — a claimed flow-table / conntrack / BPF-map exhaustion is
   checked against Prometheus (CT/NAT map pressure, Hubble lost events

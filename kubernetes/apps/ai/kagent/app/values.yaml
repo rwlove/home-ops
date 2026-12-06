@@ -51,11 +51,24 @@ config:
     readWrite:
       role: kagent_readwrite
     schema: kagent
-  # Vikunja #96 diagnostic (REVERT after diagnosis): raise controller log level to
-  # debug to capture the mcp-gateway RemoteMCPServer reconcile (why discoveredTools
-  # froze at 245 vs the broker's live 320).
   logging:
     level: info
+  # Every agent here runs unattended (A2A cron runs, e2e probes) and is
+  # read-only/propose-only, so the runtime's built-in tools are dead weight or a
+  # hazard:
+  #   - disableAskUser: an ask_user call suspends the task INPUT_REQUIRED and the
+  #     run dies with no output. Enforced here instead of the per-prompt
+  #     "never block on human input" section 18 of 19 agents used to carry.
+  #     Covers Shared subagents too (chart comment).
+  #   - disableBash / disableFileSearch: no agent uses them (all tools come from
+  #     kagent-tools + the mcp-gateway); dropping them shrinks every agent's tool
+  #     list and its sandbox surface.
+  # Helm deep-merges this over the chart's runtimeDefaults (cpu/memory kept).
+  runtimeDefaults:
+    builtinTools:
+      disableAskUser: true
+      disableBash: true
+      disableFileSearch: true
   # Idle-session expiry (controller ExpirationWorker). Every A2A cron run and
   # e2e-watchdog probe opens a fresh Session; the chart default (7d) holds ~500.
   # 48h keeps a post-mortem window for failed runs while bounding the backlog.

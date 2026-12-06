@@ -43,6 +43,14 @@ Chart version **1.0.1** (pinned, CRDs + controller; Renovate bumps the
   `observability-agent` / `promql-agent` / `cilium-*` / bundled `grafana-mcp`
   subcharts; the fleet is the in-repo `Agent` CRDs instead, and operator agents
   consume the shared `mcp-system/grafana-mcp` through the gateway.
+- **Unattended by construction.** `config.runtimeDefaults.builtinTools` disables
+  the runtime's `ask_user`, bash, and file-search tools fleet-wide, so an agent
+  can't suspend a cron run waiting for a human. Prompts don't need to repeat it.
+- **Non-streaming model calls.** Every `ModelConfig` sets `stream: false`:
+  streaming persists the task to Postgres once per chunk (kagent#3328) and
+  nothing consumes the token stream.
+- **Compaction at 85k tokens** (`harness-kagent.yaml`), below the 131k vLLM
+  window, leaving headroom for reasoning tokens and the next tool result.
 - **Sessions expire after 48h idle.** Every A2A cron run and e2e-watchdog probe
   opens a fresh Session; the controller's built-in expiration worker
   (`config.sessions.idleTtl`, chart default 7d) deletes them, so clients never

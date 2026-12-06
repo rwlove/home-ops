@@ -9,58 +9,16 @@
 # federated ~940-tool catalog down to the `kagent` MCPVirtualServer
 # (mcp-system/kagent) so controller discovery stays small.
 #
-# Migration has since moved past Step A: all 21 agents now reference this
-# RemoteMCPServer (the per-backend direct dials were retired in the Phase
-# 2/4 migration PRs). The "additive, no agent references it yet" framing
-# above is stale — left as-is for history; see git log for the migration
-# sequence.
+# Every Agent in this app references this RemoteMCPServer; the per-backend
+# direct RemoteMCPServers were retired in the gateway migration.
 #
-# status.discoveredTools forced to re-sync 2026-11-14 (Vikunja #96): the
-# controller's cached tool catalog froze at 245 tools from the one-time
-# discovery snapshot at 2026-11-11T14:37:10Z — ~2h before the
-# healthrw-tools/health-tools MCPServerRegistrations existed, and never
-# advanced across 5 later MCPVirtualServer generation bumps (now at 320
-# declared tools). A live stateful handshake direct to the broker proves
-# health_rw_upsert_weight resolves and executes correctly — the broker,
-# virtualserver scope, and backend are fine; only the controller's cached
-# view is stale. A kagent-controller pod restart does NOT clear this: this
-# object's metadata.generation and status.conditions[0].observedGeneration
-# were both already 1 before the restart (confirmed live), and `generation`
-# only increments on a spec-field write (core apiserver behavior for any
-# CRD with the status subresource, independent of kagent's own code) — a
-# bare restart re-reads the same already-"observed" generation and skips
-# re-discovery. This description edit is a real (if cosmetic) spec change
-# to advance generation to 2 and force the controller's reconcile loop to
-# treat this object as needing fresh work, matching the explicit
-# observedGeneration-gated condition pattern already present in this CRD's
-# status schema.
-#
-# RECURRED 2026-11-16 (home-ops #15962/#15975/#15976 live verification):
-# status.discoveredTools had frozen AGAIN, this time at 321 tools since
-# 2026-11-14T21:11:50Z — the timestamp of the ABOVE fix's own one-time
-# re-sync — and never advanced across the vikunja-mcp federation
-# (MCPVirtualServer now at 326 declared tools). Proof this is the SAME
-# bug, not a new one: a direct stateful handshake to the broker resolves
-# and executes `vikunja_get_v1_projects` correctly in <100ms; the `radar`
-# Agent's live toolset (confirmed via a diagnostic invoke_agent call) was
-# missing all 5 vikunja_* tools despite them being declared in its
-# spec.template.inline.tools, while calendar_list_events/github_* (present
-# in the stale 321-tool snapshot) resolved fine — exactly the
-# intersection-with-the-stale-cache pattern, not a broker/network/auth
-# fault. **This is a one-time fix, not a durable one**: the 2026-11-14
-# re-sync ran exactly once and froze again on the very next backend
-# addition. A periodic or event-driven re-sync (ideally an upstream kagent
-# fix so RemoteMCPServer discovery tracks the live MCPVirtualServer
-# instead of a one-shot snapshot) is the real remediation — tracked
-# separately, not attempted here. Bumping generation again (to 3) for the
-# immediate unblock.
-#
-# NO LONGER FROZEN (observed 2026-12-04): the controller now re-discovers on
-# its own. When netbox-mcp was OOMKilled, discoveredTools dropped 328 -> 324
-# (its 4 netbox_* tools) and was back at 328 within 15 min of the backend's
-# return, with no spec change (generation still 1). So a shortfall right
-# after a backend outage or addition is normal lag. Bump spec.description
-# only if it persists across several mcp-conformance runs (Check C, #16697).
+# status.discoveredTools: the controller re-discovers on its own. A shortfall
+# right after a backend outage or addition is normal lag (observed 2026-12-04:
+# 328 -> 324 when one backend was OOMKilled, back to 328 within 15 min with no
+# spec change). Two 2026-11 freezes (Vikunja #96, home-ops #15962) were cleared
+# by editing spec.description to bump metadata.generation; a controller restart
+# alone does not re-discover. Do that only if a shortfall persists across
+# several mcp-conformance runs (Check C, #16697).
 apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata:
@@ -69,11 +27,6 @@ spec:
   description: >-
     Kuadrant mcp-gateway broker (federated MCP catalog), scoped to the kagent
     MCPVirtualServer. Authelia-bearer auth via the enforced hostname.
-    status.discoveredTools re-sync forced 2026-11-14 (Vikunja #96), then
-    forced AGAIN 2026-11-16 (home-ops #15962/#15975/#15976 vikunja-mcp
-    federation) after it refroze at 321 tools — see the comment above this
-    object for why a restart alone did not do this, and why this is a
-    recurring one-time-only fix, not a durable one.
   protocol: STREAMABLE_HTTP
   url: https://mcp.${SECRET_DOMAIN}/mcp/stateful
   timeout: 30s

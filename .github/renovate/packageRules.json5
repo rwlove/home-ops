@@ -57,12 +57,27 @@
     },
     {
       // The CNPG ClusterImageCatalogs carry `image:` keys, which the built-in
-      // kubernetes manager would also detect (and digest-pin) alongside the
-      // custom regex managers in customManagers.json5 that own them. Turn the
-      // built-in off for that directory: one detector, one set of caps/rules.
+      // kubernetes AND helm-values managers would also detect (and digest-pin)
+      // alongside the custom regex managers in customManagers.json5 that own
+      // them. Turn the built-ins off for that directory: one detector, one set
+      // of caps/rules. (helm-values was missed at first; the first live run
+      // after #16786 showed it detecting all three catalogs.)
       "description": "CNPG image catalogs: tracked by the custom regex managers only",
-      "matchManagers": ["kubernetes"],
+      "matchManagers": ["kubernetes", "helm-values"],
       "matchFileNames": ["kubernetes/apps/databases/cloudnative-pg/catalog/**"],
+      "enabled": false
+    },
+    {
+      // The github-actions manager reads zizmor-action's `with.version` input
+      // as the docker image ghcr.io/zizmorcore/zizmor and tries to digest-pin
+      // it. An action input takes a version, not a digest, so every run
+      // logged "Error updating branch: update failure". The version is
+      // already tracked by the `# renovate: datasource=pypi depName=zizmor`
+      // annotation in lint.yaml; keep that one detector.
+      "description": "zizmor: version tracked via the pypi annotation, not the action input",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["uses-with"],
+      "matchPackageNames": ["ghcr.io/zizmorcore/zizmor"],
       "enabled": false
     },
     {

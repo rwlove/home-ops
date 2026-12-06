@@ -47,6 +47,29 @@ spec:
           for: 10m
           labels:
             severity: warning
+        # Every cluster runs quorum sync replication with dataDurability:
+        # preferred (docs/src/cnpg_operations.md). If no standby is healthy the
+        # primary drops to async on its own and writes keep going, so an
+        # acknowledged commit is no longer guaranteed to survive a failover.
+        # Nothing else surfaces that state. Scoped to primaries
+        # (in_recovery == 0): standbys always report 0 observed sync replicas.
+        # No `expected > 0` guard: in preferred mode the expected count can
+        # shrink to 0 exactly when the standbys are gone, which would mask
+        # the condition. for: 30m sits well above a replica restart, a
+        # switchover or a node drain; a 7d replay of "primary with 0
+        # streaming standbys" (incl. the 2026-12-06 network outage) peaked
+        # at 15 min/day on one cluster.
+        - alert: CNPGNoSyncStandby
+          annotations:
+            description: Primary {{ $labels.pod }} has had no synchronous standby for 30 minutes; commits are async and a failover could lose acknowledged writes.
+            summary: CNPG cluster has fallen back to async replication.
+          expr: |-
+            (cnpg_collector_sync_replicas{value="observed"} == 0)
+            and on(namespace, pod)
+            (cnpg_pg_replication_in_recovery == 0)
+          for: 30m
+          labels:
+            severity: warning
         # Fires while archiving is failing now: the last failure is newer
         # than the last successful archive. Both gauges are timestamps, so a
         # pod restart re-emitting them doesn't false-fire (the delta()[5m]

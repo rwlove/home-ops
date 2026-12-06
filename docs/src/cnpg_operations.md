@@ -183,6 +183,12 @@ instance-manager rewrites it on its own whenever a standby goes
 unhealthy/healthy, so `SHOW synchronous_standby_names;` on the primary
 reflects live replica health, not a static string.
 
+That async fallback is what the `CNPGNoSyncStandby` alert (warning, `for:
+30m`) catches: a primary reporting zero synchronous standbys. A replica
+restart, switchover or node drain stays under the window. When it fires,
+`kubectl cnpg -n databases status postgres-<app>` shows why the standbys
+are missing or not streaming.
+
 ### Unplanned failover
 
 If the primary pod or its node dies outright, the operator promotes

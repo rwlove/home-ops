@@ -3187,6 +3187,11 @@ reloads the config, it does not restart pods or switch over. The
 instance-manager rewrites it on its own whenever a standby goes
 unhealthy/healthy, so <code>SHOW synchronous_standby_names;</code> on the primary
 reflects live replica health, not a static string.</p>
+<p>That async fallback is what the <code>CNPGNoSyncStandby</code> alert (warning, <code>for:
+30m</code>) catches: a primary reporting zero synchronous standbys. A replica
+restart, switchover or node drain stays under the window. When it fires,
+<code>kubectl cnpg -n databases status postgres-&lt;app&gt;</code> shows why the standbys
+are missing or not streaming.</p>
 <h3 id="unplanned-failover">Unplanned failover<a class="headerlink" href="#unplanned-failover" title="Permanent link">&para;</a></h3>
 <p>If the primary pod or its node dies outright, the operator promotes
 the most-caught-up standby automatically — no action needed on your

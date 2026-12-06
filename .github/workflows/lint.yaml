@@ -220,12 +220,42 @@ jobs:
       shell: bash
       run: tools/lint-subpath-key-removal.py --base HEAD^1 --head HEAD
 
+  zizmor:
+    name: zizmor
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'arc-runner-set-home-ops' || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    # zizmor-action fetches its wheel with `python3 -m pip`, which the ARC
+    # runner image's system Python lacks.
+    - name: Setup Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: 3.15.x
+
+    # Audits every workflow (not only changed ones) for template injection,
+    # over-broad tokens and credential persistence. That matters more here
+    # than on hosted runners: same-repo PRs run on the in-cluster ARC set.
+    # SARIF upload is off; findings fail this job and roll up into the
+    # required "Lint successful" gate.
+    - name: Run zizmor
+      uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+      with:
+        advanced-security: false
+        # renovate: datasource=pypi depName=zizmor
+        version: 1.33.1
+
   lint_success:
     needs:
     - actionlint
     - yamllint
     - markdownlint
     - repo-lints
+    - zizmor
     if: ${{ !cancelled() }}
     name: Lint successful
     runs-on: ubuntu-latest

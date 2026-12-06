@@ -3053,7 +3053,7 @@ deviate from the fleet.</p>
 <p>Almost every cluster runs 3 instances (1 primary + 2 async standbys)
 on PostgreSQL 17.11 (stock <code>ghcr.io/cloudnative-pg/postgresql:17.11</code>,
 25 clusters). Two image families sit outside that stock image, and
-you should check the live <code>imageName</code> before planning a coordinated
+you should check the live <code>status.image</code> before planning a coordinated
 bump: <code>postgres-adventurelog</code> runs <code>cloudnative-pg/postgis</code> (PostGIS
 3.7.0, <code>18.7-3.7.0-standard-bookworm</code>), and <code>postgres-immich</code>,
 <code>postgres-khoj</code> and <code>postgres-langgraph-memory</code> run
@@ -3238,6 +3238,7 @@ and system ID, so post-upgrade WAL and base backups land under a new
 <li><strong>They restore only onto a PG17 image.</strong> A physical (Barman) archive is
   bound to its major version. To use one, recover into a <em>new</em> cluster
   with <code>imageName: ghcr.io/cloudnative-pg/postgresql:17.x-standard-trixie</code>
+  (an explicit <code>imageName</code> is fine for a one-off recovery cluster)
   and <code>externalClusters.source.serverName</code> set to the old prefix. It will
   not restore onto a PG18 image; going forward from PG17 data means
   restoring on 17 and re-running the major upgrade.</li>
@@ -3327,14 +3328,28 @@ is your current recovery floor; anything older has already been
 pruned from Garage by the <code>ObjectStore</code>'s retention policy.</p>
 <h2 id="lifecycle-operations">Lifecycle operations<a class="headerlink" href="#lifecycle-operations" title="Permanent link">&para;</a></h2>
 <h3 id="minor-version-image-bumps">Minor-version image bumps<a class="headerlink" href="#minor-version-image-bumps" title="Permanent link">&para;</a></h3>
-<p>Every cluster's <code>spec.imageName</code> is pinned explicitly in its
-<code>cluster.yaml</code> — Renovate tracks these like any other image reference.
+<p>Engine images are pinned <strong>once per family and major</strong> in the
+<code>ClusterImageCatalog</code>s under
+<code>kubernetes/apps/databases/cloudnative-pg/catalog/</code> (<code>postgresql</code>,
+<code>postgis</code>, <code>vectorchord</code>; delivered by the <code>cloudnative-pg-catalog</code> Flux
+Kustomization). Every <code>cluster.yaml</code> references one with
+<code>spec.imageCatalogRef: {apiGroup: postgresql.cnpg.io, kind:
+ClusterImageCatalog, name: &lt;family&gt;, major: 18}</code> instead of <code>imageName</code>.
+CNPG resolves the catalog entry to <code>status.image</code> and rolls a pod only
+when that string differs from the pod's image, so a catalog edit rolls
+<strong>every</strong> cluster on that family at once — the same fleet-wide blast
+radius as the old grouped Renovate PR; merge it in a chosen window.
+Bundled images only (PostGIS, VectorChord): image-volume extensions are
+not used. A per-cluster staged major upgrade is <code>imageCatalogRef.major</code>
+(add the new major's entry to the catalog first). Renovate tracks the
+catalog <code>image:</code> lines through the custom managers in
+<code>.github/renovate/customManagers.json5</code>.
 <code>primaryUpdateStrategy: unsupervised</code> (set fleet-wide) means once you
 merge a bump, the operator rolls it out on its own schedule without
 waiting for a manual unlock: standbys first, then a switchover to
 apply the new image to the last (former-primary) instance. Expect one
 short primary-switchover blip per bump, not a hard outage.</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="c1"># After merging a Renovate/manual imageName bump, watch the rollout</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="c1"># After merging a Renovate/manual catalog image bump, watch the rollout</span>
 </span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>cnpg.io/cluster<span class="o">=</span>postgres-&lt;app&gt;<span class="w"> </span>-w
 </span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a>
 </span><span id="__span-11-4"><a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="c1"># Confirm the new version landed on every instance</span>
@@ -3358,7 +3373,7 @@ database that has them and <code>REINDEX</code> every vchordrq index (an old ind
 errors <code>bad version number ... please use REINDEX</code> until rebuilt; Immich:
 <code>REINDEX INDEX face_index; REINDEX INDEX clip_index</code>, ~1 min). A PostGIS
 bump needs <code>SELECT postgis_extensions_upgrade()</code>. Check each
-<code>cluster.yaml</code>'s current <code>imageName</code>, don't copy a version string
+catalog's current <code>image</code>, don't copy a version string
 across all clusters blind.</p>
 <p><strong>Major-version bumps</strong> (e.g. 16→17) <em>are</em> supported as a declarative
 in-place upgrade on this operator (CNPG ≥1.26; fleet is on 1.30): bump
@@ -3374,7 +3389,7 @@ target image. In the same change, bump the Barman <code>serverName</code> so the
 reset post-upgrade timeline can't collide with the pre-upgrade archive,
 then seed a fresh base backup immediately after (pre-upgrade backups
 can't do cross-major PITR) and run <code>ANALYZE</code>. Rollback: revert
-<code>imageName</code>; the operator discards the failed job and restarts on the
+<code>imageCatalogRef.major</code>; the operator discards the failed job and restarts on the
 old major — no data is modified on failure. <code>postgres-nametag</code> was
 taken 16→17 this way (now on 17.11 with the rest of the stock fleet).</p>
 <h3 id="onboarding-a-new-cluster--seed-the-first-backup">Onboarding a new cluster — seed the first backup<a class="headerlink" href="#onboarding-a-new-cluster--seed-the-first-backup" title="Permanent link">&para;</a></h3>
@@ -3487,7 +3502,7 @@ above.</p>
 <li>The PostGIS (<code>postgres-adventurelog</code>) and VectorChord
   (<code>postgres-immich</code>, <code>postgres-khoj</code>, <code>postgres-langgraph-memory</code>)
   clusters are off the stock <code>cloudnative-pg/postgresql</code> image — verify
-  the live <code>imageName</code> before a coordinated bump. Immich accepts
+  the live <code>status.image</code> before a coordinated bump. Immich accepts
   PostgreSQL &gt;= 14 &lt; 20 and VectorChord &gt;= 0.3 &lt; 2.0
   (docs.immich.app/administration/postgres-standalone); <code>immich-admin
   schema-check</code> may report false drift for two trigger functions when an

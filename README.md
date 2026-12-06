@@ -16,8 +16,8 @@ _Production-grade Kubernetes for a household._
 
 <br/>
 
-![apps](https://img.shields.io/badge/apps-226-blue?style=for-the-badge)
-![helmreleases](https://img.shields.io/badge/HelmReleases-218-326CE5?style=for-the-badge&logo=helm&logoColor=white)
+![apps](https://img.shields.io/badge/apps-227-blue?style=for-the-badge)
+![helmreleases](https://img.shields.io/badge/HelmReleases-219-326CE5?style=for-the-badge&logo=helm&logoColor=white)
 ![nodes](https://img.shields.io/badge/k8s_nodes-11-326CE5?style=for-the-badge&logo=kubernetes&logoColor=white)
 ![cnpg](https://img.shields.io/badge/Postgres_clusters-29-336791?style=for-the-badge&logo=postgresql&logoColor=white)
 ![secrets](https://img.shields.io/badge/secrets-79-0572EC?style=for-the-badge&logo=1password&logoColor=white)
@@ -209,6 +209,7 @@ Worker nodes attach to **iot** and **sec** VLANs via Multus for direct camera an
 | **Grafana** | Dashboards + alerting UI |
 | **kube-state-metrics / kube-ops-view** | Cluster state & visualization |
 | **Goldilocks** | VPA-driven resource right-sizing recommendations |
+| **Karma** | Read-only Alertmanager dashboard UI (silences stay declarative) |
 | **Kromgo** | Prometheus → Glance dashboard bridge |
 | **Netdata** | Per-node real-time metrics |
 | **network-ups-tools (NUT)** | UPS monitoring & graceful shutdown |

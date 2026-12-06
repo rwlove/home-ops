@@ -1,0 +1,37 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.envoyproxy.io/securitypolicy_v1alpha1.json
+#
+# Gate this route at the gateway via Authelia's ext-authz endpoint (same
+# pattern as kube-ops-view, #12767). Cross-namespace backendRef is permitted
+# by the ReferenceGrant in kubernetes/apps/auth/authelia/app/referencegrant.yaml.
+# The karma domain must also be listed in the Authelia access_control rules
+# (default policy is deny).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: karma-extauth
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: karma
+  extAuth:
+    # Deny when Authelia is unreachable rather than exposing the UI.
+    failOpen: false
+    headersToExtAuth:
+      - accept
+      - cookie
+      - authorization
+      - proxy-authorization
+      - x-forwarded-proto
+    http:
+      backendRefs:
+        - name: authelia
+          namespace: auth
+          port: 9091
+      path: /api/authz/ext-authz/
+      headersToBackend:
+        - Remote-User
+        - Remote-Groups
+        - Remote-Name
+        - Remote-Email

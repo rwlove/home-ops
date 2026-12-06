@@ -153,16 +153,20 @@ missing, controller error, clipped turn) the reply is sent as before. Tests:
 `cd resources && PYTHONPATH=. python3 -m unittest test_triage_run`.
 
 **Transient recheck** (opt-in per cron with `RECHECK_DELAY_SECONDS`; on for
-`observability-triage` only so far). kagent has no scheduler, so the runner
+all six domain triage crons, 900 s, each with `PROM_URL` set). kagent has no scheduler, so the runner
 waits instead of the agent. The contract lets the agent list a possibly
 transient item (rollout in progress, a restarting pod, one failed run, an alert
 that just started firing) under `RECHECK:` as `- [key] description and fix`.
 `resources/recheck.py` splits that section off, records each item as `flagged`
 on the memory-mcp entity `triage-recheck-<agent>`, and sleeps the delay. An
-item that names a Prometheus alert (`<namespace>/<AlertName>`, optionally with
-an `-<instance>` suffix) is then answered from live `ALERTS` when the cron sets
-`PROM_URL`: no firing series in that namespace is cleared, a firing one is
-present. Only the remaining items go back to the agent (fresh session):
+item that names a Prometheus alert is then answered from live `ALERTS` when the
+cron sets `PROM_URL`: no firing series in that namespace is cleared, a firing
+one is present. The alert is taken from the key (`<namespace>/<AlertName>`,
+optionally with an `-<instance>` suffix) or, for a component key such as
+`[kube-system/etcd]`, from up to four camelCase words in the description
+(scoped to the key's namespace, if any). Prometheus decides which words are
+alerts: a word with no `ALERTS` series in 6 h is ignored, and any firing one
+makes the item present. Only the remaining items go back to the agent (fresh session):
 `[key] STILL PRESENT` or `[key] CLEARED`. On 2026-12-06 an LLM re-check of
 three archiver alerts read pod logs until it overflowed the model's context, so
 named alerts no longer depend on the model. A `PROBLEM:` bullet naming the same
@@ -178,7 +182,7 @@ skipped and the re-check still runs. The log carries
 `RECHECK_RESULT cleared= present= recurring= inconclusive=`, and a run whose
 only items all cleared ends `TRIAGE_RESULT=cleared`. A cron that turns this on
 needs `activeDeadlineSeconds` raised by the delay plus one re-check call
-(observability: 3300). Tests:
+(all six: 3300). Tests:
 `cd resources && PYTHONPATH=. python3 -m unittest test_recheck`.
 
 **Concierge digests** — scheduled per-persona life-admin jobs:

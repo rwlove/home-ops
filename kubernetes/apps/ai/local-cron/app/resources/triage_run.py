@@ -557,11 +557,10 @@ def run_recheck(items, delay, per_call):
         verdicts, ask = {}, []
         query = _prom_query()
         for it in pending:
-            ref = recheck.alert_ref(it)
             v = None
-            if ref and query:
+            if query:
                 try:
-                    v = recheck.alert_verdict(ref, query)
+                    v = recheck.item_verdict(it, query)
                 except Exception as e:  # noqa: BLE001 -- fall back to the agent
                     log("recheck: alert query failed (%s)" % type(e).__name__)
             if v:

@@ -509,6 +509,14 @@ def _record(entity, key, kind, run):
         log("recheck: could not record %s for one item" % kind)
 
 
+def _prom_query():
+    """Instant-query callable for the recheck, or None without PROM_URL."""
+    url = os.environ.get("PROM_URL", "").rstrip("/")
+    if not url:
+        return None
+    return lambda expr: observability_verify._query(url, expr)
+
+
 def run_recheck(items, delay, per_call):
     """Record, wait, re-ask, and return (mail_lines, counts).
 
@@ -545,15 +553,38 @@ def run_recheck(items, delay, per_call):
         log("recheck: %d item(s) flagged possibly transient — re-checking in %ds"
             % (len(pending), delay))
         time.sleep(delay)
-        text, state, turn = a2a_client.call_agent_detail(
-            AGENT_URL, AGENT, recheck.recheck_prompt(pending, minutes),
-            budget=per_call, message_id="triage-cron-recheck")
-        if not text or is_non_english(text) or is_ungrounded(turn):
-            verdicts = {it["key"]: None for it in pending}
-            log("recheck: no usable re-check reply (state=%s) — treating all as "
-                "inconclusive; the next sweep covers a real problem" % state)
-        else:
-            verdicts = recheck.parse_verdicts(text, pending)
+        # Named alerts are answered from live ALERTS; only the rest are re-asked.
+        verdicts, ask = {}, []
+        query = _prom_query()
+        for it in pending:
+            ref = recheck.alert_ref(it)
+            v = None
+            if ref and query:
+                try:
+                    v = recheck.alert_verdict(ref, query)
+                except Exception as e:  # noqa: BLE001 -- fall back to the agent
+                    log("recheck: alert query failed (%s)" % type(e).__name__)
+            if v:
+                verdicts[it["key"]] = v
+            else:
+                ask.append(it)
+        if verdicts:
+            log("recheck: %d item(s) answered from live alert state"
+                % len(verdicts))
+        if ask:
+            text, state, turn = a2a_client.call_agent_detail(
+                AGENT_URL, AGENT, recheck.recheck_prompt(ask, minutes),
+                budget=per_call, message_id="triage-cron-recheck")
+            # A failed task can still carry narration text; only a completed,
+            # grounded, English reply is parsed.
+            if (state != "completed" or not text or is_non_english(text)
+                    or is_ungrounded(turn)):
+                verdicts.update({it["key"]: None for it in ask})
+                log("recheck: no usable re-check reply (state=%s) — treating %d "
+                    "item(s) as inconclusive; the next sweep covers a real problem"
+                    % (state, len(ask)))
+            else:
+                verdicts.update(recheck.parse_verdicts(text, ask))
         for it in pending:
             v = verdicts.get(it["key"])
             kind = v or "inconclusive"
@@ -715,6 +746,10 @@ def main():
                 # then any roster written as ordinary benign list items.
                 body = gate_body(problem_text)
                 rc_items = items
+                body, n_dup = recheck.drop_rechecked(body, items)
+                if n_dup:
+                    log("dropped %d PROBLEM item(s) also listed under RECHECK — "
+                        "the re-check decides those" % n_dup)
                 if is_empty_finding(body):
                     # Nothing but a roster under a bare tag → nothing actionable.
                     result = "allclear"

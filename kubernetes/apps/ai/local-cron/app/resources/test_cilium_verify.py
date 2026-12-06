@@ -1,7 +1,8 @@
 """Tests for cilium_verify.py -- run: python3 -m unittest test_cilium_verify
 
 Regression bodies are the two false network-triage pages of 2026-11-28 (Hubble
-observer ring buffer read as flow-table exhaustion).
+observer ring buffer read as flow-table exhaustion), the BGP-auth pages of
+2026-11-09/11-30, and the 2026-12-06 Omada switch CPU-spike page.
 """
 import os
 import unittest
@@ -158,6 +159,112 @@ class BgpAuth(unittest.TestCase):
         body = "PROBLEM:\n\n- Omada: admin password expires in 3 days."
         self.assertEqual(
             cilium_verify.suppress_false_bgp_auth(body, query=_bgp()), body)
+
+
+# The 2026-12-06 06:46 ET network-triage email (pre-scrub, so the mgmt IP is
+# still in the body; switch name and IP replaced with placeholders); the switch's 30m CPU average at that moment was 2.5%.
+LOAD_1206 = (
+    "PROBLEM:\n\n"
+    "**switch-a CPU spike** — The SG2008P at 192.0.2.3 shows 89% CPU "
+    "utilization (memory 53%). This is the only device in the Omada inventory "
+    "exceeding 80% on any resource and may be degrading control-plane "
+    "reachability to connected devices. Human-only: investigate switch "
+    "health, check for misconfigured STP/routing loops or traffic anomalies "
+    "on connected ports, and consider a scheduled reboot if no config change "
+    "explains the load."
+)
+
+
+def _load(cpu=2.5, mem=53.0, n=6.0, name="switch-a", ip="192.0.2.3",
+          extra=()):
+    devs = [(name, ip, cpu, mem, n)] + list(extra)
+
+    def q(expr):
+        idx = 2 if "cpu" in expr and "avg" in expr else (
+            3 if "mem" in expr else 4)
+        return [({"device_name": d[0], "device_ip": d[1]}, d[idx])
+                for d in devs]
+    return q
+
+
+class DeviceLoad(unittest.TestCase):
+    def test_queries_average_the_window(self):
+        self.assertIn("avg_over_time", cilium_verify.Q_LOAD_CPU)
+        self.assertIn("[30m]", cilium_verify.Q_LOAD_MEM)
+
+    def test_1206_email_fully_suppressed(self):
+        out = cilium_verify.suppress_false_device_load(LOAD_1206, query=_load())
+        self.assertNotIn("switch-a", out)
+        self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_named_by_ip_only(self):
+        body = ("PROBLEM:\n\n- The switch at 192.0.2.3 is at 91% CPU. "
+                "Propose: reboot it (human-only).")
+        out = cilium_verify.suppress_false_device_load(body, query=_load())
+        self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_claim_and_fix_dropped_rest_kept(self):
+        body = ("PROBLEM:\n\n**switch-a CPU at 89%**\n\n"
+                "**Proposed fix:** reboot switch-a.\n\n" + OMADA)
+        out = cilium_verify.suppress_false_device_load(body, query=_load())
+        self.assertNotIn("switch-a", out)
+        self.assertIn("AP offline", out)
+
+    def test_sustained_cpu_keeps_body(self):
+        self.assertEqual(cilium_verify.suppress_false_device_load(
+            LOAD_1206, query=_load(cpu=85.0)), LOAD_1206)
+
+    def test_sustained_memory_keeps_body(self):
+        self.assertEqual(cilium_verify.suppress_false_device_load(
+            LOAD_1206, query=_load(mem=92.0)), LOAD_1206)
+
+    def test_too_few_samples_keeps_body(self):
+        self.assertEqual(cilium_verify.suppress_false_device_load(
+            LOAD_1206, query=_load(n=2.0)), LOAD_1206)
+
+    def test_any_named_device_hot_keeps_chunk(self):
+        body = ("PROBLEM:\n\n- switch-a and switch-b both above 80% "
+                "CPU.")
+        q = _load(extra=[("switch-b", "192.0.2.61", 88.0, 40.0, 6.0)])
+        self.assertEqual(
+            cilium_verify.suppress_false_device_load(body, query=q), body)
+
+    def test_unknown_device_keeps_body(self):
+        body = "PROBLEM:\n\n- switch-z CPU spike to 95%."
+        self.assertEqual(
+            cilium_verify.suppress_false_device_load(body, query=_load()), body)
+
+    def test_ip_prefix_is_not_a_match(self):
+        body = "PROBLEM:\n\n- Device 192.0.2.30 CPU spike to 95%."
+        self.assertEqual(
+            cilium_verify.suppress_false_device_load(body, query=_load()), body)
+
+    def test_name_prefix_is_not_a_match(self):
+        body = "PROBLEM:\n\n- switch-a-2 CPU spike to 95%."
+        self.assertEqual(
+            cilium_verify.suppress_false_device_load(body, query=_load()), body)
+
+    def test_observed_symptom_never_dropped(self):
+        body = ("PROBLEM:\n\n- switch-a CPU at 89% and 3 cameras behind "
+                "it are unreachable.")
+        self.assertEqual(
+            cilium_verify.suppress_false_device_load(body, query=_load()), body)
+
+    def test_prom_failure_keeps_body(self):
+        def boom(expr):
+            raise OSError("unreachable")
+        self.assertEqual(cilium_verify.suppress_false_device_load(
+            LOAD_1206, query=boom), LOAD_1206)
+
+    def test_no_prom_url_keeps_body(self):
+        os.environ.pop("PROM_URL", None)
+        self.assertEqual(
+            cilium_verify.suppress_false_device_load(LOAD_1206), LOAD_1206)
+
+    def test_non_load_untouched(self):
+        body = "PROBLEM:\n\n" + OMADA
+        self.assertEqual(
+            cilium_verify.suppress_false_device_load(body, query=_load()), body)
 
 
 if __name__ == "__main__":

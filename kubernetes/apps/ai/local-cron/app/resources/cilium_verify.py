@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Deterministic backstops for the network-triage watcher: flow-table
-exhaustion claims (CILIUM_VERIFY_FLOWS) and BGP-authentication claims
-(CILIUM_VERIFY_BGP, at the bottom of this file).
+exhaustion claims (CILIUM_VERIFY_FLOWS), BGP-authentication claims
+(CILIUM_VERIFY_BGP) and Omada device CPU/memory claims (OMADA_VERIFY_LOAD),
+the latter two at the bottom of this file.
 
 Opt-in (CILIUM_VERIFY_FLOWS=true, set only on cronjob-network-triage.yaml):
 before the shared triage_run.py send-gate emails a PROBLEM body, any chunk that
@@ -243,4 +244,135 @@ def suppress_false_bgp_auth(body, log=None, query=None):
         if log:
             log("cilium-verify: BGP suppress failed (%s) -- passing body through "
                 "unchanged" % e)
+        return body
+
+
+# --- Omada device CPU/memory claims (OMADA_VERIFY_LOAD=true) ----------------
+#
+# Omada switch/AP management CPUs burst to 80-90% for a few minutes many times
+# a day and settle back (7d to 2026-12-06: the two 24-port switches spent ~10%
+# of the week above 80%, an 8-port one 2.7%; zero port errors, flaps or
+# alerts). The network-operator reads ONE live Omada sample, so it pages
+# whenever its run lands on a burst: 2026-12-06 06:46 ET "<switch> CPU spike
+# ... 89%" while that switch's 30m average was 2.5%.
+#
+# Ground truth: the omada-exporter series (5m scrape) for EVERY device the chunk
+# names, by `device_name` or `device_ip`, has >= LOAD_MIN_SAMPLES samples in the
+# window AND a window-average CPU and memory below LOAD_MAX_PCT. A sustained
+# overload still pages. A chunk naming no known device, a device without enough
+# samples, or a query failure keeps the chunk.
+LOAD_WINDOW = "30m"
+LOAD_MAX_PCT = 80.0
+LOAD_MIN_SAMPLES = 3
+
+_LOAD_SUBJECT = re.compile(r"(?i)\bcpu\b|\bmem(?:ory)?\b")
+_LOAD_HIGH = re.compile(
+    r"(?i)\d{2,3}(?:\.\d+)?[ \t]*%|spik|\bhigh\b|exceed|saturat|pegged|"
+    r"overload|elevated"
+)
+# A chunk that ALSO reports an observed fault is not purely a load claim -- a
+# calm 30m average does not disprove packet loss or a port fault -- so it is
+# never dropped here. (Advice like "check for loops" is not a symptom.)
+_LOAD_SYMPTOM = re.compile(
+    r"(?i)unreachable|packet[ \t-]*loss|\boffline\b|disconnect|\bflap|"
+    r"\bdown\b|loop[ \t]+detected|broadcast[ \t]+storm|\b(?:crc|port)[ \t]+"
+    r"errors?|discards"
+)
+Q_LOAD_CPU = "avg_over_time(omada_device_cpu_percentage[%s])" % LOAD_WINDOW
+Q_LOAD_MEM = "avg_over_time(omada_device_mem_percentage[%s])" % LOAD_WINDOW
+Q_LOAD_SAMPLES = (
+    "count_over_time(omada_device_cpu_percentage[%s])" % LOAD_WINDOW
+)
+
+
+def is_device_load_claim(chunk):
+    return bool(_LOAD_SUBJECT.search(chunk) and _LOAD_HIGH.search(chunk)
+                and not _LOAD_SYMPTOM.search(chunk))
+
+
+def _query_series(prom_url, expr, timeout=10):
+    """Instant query -> list of (labels, float) pairs."""
+    url = prom_url + "/api/v1/query?query=" + urllib.parse.quote(expr)
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        data = json.loads(r.read().decode("utf-8", "replace"))
+    if data.get("status") != "success":
+        raise ValueError("prometheus status=%r" % data.get("status"))
+    return [(s["metric"], float(s["value"][1]))
+            for s in data["data"]["result"]]
+
+
+def _device_load(q):
+    """{device_name: {"ip", "cpu", "mem", "n"}} from the omada-exporter."""
+    devs = {}
+    for key, expr in (("cpu", Q_LOAD_CPU), ("mem", Q_LOAD_MEM),
+                      ("n", Q_LOAD_SAMPLES)):
+        for labels, v in q(expr):
+            name = labels.get("device_name")
+            if not name:
+                continue
+            d = devs.setdefault(name, {"ip": labels.get("device_ip", "")})
+            d[key] = max(v, d.get(key, v))
+    return devs
+
+
+def _names_device(chunk, name, ip):
+    if re.search(r"(?i)(?<![\w-])%s(?![\w-])" % re.escape(name), chunk):
+        return True
+    return bool(ip) and bool(
+        re.search(r"(?<![\d.])%s(?!\.?\d)" % re.escape(ip), chunk))
+
+
+def _load_confirmed_calm(chunk, devs):
+    named = [(n, d) for n, d in devs.items()
+             if _names_device(chunk, n, d.get("ip", ""))]
+    return bool(named) and all(
+        d.get("n", 0) >= LOAD_MIN_SAMPLES
+        and d.get("cpu", LOAD_MAX_PCT) < LOAD_MAX_PCT
+        and d.get("mem", LOAD_MAX_PCT) < LOAD_MAX_PCT
+        for _, d in named)
+
+
+def suppress_false_device_load(body, log=None, query=None):
+    """Drop every chunk claiming high Omada device CPU/memory, plus the fix
+    chunk that follows it, when every device it names averaged below
+    LOAD_MAX_PCT over LOAD_WINDOW. On ANY failure the body is returned
+    UNCHANGED."""
+    try:
+        prom_url = os.environ.get("PROM_URL", "").rstrip("/")
+        if not prom_url and query is None:
+            return body
+        chunks = longhorn_verify._split_chunks(body)
+        if not any(is_device_load_claim(c) for c in chunks):
+            return body
+        q = query or (lambda expr: _query_series(prom_url, expr))
+        try:
+            devs = _device_load(q)
+        except Exception as e:  # noqa: BLE001 -- any fetch/parse failure: don't confirm
+            if log:
+                log("cilium-verify: prometheus omada load query failed (%s) "
+                    "-- not confirmed" % e)
+            return body
+
+        def is_false(c):
+            return is_device_load_claim(c) and _load_confirmed_calm(c, devs)
+
+        kept, dropped = _drop_claims(chunks, is_false)
+        if log:
+            named = sorted(n for n, d in devs.items()
+                           if any(_names_device(c, n, d.get("ip", ""))
+                                  for c in chunks if is_device_load_claim(c)))
+            log("cilium-verify: omada load avg(%s) %s -> dropped %d "
+                "claim/fix chunk(s)"
+                % (LOAD_WINDOW, ", ".join(
+                    "%s cpu=%.1f mem=%.1f n=%d"
+                    % (n, devs[n].get("cpu", -1), devs[n].get("mem", -1),
+                       devs[n].get("n", 0)) for n in named) or "no named device",
+                   dropped))
+        if not dropped:
+            return body
+        return "\n\n".join(kept).rstrip()
+    except Exception as e:  # noqa: BLE001
+        if log:
+            log("cilium-verify: omada load suppress failed (%s) -- passing "
+                "body through unchanged" % e)
         return body

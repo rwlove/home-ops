@@ -595,6 +595,8 @@ def main():
                     body = cilium_verify.suppress_false_exhaustion(body, log=log)
                 if os.environ.get("CILIUM_VERIFY_BGP") == "true":
                     body = cilium_verify.suppress_false_bgp_auth(body, log=log)
+                if os.environ.get("OMADA_VERIFY_LOAD") == "true":
+                    body = cilium_verify.suppress_false_device_load(body, log=log)
                 if os.environ.get("OBS_VERIFY") == "true":
                     body = observability_verify.verify(body, log=log)
                 if os.environ.get("HA_VERIFY") == "true":

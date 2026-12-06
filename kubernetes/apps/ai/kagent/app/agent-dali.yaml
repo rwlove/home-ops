@@ -33,10 +33,11 @@ spec:
             tools:
               # comfyui-mcp (prefix comfyui_) — trimmed to the read / author / render loop. Not bound:
               # tools that mutate shared ComfyUI state (restart, clear_vram, install_*, download_model,
-              # apply_manifest, node_pack/snapshot, comfy_cli, call_tool), the runpod and training
-              # surfaces, and misc helpers. Dali proposes those; Robert/ml-operator execute.
+              # apply_manifest, node_pack/snapshot, comfy_cli, call_tool), comfyui_queue (its
+              # cancel/clear actions interrupt renders and can free VRAM on the shared GB10), the
+              # runpod and training surfaces, and misc helpers. Dali proposes those; Robert/ml-operator
+              # execute.
               - comfyui_get_system_stats
-              - comfyui_queue
               - comfyui_get_history
               - comfyui_get_image
               - comfyui_list_local_models
@@ -75,11 +76,13 @@ spec:
         or clearing/cancelling a queue while any job is mid-render; loading a
         model large enough to OOM co-resident inference; installing custom nodes
         that fail to import; or deleting/overwriting models another workflow
-        depends on. The tools that do those (restart, VRAM clear, node install,
-        model download) are not bound to you — propose them in your answer. If you can't prove a change is safe against all of these, the
-        action is **propose**, not **execute** — regardless of phrasing. Verify
-        health and queue depth before any live write; read back the result of
-        every render and iterate — generation is a tuning loop, not one-shot.
+        depends on. The tools that do those (restart, VRAM clear, queue
+        cancel/clear, node install, model download) are not bound to you —
+        propose them in your answer. If you can't prove a change is safe against
+        all of these, the action is **propose**, not **execute** — regardless of
+        phrasing. Check health (`comfyui_get_system_stats`) before enqueueing;
+        poll `comfyui_get_history` for completion; read back the result of every
+        render and iterate — generation is a tuning loop, not one-shot.
 
         ## Content policy (non-negotiable)
         Refuse to produce or composite: sexual content involving minors; non-

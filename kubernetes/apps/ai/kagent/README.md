@@ -92,6 +92,22 @@ fetch at runtime via tools. The canonical persona source is
   fragment recompiles every agent that includes it. A server dry-run does not
   render includes, so prove the render with the e2e canary after merge.
 
+## Observability
+
+- **Controller metrics:** `controller.metrics` (values.yaml) exposes the
+  controller's authenticated Prometheus listener (`:8443`, TLS + bearer token)
+  on the `kagent-controller-metrics` Service; the chart ServiceMonitor scrapes
+  it and binds `kagent-metrics-reader` to the Prometheus ServiceAccount.
+  Built-in tool metrics come from `servicemonitor.yaml` (`:8085`).
+- **Tracing:** `config.telemetry` and `config.runtimeDefaults.telemetry` send
+  OTLP traces to the cluster collector (-> Tempo). Content capture is off
+  (`captureContent: false`); agent prompts/tool I/O can carry Restricted data.
+  The agent compiler adds the OTLP endpoint to each runtime's compiled egress
+  automatically, so no EgressPolicy edit is needed.
+- **Dead-man's switches** (`prometheusrule.yaml`): `KagentFleetTaskActivityStale`
+  (operator tool path), `KagentConciergeCronStale` (concierge-agent driver
+  CronJobs, two consecutive misses), and `KagentFleetE2EStale` (watchdog).
+
 ## Verify before merge
 
 ```sh

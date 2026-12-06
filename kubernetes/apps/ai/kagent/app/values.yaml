@@ -69,6 +69,13 @@ config:
       disableAskUser: true
       disableBash: true
       disableFileSearch: true
+    # Agent-runtime spans -> the same collector (see config.telemetry below).
+    # captureContent stays false: prompts and tool I/O can carry Restricted data.
+    telemetry:
+      traces:
+        endpoint: http://opentelemetry-collector.observability.svc.cluster.local:4317
+        protocol: grpc
+      captureContent: false
   # Idle-session expiry (controller ExpirationWorker). Every A2A cron run and
   # e2e-watchdog probe opens a fresh Session; the chart default (7d) holds ~500.
   # 48h keeps a post-mortem window for failed runs while bounding the backlog.
@@ -76,6 +83,19 @@ config:
   sessions:
     idleTtl: 172800s  # 48h
     shareMaxTtl: 0s
+  # Controller Prometheus listener (:8443, TLS + bearer-token authn/authz via
+  # controller-runtime secure serving). Packaged below under controller.metrics.
+  metrics:
+    bindAddress: ":8443"
+    secure: true
+  # OTLP traces -> in-cluster collector (observability) -> Tempo. Pre-1.0 the
+  # fleet shipped spans here; the 1.0 cutover dropped it (chart default is {}).
+  # Content capture stays OFF (captureContent: false): prompts, tool arguments
+  # and tool results can carry Restricted-tier data.
+  telemetry:
+    traces:
+      endpoint: http://opentelemetry-collector.observability.svc.cluster.local:4317
+      protocol: grpc
   # config.substrate left at chart defaults (ate-system service names:
   # api.ate-system.svc:443 / atenet-router.ate-system.svc:443 / idp.ate-system.svc).
 
@@ -99,6 +119,20 @@ controller:
   # PodCertificateRequest/ClusterTrustBundle feature gates (already enabled).
   substrateClientCertificate:
     enabled: true
+  # Expose the controller's metrics listener (config.metrics) on its own Service
+  # and scrape it. The endpoint is authenticated, so the chart binds its
+  # metrics-reader ClusterRole to the Prometheus ServiceAccount.
+  metrics:
+    enabled: true
+    serviceMonitor:
+      enabled: true
+      interval: 60s
+      scrapeTimeout: 10s
+      labels:
+        prometheus: kube-prometheus
+      prometheusServiceAccount:
+        name: kube-prometheus-stack-prometheus
+        namespace: observability
   resources:
     limits:
       memory: 1Gi

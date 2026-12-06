@@ -1,0 +1,63 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/mutatingadmissionpolicy-admissionregistration-v1.json
+# Default Pod Security Admission level for NEW namespaces: a namespace created
+# with no pod-security.kubernetes.io/{enforce,audit,warn} label gets
+# enforce=baseline. Anything that carries any of the three labels is left
+# exactly as written, so an explicit tier (see docs/src/pod_security_default.md)
+# always wins and the policy can never overwrite or loosen a label.
+#
+# CREATE only, deliberately. Flux server-side-applies every Namespace manifest
+# each interval; mutating on UPDATE would re-evaluate (and could newly
+# "classify") long-lived namespaces on unrelated writes. Existing namespaces
+# are classified in git, not by this policy.
+#
+# failurePolicy Ignore, deliberately. Flux applies Namespaces continuously and
+# this is a convenience default, not a security gate: if the CEL ever errors or
+# the policy is mis-evaluated, the namespace is admitted unlabelled (the state
+# before this policy existed). Fail would let a policy bug block every
+# namespace create/update cluster-wide, including the ones Flux needs to
+# recover itself.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: default-pod-security-baseline
+spec:
+  failurePolicy: Ignore
+  reinvocationPolicy: Never
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["namespaces"]
+  matchConditions:
+    # Never default the control-plane namespaces or flux-system. flux-system is
+    # a deliberate warn/audit-only SPOF carve-out (docs/src/pod_security_audit.md).
+    - name: not-excluded-namespace
+      expression: >-
+        !(object.metadata.name in ["flux-system", "kube-node-lease",
+        "kube-public", "kube-system"])
+    # Only when no PSA label of any mode is present: never overwrite, and a
+    # namespace someone already classified (even warn-only) is left alone.
+    - name: no-pod-security-label
+      expression: >-
+        !has(object.metadata.labels) ||
+        !(["enforce", "audit", "warn"].exists(mode,
+        ("pod-security.kubernetes.io/" + mode) in object.metadata.labels))
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          Object{
+            metadata: Object.metadata{
+              labels: {"pod-security.kubernetes.io/enforce": "baseline"}
+            }
+          }
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/mutatingadmissionpolicybinding-admissionregistration-v1.json
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: default-pod-security-baseline
+spec:
+  policyName: default-pod-security-baseline

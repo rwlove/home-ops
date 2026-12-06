@@ -2,8 +2,10 @@
 
 Moves every Rook-Ceph pool from CRUSH failure domain `host` to `chassis`,
 so no placement group keeps more than one copy on the machine that hosts
-the worker5-8 VMs. Planned 2026-12-05; status lines below are updated as
-phases complete.
+the worker5-8 VMs. **Done 2026-12-06**: the data move ran from 16:30 to
+02:16 ET (about 9 h 45 min). Afterwards all 265 PGs were `active+clean`
+and none had more than one copy on `beast`. The procedure below is the
+one that worked, with what was measured along the way.
 
 ## Why
 
@@ -50,7 +52,7 @@ Simulated from `pg dump` (straw2, approximate; Phase 0 replaces it with
 | Scenario | 932 GiB OSDs | worker3 (1.8 TiB) | beast OSDs |
 |---|---|---|---|
 | Host failure domain (before) | 47-49% | 43% | 44-49% |
-| Chassis, steady state | ~62% | ~49% | ~31% |
+| Chassis, steady state | ~62% (measured 58-62%) | ~49% (measured 52%) | ~31% (measured 29-36%) |
 | worker3 lost, re-protected | ~92% (over backfillfull) | — | ~33% |
 | master1 or worker2 lost, re-protected | ~81% | ~57% | ~33% |
 | beast lost **without** `noout` | ~95% (full) | ~61% | — |
@@ -205,12 +207,24 @@ moved yet.
 (`ceph osd set norebalance`) and fix forward, or a second full data
 move.
 
-### Phase 5 — release
+### Phase 5 — release, in two waves
 
-```sh
-ceph osd unset norebalance
-ceph pg force-backfill <PGs from Phase 0 step 5>
-```
+A single release peaked at 87.1% on osd.1 in the Phase 0 simulation,
+above backfillfull. Releasing in two waves kept the simulated worst case
+at 80.6%:
+
+1. **Wave 1:** `ceph pg force-backfill` the PGs that free space on the
+   three small bare-metal OSDs (osd.0, osd.1, osd.7) and add nothing to
+   them (30 PGs here), then `ceph osd unset norebalance`. Forced PGs take
+   the backfill slots first.
+2. **Wave 2:** once wave 1 has finished, `ceph pg force-backfill` the
+   PGs from Phase 0 step 5 that are still remapped (54 of the original
+   106 here), so the copies that leave `beast` exposed move before the
+   rest. The remaining PGs follow on their own.
+
+Re-run the peak-fill check against the live map before releasing; the
+measured peak was 69% on osd.1, under the 80.6% projection because
+source OSDs free space as each PG finishes.
 
 - Add a time-boxed Alertmanager silence (`--duration=14h`) for
   `CephHealthWarning`, `CephPGsUnclean` and `CephPGImbalance` only.
@@ -218,38 +232,76 @@ ceph pg force-backfill <PGs from Phase 0 step 5>
   `CephPGsDamaged`, `CephOSDDown`, the `*Full` alerts,
   `CephPG*AtRisk` or `CephSlowOps`; any of them is the abort signal
   (`ceph osd set norebalance`, then assess).
-- **The control plane shares the path.** Two etcd voters and a mon run
-  as VMs on `beast`, behind the same 1 GbE uplink, and master1's disk
-  (osd.1, a main backfill target) also holds etcd. Abort the same way
-  on `etcdMemberCommunicationSlow`, any etcd leader change,
+- **The control plane shares the path.** `beast` itself has a 10 GbE
+  uplink to the 10 GbE switch, but that switch reaches the core switch
+  over a **single 1 GbE link**. master1 and worker2-4 (1 GbE each) sit on
+  the core switch, so all backfill between `beast` and the bare-metal
+  OSDs crosses that one link. So does etcd traffic between master1 and
+  the two etcd voter VMs on `beast`. master1's disk (osd.1, a main
+  backfill target) also holds etcd. Abort on any etcd leader change,
   `NodeDiskIOSaturation` on master1, Ceph `OSD_SLOW_PING_TIME_*`,
-  `MON_DOWN`, or OSDs flapping.
-- About 2.2 TiB of writes, about 1.3 TiB of it over the single 1 GbE
-  link to the switch the `beast` server hangs off. Expect 4-10 h. Start
-  around 21:00 ET on a Friday or Saturday, outside CNPG base-backup
-  windows. Measure the first hour.
-- Throttle for the first hour, then loosen only if etcd peer round-trip
-  and master1 write latency stay flat:
+  `MON_DOWN`, or OSDs flapping. Treat `etcdMemberCommunicationSlow` as a
+  signal to throttle (below), and never silence it.
+- About 2.2 TiB of writes, most of it over that 1 GbE link. It took
+  9 h 45 min. Start in the afternoon or early evening ET, outside CNPG
+  base-backup windows.
+- **Concurrency is capped by that link, not by Ceph.** Measured with
+  `osd_mclock_override_recovery_settings true`,
+  `osd_recovery_max_active 1` and `osd_mclock_profile high_client_ops`:
+
+  | `osd_max_backfills` | Recovery | etcd peer RTT p99 |
+  |---|---|---|
+  | 1 | ~64 MiB/s | 25 ms |
+  | 2 | 80-135 MiB/s | 25-50 ms, rare spikes to ~200 ms |
+  | 3 | 120-180 MiB/s | 100-200 ms (alert near 150 ms) |
+
+  Run at **2**. The master2-master3 path (both on `beast`) stayed at
+  25 ms throughout; every slow etcd path involved master1. Limiting only
+  osd.1 to 1 backfill did not help etcd and starved the PGs waiting on
+  osd.1, so don't pin a single OSD. Faster recovery needs a network
+  change (a LAG between the two switches, or master1 on the 10 GbE
+  switch), not Ceph tuning.
+- **Throttle on etcd, in steps, and step back up.** When etcd peer
+  RTT p99 stays over 100 ms for two one-minute samples, tighten the
+  mClock recovery limit one step:
 
   ```sh
-  ceph config set osd osd_mclock_override_recovery_settings true
-  ceph config set osd osd_max_backfills 1
-  ceph config set osd osd_recovery_max_active 1
+  ceph config set osd osd_mclock_profile custom
+  ceph config set osd osd_mclock_scheduler_background_recovery_res 0.05
+  ceph config set osd osd_mclock_scheduler_background_recovery_lim 0.10  # then 0.05, then 0.02
   ```
 
-  mClock throttles disk work, not the network. Never use
-  `high_recovery_ops`; switch to `high_client_ops` if CNPG latency
-  suffers.
+  At 0.02 and still over 150 ms, pause for 10 minutes with
+  `ceph osd set norebalance`. After 30 minutes at or under 50 ms, loosen
+  one step, back to 0.10 at most. Spikes come in short bursts. Without
+  the step back up, one burst at 23:30 ET left recovery at 16 MiB/s for
+  over an hour. Never use `high_recovery_ops`.
+- **A PG finishing its backfill is briefly not `active`** while it
+  re-peers. Treat an inactive PG as an abort signal only when it shows
+  on two consecutive samples a minute apart; a single sample stopped
+  this run once for no reason.
 
 ### Phase 6 — close
 
 Remove the overrides (`ceph config rm osd <key>` for
-`osd_mclock_profile`, `osd_max_backfills`, `osd_recovery_max_active`
-and `osd_mclock_override_recovery_settings`), `ceph osd pool unset
-noautoscale`, `ceph balancer on`, expire the silence. Re-run `smartctl`
-on master1's and worker3's OSD drives. Done when all PGs are `active+clean`, every pool uses a chassis
-rule, zero PGs have more than one copy on osd.3-6, and every CNPG
-cluster is healthy with continuous WAL archiving.
+`osd_mclock_profile`, `osd_mclock_scheduler_background_recovery_lim`,
+`osd_mclock_scheduler_background_recovery_res`, `osd_max_backfills`,
+`osd_recovery_max_active` and `osd_mclock_override_recovery_settings`).
+Leave the per-OSD `osd_mclock_max_capacity_iops_ssd` values; Ceph
+measured those itself. Then `ceph osd unset noscrub`,
+`ceph osd unset nodeep-scrub`, `ceph osd pool unset noautoscale`,
+`ceph balancer on`, and expire the silence. Re-run `smartctl` on the
+bare-metal OSD drives.
+
+Done when all PGs are `active+clean`, every pool uses a chassis rule,
+zero PGs have more than one copy on osd.3-6, and every CNPG cluster is
+healthy with continuous WAL archiving.
+
+A `BLUESTORE_SPURIOUS_READ_ERRORS` warning after the move (one read that
+succeeded on retry) clears when that OSD restarts. Check the drive's
+SMART media errors first, then `ceph osd add-noout osd.<id>`, restart
+its deployment, wait for `active+clean`, and `ceph osd rm-noout
+osd.<id>`.
 
 ## Adding an OSD node later
 

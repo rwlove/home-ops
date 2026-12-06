@@ -62,7 +62,23 @@ persona):
 - `ledger-inbox-triage` — weekly (Sun 18:00 ET) propose-only Paperless inbox
   triage from the read-only `ledger` agent: proposed correspondent / type / tags
   from existing values plus duplicate flags, by opaque document ID. The agent has
-  no write tool; Robert or the interactive ledger applies. Ships suspended.
+  no write tool; Robert or the interactive ledger applies. Delivered by its own
+  runner, `ledger_triage.py`, NOT `triage_run.py`: the first manual run leaked
+  document titles past a prompt rule, so the output is enforced in code. The agent
+  must reply one line per document (`<id> | correspondent: .. | type: .. | tags:
+  .. | duplicate-of: <id|none>`) or `ALL CLEAR`; a strict regex (integer ids,
+  `NEW`/`ok`/`none` or short `[A-Za-z0-9 &'./-]` names, <=40 chars, <=6 tags)
+  drops every non-matching line (only the drop count is logged), caps at 25
+  lines, and the email is rendered from the parsed fields only. Each document id
+  and each duplicate-of id is a link to `PAPERLESS_URL/documents/<id>/details`
+  (notify-mcp renders `[text](url)` markdown links). Name fields containing an
+  internal IP/hostname (`scrub.py`) drop the line; the final body is not
+  re-scrubbed because it carries the Paperless host, which is built by the runner
+  from integer ids. Zero-tool-call replies, `ALL CLEAR`, and all-malformed replies
+  are silent. Tests: `cd resources && PYTHONPATH=. python3 -m unittest
+  test_ledger_triage`. **Still suspended** pending a manual run
+  (`kubectl -n ai create job --from=cronjob/local-cron-ledger-inbox-triage
+  ledger-triage-test2`) that Robert reads before it is unsuspended.
 - `ml-triage` / `ml-doer`
 - `network-triage` — a claimed flow-table / conntrack / BPF-map exhaustion is
   checked against Prometheus (CT/NAT map pressure, Hubble lost events

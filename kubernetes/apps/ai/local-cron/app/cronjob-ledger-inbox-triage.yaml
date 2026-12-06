@@ -13,7 +13,12 @@ spec:
   # PROPOSE metadata (existing values only) plus likely duplicates. Emails Robert
   # ONLY when there is something to triage ("ALL CLEAR" -> silent). The agent has
   # no Paperless write tool; Robert or the interactive ledger applies proposals.
-  # Delivery + send-gate live in the shared /app/triage_run.py. Sunday 18:00 ET.
+  # Delivery + send-gate live in /app/ledger_triage.py (NOT the shared
+  # triage_run.py): the agent must answer in a strict one-line-per-document
+  # grammar, the runner drops every non-matching line and renders the email from
+  # the parsed fields only, with each document id linked to Paperless. The first
+  # manual run on the shared runner leaked document titles past a prompt rule, so
+  # the format is enforced in code. Sunday 18:00 ET.
   #
   # Ships SUSPENDED. Rollout: manual test
   # (`kubectl -n ai create job --from=cronjob/local-cron-ledger-inbox-triage ledger-inbox-triage-test`),
@@ -59,7 +64,7 @@ spec:
               command:
                 - /bin/sh
                 - -ceu
-                - exec python3 /app/triage_run.py
+                - exec python3 /app/ledger_triage.py
               env:
                 - name: HOME
                   value: /tmp
@@ -82,21 +87,26 @@ spec:
                 # Flux-substituted; never committed.
                 - name: SCRUB_DOMAINS
                   value: "${SECRET_DOMAIN}"
+                # Base URL the runner links document ids to
+                # (<url>/documents/<id>/details). Flux-substituted; matches the
+                # paperless HTTPRoute host ({{ .Release.Name }}.${SECRET_DOMAIN}).
+                - name: PAPERLESS_URL
+                  value: "https://paperless.${SECRET_DOMAIN}"
+                # Domain focus only; the one-line-per-document output grammar is
+                # appended by ledger_triage.py (CONTRACT) and enforced by its parser.
                 - name: PROMPT
                   value: >-
                     Run your weekly document triage using your read-only tools. Read the existing tags,
                     correspondents, and document types first. Then
                     review up to the 10 oldest documents that carry
                     the inbox tag or lack a correspondent, document
-                    type, or tags. For each, give one bullet that
-                    leads with the numeric document ID, then the
-                    proposed correspondent, document type, and tags
-                    chosen only from the existing lists (say new
-                    needed when nothing fits), and flag any likely
-                    duplicate. Use opaque document IDs only, with no
-                    titles: never reproduce document content, account
-                    numbers, or personal details. You apply nothing.
-                    If there is nothing to triage, reply ALL CLEAR.
+                    type, or tags. For each, propose a correspondent,
+                    document type, and tags chosen only from the
+                    existing lists (NEW when nothing fits), and flag
+                    any likely duplicate by its document ID. Refer to
+                    documents by numeric ID only: never reproduce
+                    titles, document content, account numbers, or
+                    personal details. You apply nothing.
               resources:
                 requests:
                   cpu: 50m

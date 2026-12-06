@@ -19,10 +19,14 @@ spec:
   upgrade:
     remediation:
       retries: 3
-  # The atelet DaemonSet has NO nodeSelector chart value, so we pin it to the
-  # Spark node with a Flux post-render kustomize patch (strategic-merge on
-  # DaemonSet/atelet). Keeps the sandbox/gVisor worker fleet off the general
-  # CRI-O workers and on the one containerd GPU host.
+  # The atelet DaemonSet has NO placement chart value, so we place it with a
+  # Flux post-render kustomize patch (strategic-merge on DaemonSet/atelet).
+  # It runs on the Spark (where the kagent WorkerPool lives) and, as a CANARY
+  # for removing the single-node Spark SPOF, on worker5 + worker6. atelet only
+  # supervises worker pods on its own node, so on a node with no worker pod it
+  # idles. This does NOT move or add any worker pod; the WorkerPool stays on
+  # the Spark. Hostname `In` affinity (not a node label) so placement is fully
+  # declared here with no hand-applied or init/-script label to forget.
   postRenderers:
     - kustomize:
         patches:
@@ -37,8 +41,17 @@ spec:
               spec:
                 template:
                   spec:
-                    nodeSelector:
-                      kubernetes.io/hostname: spark.thesteamedcrab.com
+                    affinity:
+                      nodeAffinity:
+                        requiredDuringSchedulingIgnoredDuringExecution:
+                          nodeSelectorTerms:
+                            - matchExpressions:
+                                - key: kubernetes.io/hostname
+                                  operator: In
+                                  values:
+                                    - spark.thesteamedcrab.com
+                                    - worker5.thesteamedcrab.com
+                                    - worker6.thesteamedcrab.com
                     tolerations:
                       - key: kubernetes.io/arch
                         operator: Equal

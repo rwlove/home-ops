@@ -67,6 +67,22 @@ upstream 504, or a momentary timeout self-heals and stays silent; a real
 outage fails both attempts and still reports on the same run. Safe because
 every canary is read-only by manifest rule.
 
+Cluster-settle gate: before ANY email, the probe lists the nodes. If a node
+is NotReady now, or its Ready condition changed in the last NODE_SETTLE_S,
+the run logs its findings and exits WITHOUT emailing -- the failures are a
+symptom of the node event (cutover, reboot, partition), not of federation,
+and the node event has its own alerts. 2026-12-06: a switch-core trunk LAG
+cutover took five nodes NotReady 09:14-09:18 ET; Authelia's Postgres primary
+failed over and the probe sent three emails (two "token mint" failures, one
+two-backend failure), none actionable. Once nodes have been stable for
+NODE_SETTLE_S, a failure that is still there reports on the next run.
+
+Token mint retries: a 5xx/timeout from Authelia is retried
+MINT_RETRY_DELAYS_S before it counts (a CNPG failover under Authelia returns
+500/503 for seconds to minutes). A 4xx is never retried -- that is our
+client credential being rejected, which no amount of waiting fixes, and it
+emails straight away with that diagnosis.
+
 Reporting: SILENT (exit 0, no email) on a full pass. Any finding sends ONE
 notify-mcp email, one plain-English block per broken backend (what's broken,
 who's affected, likely cause, where to look, raw error last), per
@@ -105,6 +121,11 @@ CONFIRM_DELAY_S = 5  # wait before the one in-run confirm retry of a failed cana
 # Job's activeDeadlineSeconds (360; a clean run is ~2m). Past the cap, failures report unconfirmed.
 MAX_CONFIRM_RETRIES = 4
 _confirm_budget = [MAX_CONFIRM_RETRIES]
+# Hold emails while any node is NotReady or changed Ready state this recently;
+# two cron intervals, so one clean run after the event has passed is enough.
+NODE_SETTLE_S = 20 * 60
+# Waits between token-mint attempts on a 5xx/timeout (3 attempts, ~45s total).
+MINT_RETRY_DELAYS_S = (15, 30)
 
 
 def log(msg):
@@ -174,6 +195,27 @@ def mint_token():
     })
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.loads(r.read().decode())["access_token"]
+
+
+class CredentialRejected(Exception):
+    """Authelia answered 4xx: the client credential itself is bad, not Authelia's health."""
+
+
+def mint_token_with_retry():
+    errors = []
+    for attempt, delay in enumerate((0,) + MINT_RETRY_DELAYS_S):
+        if delay:
+            log("token mint attempt %d failed (%s); retrying in %ds" % (attempt, errors[-1], delay))
+            time.sleep(delay)
+        try:
+            return mint_token()
+        except urllib.error.HTTPError as e:
+            if 400 <= e.code < 500:
+                raise CredentialRejected("HTTP %d from the Authelia token endpoint" % e.code)
+            errors.append("HTTP %d" % e.code)
+        except Exception as e:
+            errors.append(repr(e))
+    raise RuntimeError("; ".join(errors))
 
 
 # --------------------------------------------------------------------------
@@ -422,6 +464,48 @@ def k8s_get(path):
         return json.loads(r.read().decode())
 
 
+def unsettled_nodes():
+    """Nodes that are NotReady now, or whose Ready condition changed within
+    NODE_SETTLE_S, as 'name (state since HH:MM)'. Empty list = cluster settled.
+    Best-effort: if the node list can't be read, report settled so a real
+    failure still emails."""
+    try:
+        nodes = k8s_get("/api/v1/nodes").get("items", [])
+    except Exception as e:
+        log("WARN: node list failed (%r); treating cluster as settled" % e)
+        return []
+    now = time.time()
+    out = []
+    for n in nodes:
+        ready = next((c for c in n.get("status", {}).get("conditions", []) if c.get("type") == "Ready"), None)
+        if not ready:
+            continue
+        try:
+            since = calendar.timegm(time.strptime(ready["lastTransitionTime"], "%Y-%m-%dT%H:%M:%SZ"))
+        except Exception:
+            since = now
+        if ready.get("status") != "True" or now - since < NODE_SETTLE_S:
+            out.append("%s (%s since %s)" % (
+                n["metadata"]["name"].split(".")[0],
+                "Ready" if ready.get("status") == "True" else "NOT Ready",
+                time.strftime("%H:%M %Z", time.localtime(since))))
+    return out
+
+
+def report(subject, body):
+    """Email the findings unless a node event is in progress -- then log and hold."""
+    unsettled = unsettled_nodes()
+    if unsettled:
+        log("HELD (no email) -- node event within the last %dm: %s. Failures above are "
+            "most likely a symptom; the next run after the nodes settle reports anything still broken."
+            % (NODE_SETTLE_S // 60, ", ".join(unsettled)))
+        return
+    try:
+        notify_email(subject, body)
+    except Exception as e:
+        log("WARN: notify-mcp delivery failed: %r" % e)
+
+
 # --------------------------------------------------------------------------
 # Backend pod health -- read the backend's own pods so a finding names the
 # real cause. Registration -> HTTPRoute -> Service selector -> pods, plus
@@ -594,14 +678,31 @@ def main():
     backends = manifest["backends"]
 
     try:
-        token = mint_token()
-    except Exception as e:
-        body = "mcp-conformance could not mint a broker bearer via Authelia client-credentials: %r" % e
+        token = mint_token_with_retry()
+    except CredentialRejected as e:
+        body = (
+            "MCP PROBE CAN'T LOG IN (credential rejected)\n"
+            "  What's broken: Authelia refused the mcp-gateway client credential, so this probe "
+            "can't test anything. The broker's own JWT rotator uses the SAME credential -- if it "
+            "is also failing, every gateway consumer loses its tools when the current JWT expires.\n"
+            "  Likely cause: the client secret was rotated or the Authelia OIDC client changed.\n"
+            "  Where to look: kubectl -n mcp-system get externalsecret mcp-gateway-authelia-client; "
+            "kubectl -n mcp-system get jobs | grep jwt-rotator; Authelia logs for client 'mcp-gateway'.\n"
+            "  Raw error: %s" % e)
         log("FATAL: %s" % body)
-        try:
-            notify_email("mcp-conformance: PROBE INFRASTRUCTURE FAILURE (token mint)", body)
-        except Exception as e2:
-            log("WARN: notify-mcp delivery also failed: %r" % e2)
+        report("MCP probe can't log in: Authelia rejected the client credential", body)
+        sys.exit(1)
+    except Exception as e:
+        body = (
+            "SSO (AUTHELIA) TOKEN ENDPOINT IS DOWN\n"
+            "  What's broken: this probe couldn't get a token in %d tries over ~%ds, so the MCP "
+            "gateway wasn't tested. Anything logging in through Authelia is likely failing too.\n"
+            "  Likely cause: Authelia or its Postgres cluster is unhealthy (a CNPG failover "
+            "returns 500/503 until it completes).\n"
+            "  Where to look: kubectl -n auth get pods; kubectl -n databases get cluster postgres-authelia\n"
+            "  Raw error: %s" % (len(MINT_RETRY_DELAYS_S) + 1, sum(MINT_RETRY_DELAYS_S), e))
+        log("FATAL: %s" % body)
+        report("SSO token endpoint down: MCP probe couldn't run", body)
         sys.exit(1)
 
     findings = []
@@ -645,10 +746,7 @@ def main():
             subject = "MCP tools failing: %s" % ", ".join(backend_label(r) for r in sorted(call_failures))
         else:
             subject = "MCP tool gateway: %d problem(s) need a look" % len(findings)
-        try:
-            notify_email(subject, body)
-        except Exception as e:
-            log("WARN: notify-mcp delivery failed: %r" % e)
+        report(subject, body)
         sys.exit(1)
 
     log("PASS -- %d consumer profile(s), %d backend(s), 0 findings. Silent (no email)." % (len(profiles), len(backends)))

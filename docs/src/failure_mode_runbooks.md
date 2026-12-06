@@ -330,6 +330,34 @@ the beast-hosted workers (10GbE uplink), and the scrub interval is
 `168h`. Any restart still triggers one immediate scrub, so expect one
 heavy read pass after each rollout.
 
+## MCP conformance emails during a network change
+
+**Symptom.** During switch or trunk work, the `mcp-conformance` CronJob
+(`mcp-system`, every 15 min) emails "SSO token endpoint down" or "MCP
+tools failing: …". On 2026-12-06 a trunk LAG cutover took five nodes
+NotReady for a few minutes, Authelia's Postgres failed over (the token
+endpoint returned 500/503), and the grocy and paperless pods were
+rescheduled.
+
+**What the probe does about it.** It retries the token mint 3 times
+(15s, then 30s apart) on 5xx or timeout. Before sending any email it
+lists nodes; if any node is NotReady or changed Ready state in the last
+20 minutes, it logs the findings and holds the email. A 4xx from the
+token endpoint is a rejected credential, not an outage, so it is not
+retried and the email says where to look (the client-credential
+ExternalSecret and the JWT rotator).
+
+**Gap.** Link flaps that never take a node NotReady don't trigger the
+hold, so a backend that drops for a moment can still produce one email.
+
+**How to confirm.**
+
+```sh
+kubectl -n mcp-system logs job/<latest-mcp-conformance-job> | grep -E 'HELD|token mint'
+kubectl get nodes   # NotReady, or a recent Ready transition?
+kubectl -n databases get cluster postgres-authelia   # recent failover?
+```
+
 ## Stalled HelmRelease with `MissingRollbackTarget`
 
 **Symptom.** A HelmRelease shows `Ready=False` with condition

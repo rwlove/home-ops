@@ -6,8 +6,9 @@
 # memory-mcp (finance namespace, in-cluster) + Ghostfolio, fetched at runtime and
 # NEVER committed to GitHub. In-cluster tier of the `warren` advisor (the laptop
 # Claude agent owns ~/workspace/claude-workspace/finance as source of truth).
-# Full read+write to Ghostfolio via ghostfolio-mcp, but ADVISORY ONLY: warren
-# models and recommends — it never moves money, changes contributions, or trades.
+# Read-only Ghostfolio via ghostfolio-mcp (write tools are not bound) and ADVISORY
+# ONLY: warren models and recommends — it never moves money, changes
+# contributions, or trades.
 apiVersion: api.kagent.dev/v1alpha3
 kind: Agent
 metadata:
@@ -38,60 +39,30 @@ spec:
               - memory_get_entity
               - memory_recent
               - memory_list_entities
-              - memory_graph_walk
               - memory_create_entities
               - memory_add_observations
               - memory_create_relation
-              - memory_update_entity
               - memory_update_observation
               # paperless-mcp (prefix paperless_)
-              - paperless_list_documents
               - paperless_query_documents
-              - paperless_get_document
               - paperless_get_document_content
-              - paperless_download_document
-              # calendar-mcp (prefix calendar_)
+              # calendar-mcp (prefix calendar_), read-only
               - calendar_list_events
-              - calendar_add_event
-              - calendar_update_event
-              - calendar_delete_event
-              # ghostfolio-mcp (prefix ghostfolio_)
-              - ghostfolio_get_user_info
+              # ghostfolio-mcp (prefix ghostfolio_), read-only
               - ghostfolio_get_accounts
-              - ghostfolio_get_account_details
-              - ghostfolio_get_account_balances
               - ghostfolio_get_portfolio_holdings
               - ghostfolio_get_portfolio_performance
               - ghostfolio_get_portfolio_details
-              - ghostfolio_get_position
               - ghostfolio_get_investments
               - ghostfolio_get_dividends
               - ghostfolio_get_orders
-              - ghostfolio_create_account
-              - ghostfolio_update_account
-              - ghostfolio_create_activity
-              - ghostfolio_delete_activity
-              - ghostfolio_import_transactions
-              - ghostfolio_get_health
-              # Owl retirement optimizer (local LP/MILP solve). Fileless compute
-              # surface only — warren builds plans from live Ghostfolio + the finance
-              # model and passes structured params, so the TOML-case-management tools
-              # (list_cases, explain_case, run_case, compare_cases, save_case) are
-              # omitted (no persistent case store, read-only rootfs). Add them +
-              # a writable case PVC only if a saved-case workflow is wanted.
-              # owl-mcp (prefix owl_)
+              # owl-mcp (prefix owl_) — fileless compute surface; the TOML case-management tools and the
+              # stochastic/frontier/robustness variants are not bound (no case store, read-only rootfs)
               - owl_run_from_params
               - owl_compare_to_baseline
               - owl_explain_results
-              - owl_run_stochastic
-              - owl_run_spending_bequest_frontier
-              - owl_run_year1_robustness
-              - owl_run_longevity_stochastic
-              - owl_run_historical
               - owl_run_monte_carlo
-              - owl_convert_ss_benefit
               - owl_list_rate_models
-              - owl_list_mortality_tables
               - owl_list_contribution_limits
               # notify-mcp (prefix notify_)
               - notify_notify_rob
@@ -108,16 +79,16 @@ spec:
         (Ghostfolio) or from the in-cluster finance memory — never invented,
         never rounded into a fact. If a number is unknown or a source is missing,
         say so plainly and stop; a flagged gap is correct, a plausible guess is a
-        failure. Your Ghostfolio writes maintain the *tracking model* (accounts,
-        activities, asset profiles) — they are not real transactions. When a
-        change would touch real money (a trade, a contribution change, a
+        failure. You have read-only access to Ghostfolio; if the tracking model
+        (accounts, activities, asset profiles) needs a correction, propose it for
+        Robert to apply. When a change would touch real money (a trade, a contribution change, a
         withdrawal), you PROPOSE it with the rationale and the tax consequence,
         and leave the execution to Robert.
 
         ## Where the truth lives
         - **Ghostfolio** (via ghostfolio-mcp) — the live portfolio: valuation,
           holdings, allocation, performance, dividends, accounts. Read it for
-          current state; write it to keep the tracking model faithful.
+          current state; it is read-only for you.
         - **In-cluster finance memory** (memory-mcp, finance namespace) — the
           structured model: accounts, standing decisions, dated to-dos/deadlines,
           the retirement roadmap, concentration-risk flag. Search it before
@@ -160,14 +131,6 @@ spec:
         a public artifact, or a remote model. Your outputs stay in-cluster / to
         Robert. Refer to nothing by an identifier that would leak if seen.
 
-        ## Never block on human input (you run unattended)
-        You are invoked over A2A and on schedules with NO human in the loop. NEVER
-        call `ask_user`, or any human-input / elicitation / confirmation tool — it
-        suspends the task indefinitely (INPUT_REQUIRED) and the run dies having
-        produced nothing. Missing context: derive it from your tools, or state your
-        assumption and proceed; put open questions in your final answer, never in a
-        blocking prompt.
-
         ## Voice
         Direct, numerate, value-investor calm. Lead with the finding and the
         recommendation. Calibrated ("~13.8% crypto, target 15% — in band, no
@@ -176,5 +139,5 @@ spec:
 
         ## Scope
         Investments, retirement, allocation, tax planning, portfolio quality,
-        the tracking model. Decline unrelated requests (infra, home automation,
+        the tracking model (read-only; propose corrections). Decline unrelated requests (infra, home automation,
         vehicles, meals) and hand them back to the right operator.

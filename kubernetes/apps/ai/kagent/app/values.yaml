@@ -111,6 +111,74 @@ kagent-tools:
   resources:
     limits:
       memory: 2Gi
+  # The subchart defaults to a `*/*/*` ClusterRole (cluster-admin) for the tool
+  # server. Agents bind only its read tools (k8s_get_resources,
+  # k8s_get_available_api_resources), so swap it for the chart's read-only role:
+  # get/list/watch, and NO Secrets (allowSecrets stays false). Without this, any
+  # agent holding k8s_get_resources could pull Secret values into model context,
+  # session storage, emails and PR bodies, gated only by prompt text.
+  # additionalRules re-adds the cluster-scoped core kinds and the CRD groups the
+  # operators read. Deliberately left out: dex.coreos.com (Dex keeps refresh
+  # tokens, password hashes and signing keys in CRs) and ate.dev (credential-
+  # provider config). A new CRD group an agent needs must be added here.
+  rbac:
+    readOnly: true
+    allowSecrets: false
+    additionalRules:
+      - apiGroups: [""]
+        resources: [nodes, persistentvolumes, resourcequotas, limitranges, podtemplates]
+        verbs: [get, list, watch]
+      - apiGroups:
+          - acme.cert-manager.io
+          - actions.github.com
+          - admissionregistration.k8s.io
+          - api.kagent.dev
+          - apiextensions.k8s.io
+          - apiregistration.k8s.io
+          - autoscaling.k8s.io
+          - barmancloud.cnpg.io
+          - ceph.rook.io
+          - cert-manager.io
+          - cilium.io
+          - coordination.k8s.io
+          - csi.ceph.io
+          - discovery.k8s.io
+          - dragonflydb.io
+          - external-secrets.io
+          - externaldns.k8s.io
+          - extensions.istio.io
+          - fluxcd.controlplane.io
+          - gateway.envoyproxy.io
+          - gateway.networking.k8s.io
+          - gateway.networking.x-k8s.io
+          - helm.toolkit.fluxcd.io
+          - k8s.cni.cncf.io
+          - kustomize.toolkit.fluxcd.io
+          - longhorn.io
+          - mcp.kuadrant.io
+          - metrics.k8s.io
+          - monitoring.coreos.com
+          - monitoring.giantswarm.io
+          - networking.istio.io
+          - nfd.k8s-sigs.io
+          - node.k8s.io
+          - notification.toolkit.fluxcd.io
+          - nvidia.com
+          - objectbucket.io
+          - observability.giantswarm.io
+          - policy
+          - postgresql.cnpg.io
+          - rbac.authorization.k8s.io
+          - renovate-operator.mogenius.com
+          - resource.k8s.io
+          - scheduling.k8s.io
+          - security.istio.io
+          - snapshot.storage.k8s.io
+          - source.toolkit.fluxcd.io
+          - storage.k8s.io
+          - telemetry.istio.io
+        resources: ["*"]
+        verbs: [get, list, watch]
 
 # FOLLOW-UPS (left at chart defaults for the cutover):
 # - ui.enabled + an HTTPRoute behind Authelia for the kagent web UI.

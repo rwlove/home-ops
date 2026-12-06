@@ -44,7 +44,9 @@ must demonstrably have touched **both**:
    non-zero in the raw response, or just trust a sensible reply).
 2. **The MCP-tool leg** — a real tool call and tool response (ask the
    agent to call a cheap, harmless tool it already has, e.g.
-   `k8s_get_available_api_resources` for any read-only operator, and
+   `k8s_get_available_api_resources` on ml-operator, homeops,
+   observability or network operator (it is the watchdog's canary tool,
+   so ml-operator must keep it), and
    confirm the response contains real tool output, not just the LLM's
    own text).
 

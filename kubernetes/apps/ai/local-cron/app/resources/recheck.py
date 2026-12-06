@@ -14,14 +14,21 @@ waiting:
      the normal gate unchanged.
   3. Each item is recorded as `flagged` on a per-agent memory-mcp entity
      (`triage-recheck-<agent>`), so the history survives the stateless pod.
-  4. The runner sleeps RECHECK_DELAY_SECONDS, then asks the agent (fresh
-     session) to re-check ONLY those items: `[key] STILL PRESENT` / `[key] CLEARED`.
+  4. The runner sleeps RECHECK_DELAY_SECONDS, then re-checks. An item that names
+     a Prometheus alert (`<namespace>/<AlertName>`) is answered from live
+     ALERTS (alert_verdict); only the rest go back to the agent (fresh
+     session): `[key] STILL PRESENT` / `[key] CLEARED`. An LLM re-diagnosis of a
+     named alert read broad logs and overflowed the model's context
+     (2026-12-06), so the deterministic path comes first.
   5. Only STILL PRESENT items are mailed. CLEARED and unanswered ones are
      recorded and stay silent; the next sweep covers a real problem.
   6. Recurrence: an item flagged RECURRENCE_THRESHOLD times (default 3) without
      being mailed, within RECURRENCE_DAYS (default 7), is mailed as a recurring
      transient without waiting. A flap is a real problem
      (feedback_alert_only_on_sustained_not_transient). Mailing resets the count.
+
+A PROBLEM bullet naming the same alert as a RECHECK item is dropped
+(drop_rechecked): the recheck decides whether that alert is mailed.
 
 Everything here fails toward the old behaviour: if memory-mcp is unreachable the
 recurrence count is unknown (treated as zero) and the recheck still runs.
@@ -37,6 +44,8 @@ import datetime
 import hashlib
 import json
 import re
+
+import longhorn_verify
 
 ENTITY_PREFIX = "triage-recheck-"
 MAX_ITEMS = 5
@@ -64,7 +73,10 @@ RECHECK_PROMPT = (
     "or\n"
     "[key] CLEARED\n"
     "Write STILL PRESENT only if a tool result you read now shows the problem; "
-    "write CLEARED if it does not. Copy each key exactly, brackets included.\n\n"
+    "write CLEARED if it does not. Copy each key exactly, brackets included. "
+    "Prefer one status query per item (alert, metric or resource status); do not "
+    "read pod logs unless nothing else can answer, and use at most 6 tool calls "
+    "in total.\n\n"
     "Items:\n{items}\n"
 )
 
@@ -148,6 +160,63 @@ def parse_verdicts(text, items):
         out[it["key"]] = (None if not m else
                           "cleared" if m.group(1).upper() == "CLEARED" else "present")
     return out
+
+
+# `<namespace>/<AlertName>` at the start of an item, optionally with an instance
+# suffix the agent appended (`databases/LastFailedArchiveTime-nocodb`). Alert
+# names are CamelCase, so `demo/deploy/app-b` is not one.
+_ALERT_REF = re.compile(
+    r"^[ \t*_`\[]*(?P<ns>[a-z0-9][a-z0-9-]{0,62})/(?P<name>[A-Z][A-Za-z0-9]{5,})"
+    r"(?:-(?P<suffix>[A-Za-z0-9][A-Za-z0-9.-]*?))?(?=[\s:*_`\]),(]|$)")
+
+
+def alert_ref(item):
+    """(namespace, AlertName, suffix-or-None) named by the item, or None."""
+    for text in (item.get("key", ""), item.get("desc", "")):
+        m = _ALERT_REF.match(text or "")
+        if m:
+            return m.group("ns"), m.group("name"), m.group("suffix")
+    return None
+
+
+def alert_verdict(ref, query):
+    """Answer a named alert from live ALERTS. `query(expr)` returns a list of
+    (labels, value). "present" / "cleared", or None when this can't tell (not
+    an alert Prometheus has seen recently, or the named instance isn't
+    identifiable among the firing series), so the caller re-asks the agent."""
+    ns, name, suffix = ref
+    sel = 'alertname="%s"' % name   # _ALERT_REF limits name to [A-Za-z0-9]
+    if not query("count(max_over_time(ALERTS{%s}[6h]))" % sel):
+        return None
+    firing = [m for m, _ in query('ALERTS{%s,alertstate="firing"}' % sel)
+              if m.get("namespace") in (None, ns)]
+    if not firing:
+        return "cleared"   # resolved or back to pending
+    if suffix and not any(suffix.lower() in str(v).lower()
+                          for m in firing for v in m.values()):
+        return None
+    return "present"
+
+
+def drop_rechecked(body, items):
+    """Drop PROBLEM chunks naming an alert that is also a RECHECK item, so the
+    recheck alone decides whether it is mailed. Returns (body, n_dropped)."""
+    refs = {(r[0], r[1]) for r in (alert_ref(i) for i in items) if r}
+    if not refs or not body:
+        return body, 0
+    kept, dropped = [], 0
+    for c in longhorn_verify._split_chunks(body):
+        if any(re.search(r"(?<![\w-])%s/%s(?![A-Za-z0-9])" % (re.escape(ns), n), c)
+               for ns, n in refs):
+            dropped += 1
+            continue
+        kept.append(c)
+    if not dropped:
+        return body, 0
+    out = "\n\n".join(kept).rstrip()
+    if out and not out.lstrip().upper().startswith("PROBLEM"):
+        out = "PROBLEM: " + out.lstrip()
+    return out, dropped
 
 
 def entity_name(agent_name):

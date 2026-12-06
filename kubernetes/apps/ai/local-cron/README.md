@@ -157,12 +157,19 @@ waits instead of the agent. The contract lets the agent list a possibly
 transient item (rollout in progress, a restarting pod, one failed run, an alert
 that just started firing) under `RECHECK:` as `- [key] description and fix`.
 `resources/recheck.py` splits that section off, records each item as `flagged`
-on the memory-mcp entity `triage-recheck-<agent>`, sleeps the delay, and asks
-the agent (fresh session) about only those items: `[key] STILL PRESENT` or
-`[key] CLEARED`. Only still-present items are mailed, in the same mail as any
-`PROBLEM:` findings and through the same gate. Cleared items, and items the
-re-check did not answer or answered with zero tool calls, are recorded and stay
-silent; the next sweep covers a real problem. An item flagged
+on the memory-mcp entity `triage-recheck-<agent>`, and sleeps the delay. An
+item that names a Prometheus alert (`<namespace>/<AlertName>`, optionally with
+an `-<instance>` suffix) is then answered from live `ALERTS` when the cron sets
+`PROM_URL`: no firing series in that namespace is cleared, a firing one is
+present. Only the remaining items go back to the agent (fresh session):
+`[key] STILL PRESENT` or `[key] CLEARED`. On 2026-12-06 an LLM re-check of
+three archiver alerts read pod logs until it overflowed the model's context, so
+named alerts no longer depend on the model. A `PROBLEM:` bullet naming the same
+alert as a `RECHECK:` item is dropped, so the re-check alone decides it. Only
+still-present items are mailed, in the same mail as any `PROBLEM:` findings and
+through the same gate. Cleared items, and items the re-check did not answer
+(a task that did not complete, or a reply with zero tool calls), are recorded
+and stay silent; the next sweep covers a real problem. An item flagged
 `RECHECK_RECUR_THRESHOLD` times (default 3) within `RECHECK_RECUR_DAYS`
 (default 7) without being mailed is mailed as recurring, without waiting, and
 mailing resets its count. If memory-mcp is unreachable the recurrence count is

@@ -128,19 +128,26 @@ class Store:
         return True
 
 
-def run_main(replies, store=None, delay="900", tool_calls=3):
-    """Run triage_run.main() with canned agent replies (one per call)."""
+def run_main(replies, store=None, delay="900", tool_calls=3, states=None,
+             prom=None):
+    """Run triage_run.main() with canned agent replies (one per call). `prom`
+    maps a PromQL expression to its result list (enables the alert path)."""
     store = store or Store()
     calls, logs = [], []
 
     def agent(_url, _agent, prompt, budget=0, message_id=""):
         calls.append((prompt, message_id))
-        return replies[len(calls) - 1], "completed", {"session_id": "s", "task_id": "t"}
+        n = len(calls) - 1
+        state = states[n] if states else "completed"
+        return replies[n], state, {"session_id": "s", "task_id": "t"}
 
-    env = {"RECHECK_DELAY_SECONDS": delay}
-    with mock.patch.object(triage_run.a2a_client, "call_agent_detail", side_effect=agent), \
+    env = {"RECHECK_DELAY_SECONDS": delay, "PROM_URL": "http://prom" if prom else ""}
+    with mock.patch.object(triage_run.observability_verify, "_query",
+                           side_effect=lambda _u, e: (prom or {}).get(e, [])), \
             mock.patch.object(triage_run.a2a_client, "turn_tool_calls",
                               return_value=tool_calls), \
+            mock.patch.object(triage_run.a2a_client, "call_agent_detail",
+                              side_effect=agent), \
             mock.patch.object(triage_run.memory_mcp_client, "get_observations",
                               side_effect=store.get), \
             mock.patch.object(triage_run.memory_mcp_client, "append_observation",
@@ -151,6 +158,7 @@ def run_main(replies, store=None, delay="900", tool_calls=3):
             mock.patch.dict(os.environ, env):
         rc = triage_run.main()
     return rc, mail, calls, logs, slp, store
+
 
 
 def events(store, kind):
@@ -254,6 +262,101 @@ class Main(unittest.TestCase):
     def test_enabled_contract_mentions_recheck(self):
         _, _, calls, _, _, _ = run_main(["ALL CLEAR"])
         self.assertIn("TRANSIENT ITEMS", calls[0][0])
+
+
+ALERT_ITEM = ("- demo-db/ArchiveStalled-app-c: WAL archiving failed once in the "
+              "last hour; check the archiver.")
+ALERT_PROBLEM = ("- demo-db/ArchiveStalled (app-c-2): archiving failed within the "
+                 "hour. Fix: check the archiver plugin.")
+SEEN = 'count(max_over_time(ALERTS{alertname="ArchiveStalled"}[6h]))'
+FIRING = 'ALERTS{alertname="ArchiveStalled",alertstate="firing"}'
+
+
+def q(table):
+    return lambda expr: table.get(expr, [])
+
+
+class AlertRecheck(unittest.TestCase):
+    def test_alert_ref(self):
+        self.assertEqual(recheck.alert_ref({"key": "auto-x", "desc":
+                         "demo-db/ArchiveStalled-app-c: check it"}),
+                         ("demo-db", "ArchiveStalled", "app-c"))
+        self.assertEqual(recheck.alert_ref({"key": "demo-db/ArchiveStalled",
+                                            "desc": "anything"}),
+                         ("demo-db", "ArchiveStalled", None))
+        self.assertEqual(recheck.alert_ref({"key": "auto-x", "desc":
+                         "**demo-db/ArchiveStalled** (app-c-2): failed"}),
+                         ("demo-db", "ArchiveStalled", None))
+        self.assertIsNone(recheck.alert_ref({"key": "demo/deploy/app-b/rollout",
+                                             "desc": "Deployment app-b mid-rollout"}))
+
+    def test_verdicts(self):
+        ref = ("demo-db", "ArchiveStalled", "app-c")
+        self.assertIsNone(recheck.alert_verdict(ref, q({})))          # never an alert
+        seen = {SEEN: [({}, 1.0)]}
+        self.assertEqual(recheck.alert_verdict(ref, q(seen)), "cleared")
+        other_ns = dict(seen, **{FIRING: [({"namespace": "elsewhere", "pod": "app-c-2"}, 1.0)]})
+        self.assertEqual(recheck.alert_verdict(ref, q(other_ns)), "cleared")
+        mine = dict(seen, **{FIRING: [({"namespace": "demo-db", "pod": "app-c-2"}, 1.0)]})
+        self.assertEqual(recheck.alert_verdict(ref, q(mine)), "present")
+        other_inst = dict(seen, **{FIRING: [({"namespace": "demo-db", "pod": "app-d-1"}, 1.0)]})
+        self.assertIsNone(recheck.alert_verdict(ref, q(other_inst)))  # ask the agent
+        self.assertEqual(recheck.alert_verdict(ref[:2] + (None,), q(other_inst)), "present")
+
+    def test_drop_rechecked(self):
+        items = [{"key": "auto-x", "desc": "demo-db/ArchiveStalled-app-c: check"}]
+        body, n = recheck.drop_rechecked("PROBLEM:\n" + ALERT_PROBLEM + "\n" + PROBLEM_ITEM, items)
+        self.assertEqual(n, 1)
+        self.assertNotIn("ArchiveStalled", body)
+        self.assertIn("PVC 95% full", body)
+        body, n = recheck.drop_rechecked("PROBLEM:\n" + PROBLEM_ITEM, items)
+        self.assertEqual(n, 0)
+        # A different alert in the same namespace is not a duplicate.
+        body, n = recheck.drop_rechecked("PROBLEM:\n- demo-db/ArchiveStalledLong: x", items)
+        self.assertEqual(n, 0)
+
+    def test_cleared_alert_answered_without_agent(self):
+        _, mail, calls, logs, _, store = run_main(
+            ["RECHECK:\n" + ALERT_ITEM], prom={SEEN: [({}, 1.0)]})
+        self.assertEqual(len(calls), 1)          # no re-ask
+        mail.assert_not_called()
+        self.assertEqual(len(events(store, "cleared")), 1)
+        self.assertTrue(any("answered from live alert state" in m for m in logs))
+
+    def test_firing_alert_mailed_without_agent(self):
+        prom = {SEEN: [({}, 1.0)],
+                FIRING: [({"namespace": "demo-db", "pod": "app-c-2"}, 1.0)]}
+        _, mail, calls, _, _, _ = run_main(["RECHECK:\n" + ALERT_ITEM], prom=prom)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("ArchiveStalled-app-c", mail.call_args[0][1])
+
+    def test_mixed_items_reask_only_non_alerts(self):
+        _, mail, calls, _, _, store = run_main(
+            ["RECHECK:\n" + ALERT_ITEM + "\n" + TRANSIENT,
+             "[demo/deploy/app-b/rollout] CLEARED"], prom={SEEN: [({}, 1.0)]})
+        self.assertEqual(len(calls), 2)
+        self.assertIn("demo/deploy/app-b/rollout", calls[1][0])
+        self.assertNotIn("ArchiveStalled", calls[1][0])
+        mail.assert_not_called()
+        self.assertEqual(len(events(store, "cleared")), 2)
+
+    def test_no_prom_url_reasks_alert_items(self):
+        _, _, calls, _, _, _ = run_main(["RECHECK:\n" + ALERT_ITEM, "nothing"])
+        self.assertEqual(len(calls), 2)
+
+    def test_alert_in_problem_and_recheck_not_mailed_when_cleared(self):
+        _, mail, _, logs, _, _ = run_main(
+            ["PROBLEM:\n" + ALERT_PROBLEM + "\nRECHECK:\n" + ALERT_ITEM],
+            prom={SEEN: [({}, 1.0)]})
+        mail.assert_not_called()
+        self.assertTrue(any("also listed under RECHECK" in m for m in logs))
+
+    def test_failed_reask_is_inconclusive_even_with_verdict_text(self):
+        _, mail, _, _, _, store = run_main(
+            ["RECHECK:\n" + TRANSIENT, "[demo/deploy/app-b/rollout] STILL PRESENT"],
+            states=["completed", "failed"])
+        mail.assert_not_called()
+        self.assertEqual(len(events(store, "inconclusive")), 1)
 
 
 if __name__ == "__main__":

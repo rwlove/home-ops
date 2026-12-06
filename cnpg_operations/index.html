@@ -1416,6 +1416,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#synchronous-replication-self-healing-mode" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Synchronous replication (self-healing mode)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#unplanned-failover" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2772,6 +2783,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#synchronous-replication-self-healing-mode" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Synchronous replication (self-healing mode)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#unplanned-failover" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3150,6 +3172,21 @@ has zero primaries. Watch it land:</p>
 </span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="c1"># Primary instance: should now show the promoted pod</span>
 </span></code></pre></div>
 <p>Then drain the now-standby-holding node as normal.</p>
+<h3 id="synchronous-replication-self-healing-mode">Synchronous replication (self-healing mode)<a class="headerlink" href="#synchronous-replication-self-healing-mode" title="Permanent link">&para;</a></h3>
+<p>Every cluster sets <code>spec.postgresql.synchronous: {method: any, number: 1,
+dataDurability: preferred}</code>. A commit waits for one healthy standby to
+confirm, so a failover promotes a replica that already holds every
+acknowledged commit (RPO ~ 0 while a standby is healthy). With
+<code>preferred</code>, only <em>healthy</em> standbys are listed in
+<code>synchronous_standby_names</code> and the required count shrinks to the number
+available, so losing replicas never blocks writes (unlike <code>required</code>).
+Trade-offs: one extra replica round-trip per commit, and if every standby
+is down the cluster silently falls back to async until one returns.
+<code>synchronous_standby_names</code> is a <code>sighup</code> parameter: changing the stanza
+reloads the config, it does not restart pods or switch over. The
+instance-manager rewrites it on its own whenever a standby goes
+unhealthy/healthy, so <code>SHOW synchronous_standby_names;</code> on the primary
+reflects live replica health, not a static string.</p>
 <h3 id="unplanned-failover">Unplanned failover<a class="headerlink" href="#unplanned-failover" title="Permanent link">&para;</a></h3>
 <p>If the primary pod or its node dies outright, the operator promotes
 the most-caught-up standby automatically — no action needed on your
@@ -3169,7 +3206,7 @@ during a <strong>rolling image update</strong> either — see Lifecycle below.</
 as a healthy standby rather than getting stuck:</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>kubectl<span class="w"> </span>cnpg<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>status<span class="w"> </span>postgres-&lt;app&gt;
 </span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="c1"># the old primary's row under "Instances status" should read</span>
-</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="c1"># "Standby (async)" / "OK" — not missing, not "Standby (sync)"-stuck-catching-up</span>
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="c1"># "Standby (sync)" or "Standby (async)" / "OK" — not missing, not stuck catching up</span>
 </span></code></pre></div>
 <p>If it doesn't rejoin cleanly, see "old-timeline replica" under
 Gotchas.</p>

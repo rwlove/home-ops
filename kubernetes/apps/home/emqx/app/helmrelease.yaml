@@ -17,13 +17,26 @@ spec:
   interval: 30m
   values:
     affinity:
+      nodeAffinity:
+        # Keep brokers off control-plane nodes. On 2026-12-06 master1 (slow
+        # disk, the etcdMemberCommunicationSlow canary) went NotReady during a
+        # network event and its broker logged Mnesia dump_log overload with
+        # the rest of the cluster; the masters are the least stable hosts for
+        # a quorum-sensitive broker. Revisit once master1's disk is replaced
+        # and the MS-01 control-plane voter lands.
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: node-role.kubernetes.io/control-plane
+                  operator: DoesNotExist
       podAntiAffinity:
         # Hard spread across nodes. The `preferred` rule (in place since Dec
         # 2025) was ignored under scheduling pressure and 2-of-3 brokers
         # colocated on worker3; when that node flapped (2026-08-22) it wedged
         # MQTT and took HA↔Z-Wave down. `required` forces each of the 3
-        # brokers onto a distinct node — always satisfiable (11 nodes), and no
-        # rolling-update deadlock (a replaced pod has 8 free nodes to land on).
+        # brokers onto a distinct node — satisfiable with the 6 untainted
+        # non-control-plane workers, and no rolling-update deadlock (a
+        # replaced pod has 3 free nodes to land on).
         requiredDuringSchedulingIgnoredDuringExecution:
           - labelSelector:
               matchExpressions:

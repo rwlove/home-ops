@@ -1,0 +1,55 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumnetworkpolicy_v2.json
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: keda-operator-allow
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: keda-operator
+  # Additive — default-deny is what triggers the lockdown. Baseline already
+  # covers kube-apiserver:6443 (the operator watches ScaledObjects and scales
+  # the target), DNS and intra-namespace traffic; the rules below are explicit
+  # so the Prometheus path does not depend on the baseline's audit-mode policy.
+  enableDefaultDeny:
+    egress: false
+    ingress: false
+  egress:
+    # Prometheus scaler: the operator polls the trigger query directly
+    # (serverAddress http://kube-prometheus-stack-prometheus.observability:9090).
+    # The matching ingress entry is in kube-prometheus-stack/app/cnp-allow.yaml
+    # (prometheus-allow); a missing entry there is a SILENT drop.
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: observability
+            app.kubernetes.io/name: prometheus
+      toPorts:
+        - ports:
+            - port: "9090"
+              protocol: TCP
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumnetworkpolicy_v2.json
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: keda-metrics-apiserver-allow
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: keda-operator-metrics-apiserver
+  enableDefaultDeny:
+    egress: false
+    ingress: false
+  ingress:
+    # The external.metrics.k8s.io APIService: kube-apiserver (the HPA
+    # controller's metric reads are proxied through it) calls the metrics
+    # server on its container port 6443. kube-apiserver carries the
+    # reserved:kube-apiserver identity, not a pod identity, so fromEntities
+    # (same reason as prometheus-operator-allow).
+    - fromEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "6443"
+              protocol: TCP

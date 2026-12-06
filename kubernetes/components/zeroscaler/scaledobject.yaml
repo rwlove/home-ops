@@ -1,0 +1,52 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/keda.sh/scaledobject_v1alpha1.json
+# Scales ${APP} to 0 while its direct-NFS server is unreachable and back to 1
+# when it returns. Opt-in recipe and design notes: docs/src/zeroscaler.md.
+#
+# Substitutions (set under `postBuild.substitute` in the app's ks.yaml):
+#   APP                         required  workload name == ScaledObject name
+#   ZEROSCALER_NFS_INSTANCES    optional  probe `instance` regex, default beast:2049
+#                                         (brain:2049, or beast:2049|brain:2049
+#                                         for an app that mounts both servers)
+#   ZEROSCALER_KIND             optional  StatefulSet (default) or Deployment
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: ${APP}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: ${ZEROSCALER_KIND:=StatefulSet}
+    name: ${APP}
+  minReplicaCount: 0
+  maxReplicaCount: 1
+  pollingInterval: 30
+  # Seconds the trigger must stay inactive before 1 -> 0. On top of the 3m
+  # lookback in the query below, so a down NFS server has to stay down for
+  # roughly 4-5 minutes before the app is scaled away; the existing
+  # BlackboxProbeFailed alert pages at 5m.
+  cooldownPeriod: 60
+  advanced:
+    # Deleting this ScaledObject (opt-out, or reverting the component) puts the
+    # workload back at its original replica count instead of leaving it at 0.
+    restoreToOriginalReplicaCount: true
+  # If the query errors (Prometheus down, series missing) KEDA must NOT read
+  # that as "NFS is down": after 3 failed polls pin the workload at 1.
+  fallback:
+    failureThreshold: 3
+    replicas: 1
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://kube-prometheus-stack-prometheus.observability.svc.cluster.local:9090
+        # The shared blackbox TCP:2049 probe (observability/exporters/
+        # blackbox-exporter, Probe `nfs`). max_over_time over 3m is 0 only when
+        # every sample in the window failed: a single missed probe never scales
+        # an app down, while the first successful probe scales it back up
+        # immediately. min() across instances = any listed server down.
+        query: min(max_over_time(probe_success{job="probe/observability/nfs",instance=~"${ZEROSCALER_NFS_INSTANCES:=beast:2049}"}[3m]))
+        threshold: "1"
+        # value 1 (> 0.5) = active, scale to 1; value 0 = inactive, scale to 0.
+        activationThreshold: "0.5"
+        # false = an empty result is an error (-> fallback above), not a 0.
+        ignoreNullValues: "false"

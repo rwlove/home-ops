@@ -132,7 +132,7 @@ class Parse(unittest.TestCase):
         self.assertEqual(dropped, 1)
 
     def test_scrub_drops_internal_ip_and_host_in_name_fields(self):
-        for bad in ("192.168.5.65", "10.0.0.1", "db.cluster.local", "wiki.example.test",
+        for bad in ("192.168.255.254", "10.0.0.1", "db.cluster.local", "wiki.example.test",
                     "printer.lan"):
             line = "5 | correspondent: %s | type: ok | tags: ok | duplicate-of: none" % bad
             rows, dropped, _ = lt.parse(line)

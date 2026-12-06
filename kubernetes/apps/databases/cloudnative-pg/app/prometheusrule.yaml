@@ -47,21 +47,23 @@ spec:
           for: 10m
           labels:
             severity: warning
-        # delta()[5m] false-fires on every CNPG pod restart: the gauge
-        # resets then re-emits the persisted last-failed timestamp, which
-        # reads as a positive delta even when the failure is weeks old
-        # (same restart re-emission class as BackupFailed below). Gate on
-        # the failure timestamp being genuinely recent (<1h) instead. The
-        # metric is -1 when archiving has never failed, so the >0 guard
-        # excludes that case.
+        # Fires while archiving is failing now: the last failure is newer
+        # than the last successful archive. Both gauges are timestamps, so a
+        # pod restart re-emitting them doesn't false-fire (the delta()[5m]
+        # form did, #12538), and once one archive succeeds it clears. The
+        # <1h recency gate that replaced delta() kept firing for an hour
+        # after archiving had recovered (2026-12-06 network outage: 8
+        # clusters still alerting after ContinuousArchiving was back). The
+        # metric is -1 when archiving has never failed; >0 excludes that.
+        # One failed attempt before a retry succeeds stays under `for`.
         - alert: LastFailedArchiveTime
           annotations:
-            description: Archiving failed recently for {{ $labels.pod }}
-            summary: CNPG WAL archiving failed within the last hour.
+            description: WAL archiving is failing for {{ $labels.pod }} (last failure is newer than the last successful archive)
+            summary: CNPG WAL archiving is failing.
           expr: |-
             (cnpg_pg_stat_archiver_last_failed_time > 0)
             and
-            (time() - cnpg_pg_stat_archiver_last_failed_time < 3600)
+            (cnpg_pg_stat_archiver_last_failed_time > cnpg_pg_stat_archiver_last_archived_time)
           for: 5m
           labels:
             severity: warning

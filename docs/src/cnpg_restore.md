@@ -182,7 +182,7 @@ also `postgres-<app>-backup` (see *What survives in Garage* above).
   must match the CNPG operator. Bumping CNPG without bumping
   Barman (or vice versa) can render backups unreadable.
 - **PostgreSQL major version** in the ObjectStore must match the
-  Cluster's `imageName`. PG16 base backup cannot bootstrap a PG17
+  Cluster's image (`imageName` or the catalog entry its `imageCatalogRef` resolves to). PG16 base backup cannot bootstrap a PG17
   cluster.
 - **Recovery is slow on large clusters.** Immich and Paperless can
   take 30+ minutes on the base-backup restore alone, before WAL

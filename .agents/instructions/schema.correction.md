@@ -121,6 +121,7 @@ Whenever requested to fix or correct schemas, follow these instructions:
 | `postgresql.cnpg.io/v1` | `Cluster` | `https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/cluster_v1.json` |
 | `postgresql.cnpg.io/v1` | `Backup` | `https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/backup_v1.json` |
 | `postgresql.cnpg.io/v1` | `ScheduledBackup` | `https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/scheduledbackup_v1.json` |
+| `postgresql.cnpg.io/v1` | `ClusterImageCatalog` | `https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/postgresql.cnpg.io/clusterimagecatalog_v1.json` |
 | `barmancloud.cnpg.io/v1` | `ObjectStore` | `https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/barmancloud.cnpg.io/objectstore_v1.json` |
 | `longhorn.io/v1beta2` | `RecurringJob` | `https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/longhorn.io/recurringjob_v1beta2.json` |
 | `longhorn.io/v1beta2` | `Volume` | `https://k8s-schemas.home-operations.com/longhorn.io/volume_v1beta2.json` (the datreeio copy is stale — it lacks `backupTargetName`, which every static Volume CR here sets) |

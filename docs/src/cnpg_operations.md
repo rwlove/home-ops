@@ -45,7 +45,7 @@ deviate from the fleet.
 Almost every cluster runs 3 instances (1 primary + 2 async standbys)
 on PostgreSQL 17.11 (stock `ghcr.io/cloudnative-pg/postgresql:17.11`,
 25 clusters). Two image families sit outside that stock image, and
-you should check the live `imageName` before planning a coordinated
+you should check the live `status.image` before planning a coordinated
 bump: `postgres-adventurelog` runs `cloudnative-pg/postgis` (PostGIS
 3.7.0, `18.7-3.7.0-standard-bookworm`), and `postgres-immich`,
 `postgres-khoj` and `postgres-langgraph-memory` run
@@ -247,6 +247,7 @@ and system ID, so post-upgrade WAL and base backups land under a new
 - **They restore only onto a PG17 image.** A physical (Barman) archive is
   bound to its major version. To use one, recover into a *new* cluster
   with `imageName: ghcr.io/cloudnative-pg/postgresql:17.x-standard-trixie`
+  (an explicit `imageName` is fine for a one-off recovery cluster)
   and `externalClusters.source.serverName` set to the old prefix. It will
   not restore onto a PG18 image; going forward from PG17 data means
   restoring on 17 and re-running the major upgrade.
@@ -357,8 +358,22 @@ pruned from Garage by the `ObjectStore`'s retention policy.
 
 ### Minor-version image bumps
 
-Every cluster's `spec.imageName` is pinned explicitly in its
-`cluster.yaml` — Renovate tracks these like any other image reference.
+Engine images are pinned **once per family and major** in the
+`ClusterImageCatalog`s under
+`kubernetes/apps/databases/cloudnative-pg/catalog/` (`postgresql`,
+`postgis`, `vectorchord`; delivered by the `cloudnative-pg-catalog` Flux
+Kustomization). Every `cluster.yaml` references one with
+`spec.imageCatalogRef: {apiGroup: postgresql.cnpg.io, kind:
+ClusterImageCatalog, name: <family>, major: 18}` instead of `imageName`.
+CNPG resolves the catalog entry to `status.image` and rolls a pod only
+when that string differs from the pod's image, so a catalog edit rolls
+**every** cluster on that family at once — the same fleet-wide blast
+radius as the old grouped Renovate PR; merge it in a chosen window.
+Bundled images only (PostGIS, VectorChord): image-volume extensions are
+not used. A per-cluster staged major upgrade is `imageCatalogRef.major`
+(add the new major's entry to the catalog first). Renovate tracks the
+catalog `image:` lines through the custom managers in
+`.github/renovate/customManagers.json5`.
 `primaryUpdateStrategy: unsupervised` (set fleet-wide) means once you
 merge a bump, the operator rolls it out on its own schedule without
 waiting for a manual unlock: standbys first, then a switchover to
@@ -366,7 +381,7 @@ apply the new image to the last (former-primary) instance. Expect one
 short primary-switchover blip per bump, not a hard outage.
 
 ```sh
-# After merging a Renovate/manual imageName bump, watch the rollout
+# After merging a Renovate/manual catalog image bump, watch the rollout
 kubectl -n databases get pods -l cnpg.io/cluster=postgres-<app> -w
 
 # Confirm the new version landed on every instance
@@ -392,7 +407,7 @@ database that has them and `REINDEX` every vchordrq index (an old index
 errors `bad version number ... please use REINDEX` until rebuilt; Immich:
 `REINDEX INDEX face_index; REINDEX INDEX clip_index`, ~1 min). A PostGIS
 bump needs `SELECT postgis_extensions_upgrade()`. Check each
-`cluster.yaml`'s current `imageName`, don't copy a version string
+catalog's current `image`, don't copy a version string
 across all clusters blind.
 
 **Major-version bumps** (e.g. 16→17) *are* supported as a declarative
@@ -409,7 +424,7 @@ target image. In the same change, bump the Barman `serverName` so the
 reset post-upgrade timeline can't collide with the pre-upgrade archive,
 then seed a fresh base backup immediately after (pre-upgrade backups
 can't do cross-major PITR) and run `ANALYZE`. Rollback: revert
-`imageName`; the operator discards the failed job and restarts on the
+`imageCatalogRef.major`; the operator discards the failed job and restarts on the
 old major — no data is modified on failure. `postgres-nametag` was
 taken 16→17 this way (now on 17.11 with the rest of the stock fleet).
 
@@ -550,7 +565,7 @@ above.
 - The PostGIS (`postgres-adventurelog`) and VectorChord
   (`postgres-immich`, `postgres-khoj`, `postgres-langgraph-memory`)
   clusters are off the stock `cloudnative-pg/postgresql` image — verify
-  the live `imageName` before a coordinated bump. Immich accepts
+  the live `status.image` before a coordinated bump. Immich accepts
   PostgreSQL >= 14 < 20 and VectorChord >= 0.3 < 2.0
   (docs.immich.app/administration/postgres-standalone); `immich-admin
   schema-check` may report false drift for two trigger functions when an

@@ -34,9 +34,10 @@ Ask the user for:
    only if the user has a real estimate.
 4. **Resource requests** — default `cpu: 100m`, `memory: 512Mi`. Bump
    for known-heavy workloads (Immich, Nextcloud).
-5. **PG version** — default the most recent `ghcr.io/cloudnative-pg/postgresql`
-   tag in use elsewhere in `config/` (currently `17.5`). Don't pick a
-   newer tag without confirming the operator supports it.
+5. **PG version** — reference the `postgresql` ClusterImageCatalog at
+   the major the fleet is on (currently 18) via `imageCatalogRef`. Don't
+   add a new major to the catalog without confirming the operator
+   supports it.
 6. **Cross-namespace TCP service?** — most apps don't need this; they
    talk to `postgres-<app>-rw.databases.svc.cluster.local`. Add a
    `service.yaml` only if the consumer is outside the cluster or
@@ -91,11 +92,21 @@ spec:
   instances: 2
   priorityClassName: databases-cluster-critical
 
-  imageName: ghcr.io/cloudnative-pg/postgresql:17.5
+  # Engine image comes from the shared ClusterImageCatalog (one pin per family
+  # and major, tracked by Renovate); never set imageName here.
+  imageCatalogRef:
+    apiGroup: postgresql.cnpg.io
+    kind: ClusterImageCatalog
+    name: postgresql # or postgis / vectorchord
+    major: 18
 
   primaryUpdateStrategy: unsupervised
 
   postgresql:
+    synchronous:
+      dataDurability: preferred
+      method: any
+      number: 1
     parameters:
       pg_stat_statements.max: "10000"
       pg_stat_statements.track: all

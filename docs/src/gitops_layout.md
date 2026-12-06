@@ -31,7 +31,11 @@ under `kubernetes/apps/` is a namespace.
 - **The parents are identical copies.** Every tier parent carries the full
   spec inline: interval, `retryInterval: 2m`, `timeout: 10m`, `wait: false`,
   `sourceRef`, `dependsOn: cluster-config`, `postBuild.substituteFrom`,
-  `deletionPolicy: Orphan`, and `spec.patches` (the child defaults). Only
+  `deletionPolicy: Orphan`, and `spec.patches` (the child defaults: prune and
+  `retryInterval` for every child, the GitRepository `sourceRef` for every child
+  not labelled `home-ops.io/source: external-artifact`, the
+  `home-ops.io/child-prune=disabled` opt-out, and the deletion/HelmRelease
+  defaults). Only
   `path` and `prune` differ. `tools/lint-flux-parents.py` (pre-commit + CI)
   keeps the copies identical, so to change a shared setting, change it on all
   four in the same PR.
@@ -86,6 +90,95 @@ data:
 - every Namespace.
 
 Retiring a protected object takes a manual delete after its Git removal.
+
+## Per-app artifacts (source-watcher pilot)
+
+Every child reads the one `home-ops-kubernetes` GitRepository, so every commit
+to `main` gives all ~320 children a new source revision and each of them
+re-reconciles, whether or not its files changed. Flux's source-watcher can
+instead publish an `ExternalArtifact` per app whose revision is a digest of only
+that app's files. A child sourced from it reconciles when its own content
+changes, or on its interval.
+
+### Baseline (measured 2026-12-06)
+
+| Measure | Value |
+|---|---|
+| Commits to `main` | 36/day over 30 days (4–82/day); 216 of 232 in the last 7 days touched `kubernetes/`, ~80% of them a single app dir |
+| Child Kustomizations | ~281 reconciling (~320 objects) |
+| "Reconciliation finished" per day (Loki) | ~13k on a quiet day (8 revisions) to ~43k on a busy one (81 revisions); ~410 extra reconciles per commit; peak ~10k/hour in a merge wave |
+| kustomize-controller CPU | 7k–12k CPU-seconds/day; median 0.05 cores, 5-minute peak 1.3 of its 2-core limit; throttling ~0.004% |
+| Workqueue | peak depth 317; queue wait p50 8s, p95 90s |
+
+The load is real during merge waves but cheap: the controller is well under its
+limit and barely throttled. The thing a rollout would improve is merge-wave
+queue latency (p95 ~90s before an unrelated app's change applies), not
+capacity. Hence a one-namespace pilot, not a migration.
+
+### The pilot: `renovate`
+
+`renovate` was chosen because it is one app dir, it is not household-facing, and
+it sits outside auth, networking, storage and databases. If its source breaks,
+Renovate PRs pause; nothing else notices.
+
+- `flux-instance` lists the `source-watcher` component. flux-operator then also
+  adds `--feature-gates=ExternalArtifact=true` to kustomize-controller and
+  helm-controller, so **enabling or removing the component restarts both
+  controllers once**. Reconciles in flight are retried; the restart takes about
+  as long as a Flux upgrade does.
+- `renovate-artifacts` (Git-sourced, `dependsOn: flux-instance`) applies the
+  `ArtifactGenerator` in `renovate-operator/artifacts/`. It produces the
+  `renovate-operator` ExternalArtifact, which holds
+  `kubernetes/apps/renovate/renovate-operator/` (minus `artifacts/` and
+  `ks.yaml`) and `kubernetes/components/` at their repo paths, so the children
+  keep their `path:` values.
+- The three renovate children carry the literal label
+  `home-ops.io/source: external-artifact` and declare
+  `sourceRef: {kind: ExternalArtifact, name: renovate-operator}`. The parents'
+  sourceRef patch targets `home-ops.io/source!=external-artifact`, which also
+  matches unlabelled children, so every other child renders exactly as before.
+  `prune`, `retryInterval`, the opt-out and the deletion defaults still apply to
+  the pilot. `tools/lint-flux-ks.py` requires the label and the ExternalArtifact
+  sourceRef together; `tools/lint-flux-parents.py` requires the scoped sourceRef
+  patch.
+- Substitution is unchanged: the parent's `postBuild` and the
+  kustomize-mutating-webhook act on the child object, not its source.
+
+Placement rules:
+
+- **Never let a parent render an `ArtifactGenerator` directly.** If its CRD is
+  missing, the parent's dry-run fails and the whole tier stops. Put it in its
+  own Git-sourced child, as `renovate-artifacts` is, so a missing CRD fails only
+  that child.
+- **The generator's child must stay Git-sourced.** A child that reads the
+  artifact it applies can't recover once the artifact is gone.
+
+### When source-watcher is down
+
+The artifact is served from source-watcher's own (ephemeral) storage. While it
+is down, the pilot children fail to fetch their source and go NotReady. A failed
+fetch never reaches apply or garbage collection, so nothing in `renovate` is
+changed or deleted; Renovate just gets no new config until it is back. On
+restart the generator rebuilds the artifact. If it stays down, roll back.
+
+### Rollback
+
+1. Delete the `home-ops.io/source` label, the `sourceRef` and the
+   `renovate-artifacts` dependsOn entry from the three children in
+   `renovate/renovate-operator/ks.yaml`. The parents' patch gives them the
+   GitRepository again; their inventories are unchanged, so nothing is pruned.
+2. Same or a later PR: remove the `renovate-artifacts` Kustomization and the
+   `artifacts/` dir. Pruning the generator garbage-collects its ExternalArtifact.
+3. Last, and only once no generator remains: drop `source-watcher` from the
+   `flux-instance` components (another restart of both controllers).
+
+### Judging it
+
+After a week, compare the renovate children's "Reconciliation finished" count
+in Loki with that of a Git-sourced child on the same interval. They should
+reconcile on renovate commits and on their interval only. Extend the pattern
+only if merge-wave queue latency is a felt problem; the CPU numbers above don't
+justify it.
 
 ## Moving a dir between parents
 

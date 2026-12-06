@@ -1,0 +1,31 @@
+---
+# yaml-language-server: $schema=https://k8s-schemas.home-operations.com/source.extensions.fluxcd.io/artifactgenerator_v1beta1.json
+# source-watcher pilot (docs/src/gitops_layout.md): one ExternalArtifact holding
+# only this app's dirs plus kubernetes/components, laid out at the same paths as
+# in the repo, so the children keep their `path:` values. Its revision is a
+# content digest, so a commit elsewhere in the repo does not move it and the
+# renovate children skip the reconcile it would otherwise cause.
+apiVersion: source.extensions.fluxcd.io/v1beta1
+kind: ArtifactGenerator
+metadata:
+  name: renovate
+spec:
+  sources:
+    - alias: repo
+      kind: GitRepository
+      name: home-ops-kubernetes
+      namespace: flux-system
+  artifacts:
+    - name: renovate-operator
+      originRevision: "@repo"
+      copy:
+        - from: "@repo/kubernetes/apps/renovate/renovate-operator/**"
+          to: "@artifact/kubernetes/apps/renovate/renovate-operator/"
+          exclude:
+            # The generator and the Flux Kustomizations are applied from Git,
+            # never from the artifact; keeping them out stops an edit to them
+            # from moving the artifact digest.
+            - "artifacts/**"
+            - "ks.yaml"
+        - from: "@repo/kubernetes/components/**"
+          to: "@artifact/kubernetes/components/"

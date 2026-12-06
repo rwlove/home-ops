@@ -6,6 +6,13 @@ metadata:
   name: ate-system
   labels:
     kustomize.toolkit.fluxcd.io/prune: disabled
-    # DRAFT: PSS tier intentionally unset pending substrate pod-security audit
-    # (ate-api-server / atelet run privileged-ish workloads). Ramp audit->warn
-    # ->enforce once the control plane is live. TODO(verify PSS tier).
+    # PSS: enforce=privileged. The atelet DaemonSet (3 pods) mounts hostPath
+    # volumes, so it violates baseline (server dry-run 2026-12-06). Pinned
+    # explicitly so the cluster default (docs/src/pod_security_default.md)
+    # never applies here; audit/warn=baseline keep surfacing the gap.
+    pod-security.kubernetes.io/audit: baseline
+    pod-security.kubernetes.io/audit-version: latest
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: baseline
+    pod-security.kubernetes.io/warn-version: latest

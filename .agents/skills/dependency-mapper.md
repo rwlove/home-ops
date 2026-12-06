@@ -341,7 +341,8 @@ This repository:
   `flux-system`).
 - `kubernetes/components/` holds shared kustomize Components:
   - `components/repos/app-template/` — single OCIRepository named
-    `app-template` referenced by ~79 apps via `components:`.
+    `app-template`, rendered once per namespace by
+    `kubernetes/apps/<ns>/kustomization.yaml`; apps use it via `chartRef`.
   - `components/alerts/` — alertmanager + github-status alerts.
   - `components/theme-park/` — theme-park EnvoyExtensionPolicy.
 

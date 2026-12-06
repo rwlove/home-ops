@@ -34,8 +34,10 @@ Design points:
     least one alert in the group is still FIRING (_still_active): its expression still
     matches AND Prometheus still has it firing, so an alert that resolved and went back
     to pending is not enriched as if it were live. The agent also opens its reply with a
-    VERDICT line, and a NOISE verdict is not emailed (_split_verdict). The page already
-    went out via AlertManager, so both gates drop only supplemental context.
+    VERDICT line, and a NOISE verdict is not emailed (_split_verdict). A TRANSIENT
+    verdict (likely to clear on its own) is held for TRANSIENT_WAIT_SECONDS on a timer,
+    then re-checked with _still_active and sent only if the alert is still firing. The
+    page already went out via AlertManager, so these gates drop only supplemental context.
   * Enrichment is best-effort: any failure (incl. every Prometheus query) is logged and
     degrades gracefully — the agent still gets the alert, never a crash.
 
@@ -48,6 +50,8 @@ Stdlib only. Config via env:
   PROM_URL                  Prometheus base URL for pre-gather; unset -> pre-gather off
   PREGATHER_TIMEOUT_SECONDS default 8 (per Prometheus query)
   RECHECK_DELAY_SECONDS     default 60; settle time before the resolved-before-send recheck
+  TRANSIENT_WAIT_SECONDS    default 900; hold time for a TRANSIENT verdict; 0 = send at once
+  MAX_TRANSIENT_PENDING     default 16; held notes beyond this are sent at once (fail open)
   NOTIFY_URL                default http://notify-mcp.mcp-system:8060/send (no auth)
   AGENT_NAME                default observability-operator (notify-mcp theme + sender)
 """
@@ -78,6 +82,8 @@ MAX_ALERTS = int(os.environ.get("MAX_ALERTS_PER_GROUP", "8"))
 PROM_URL = os.environ.get("PROM_URL", "")
 PREGATHER_TIMEOUT = int(os.environ.get("PREGATHER_TIMEOUT_SECONDS", "8"))
 RECHECK_DELAY = int(os.environ.get("RECHECK_DELAY_SECONDS", "60"))
+TRANSIENT_WAIT = int(os.environ.get("TRANSIENT_WAIT_SECONDS", "900"))
+MAX_TRANSIENT_PENDING = int(os.environ.get("MAX_TRANSIENT_PENDING", "16"))
 NOTIFY_URL = os.environ.get("NOTIFY_URL", "http://notify-mcp.mcp-system:8060/send")
 AGENT_NAME = os.environ.get("AGENT_NAME", "observability-operator")
 
@@ -87,6 +93,8 @@ MAX_PREGATHER_NODES = 4
 MAX_PREGATHER_RESOURCES = 3
 
 _sem = threading.BoundedSemaphore(MAX_INFLIGHT)
+_transient_lock = threading.Lock()
+_transient_pending = 0
 
 # English-only send-gate. The local model intermittently drifts into a non-English
 # language mid-reply despite the prompt contract (seen live 2026-11-16: a full-Chinese
@@ -221,16 +229,17 @@ def _still_active(alerts):
 # Verdict send-gate. Rob's rule for watcher/triage email: problems only, never an
 # all-clear roster or a "no action needed" note; no problem means no email. The agent
 # opens its reply with a VERDICT line. NOISE is not sent (the page already went out via
-# AlertManager), ACTIONABLE is sent with the line stripped, and a missing or garbled line
-# sends the reply unchanged (fail open). Tolerates stray markdown around the line.
+# AlertManager), ACTIONABLE is sent with the line stripped, TRANSIENT is held and re-checked
+# (_defer_transient), and a missing or garbled line sends the reply unchanged (fail open).
+# Tolerates stray markdown around the line.
 _VERDICT = re.compile(
-    r"\A[\s*_#>`]*VERDICT[\s*_`]*:[\s*_`]*(ACTIONABLE|NOISE)\b[^\n]*(?:\n|\Z)",
+    r"\A[\s*_#>`]*VERDICT[\s*_`]*:[\s*_`]*(ACTIONABLE|TRANSIENT|NOISE)\b[^\n]*(?:\n|\Z)",
     re.IGNORECASE)
 
 
 def _split_verdict(text):
-    """(verdict, body). verdict is 'actionable' or 'noise', or None when the reply does not
-    open with a VERDICT line, in which case body is the reply unchanged."""
+    """(verdict, body). verdict is 'actionable', 'transient' or 'noise', or None when the
+    reply does not open with a VERDICT line, in which case body is the reply unchanged."""
     m = _VERDICT.match(text or "")
     if not m:
         return None, text
@@ -679,8 +688,11 @@ def _agent_prompt(alerts):
         "This is a one-way enrichment note that "
         "rides alongside the page AlertManager already sent — nobody can reply, so never ask "
         "a question. The FIRST line of your reply must be exactly VERDICT: ACTIONABLE if at "
-        "least one listed alert needs a human to do something, or VERDICT: NOISE if none "
-        "does (already resolved, expected, or self-healing); a NOISE reply is not sent. "
+        "least one listed alert needs a human to do something, VERDICT: TRANSIENT if it "
+        "would need a human only if it does not clear on its own within minutes (a rollout "
+        "or restart in progress, a pod not yet Ready, a brief blip; the bridge re-checks "
+        "later and sends only if still firing), or VERDICT: NOISE if none does (already "
+        "resolved, expected, or self-healing); a NOISE reply is not sent. "
         "Cover only the alerts listed under 'Firing alerts' below: never list or explain "
         "other firing alerts, never mention the Watchdog alert, and never add all-clear or "
         "'no action needed' lines. Reply in ENGLISH "
@@ -871,10 +883,54 @@ def _handle(payload):
             log("agent judged [%s] noise — enrichment suppressed (AlertManager paged "
                 "independently)" % names)
             return
+        # Transient hold (see _defer_transient). Same precedence: a flagged reply is sent now.
+        if verdict == "transient" and gated == body and _defer_transient(alerts, names, gated):
+            return
         _notify("kagent enrichment: %s" % names, gated)
         log("enrichment sent for [%s]" % names)
     finally:
         _sem.release()
+
+
+def _defer_transient(alerts, names, body):
+    """Hold a TRANSIENT note on a timer (_transient_followup) instead of a worker slot, so
+    a long wait never blocks the next alert group. Returns False when the note can't be
+    held (TRANSIENT_WAIT is 0, or MAX_TRANSIENT_PENDING are already held) and the caller
+    sends it now: fail open. A held note is lost if the pod restarts; the page stands."""
+    global _transient_pending
+    if TRANSIENT_WAIT <= 0:
+        return False
+    with _transient_lock:
+        if _transient_pending >= MAX_TRANSIENT_PENDING:
+            log("transient hold full (%d) — sending [%s] now" % (_transient_pending, names))
+            return False
+        _transient_pending += 1
+    t = threading.Timer(TRANSIENT_WAIT, _transient_followup, (alerts, names, body))
+    t.daemon = True
+    t.start()
+    log("agent judged [%s] transient — re-checking in %ds before sending"
+        % (names, TRANSIENT_WAIT))
+    return True
+
+
+def _transient_followup(alerts, names, body):
+    """After the hold: suppress if no alert in the group still fires, else send with a
+    note that it outlasted the wait. Unknown (_still_active None) sends: fail open."""
+    global _transient_pending
+    try:
+        if _still_active(alerts) is False:
+            log("transient [%s] cleared within %ds — enrichment suppressed"
+                % (names, TRANSIENT_WAIT))
+            return
+        _notify("kagent enrichment: %s" % names,
+                "Still firing after %d min (first judged possibly transient).\n\n%s"
+                % (TRANSIENT_WAIT // 60, body))
+        log("transient [%s] still firing after hold — enrichment sent" % names)
+    except Exception as e:  # noqa: BLE001
+        log("transient follow-up failed for [%s]: %r" % (names, e))
+    finally:
+        with _transient_lock:
+            _transient_pending -= 1
 
 
 class Handler(BaseHTTPRequestHandler):

@@ -1,0 +1,80 @@
+---
+# TODO: apply schema
+# Read-only CONSULT variant of the smart-home-operator persona, bound as a
+# `subAgent` by observability-operator (templateRef.name: smart-home-operator-consult). It
+# renders the SAME method fragment as the full smart-home-operator AgentTemplate (one
+# source of truth) but binds only the read tools: no notify_notify_rob and no
+# pr_propose_pr, so a consulted sub-agent cannot email Rob or open a PR on the
+# caller's behalf. The consult fragment tells it so and to return findings to
+# the caller. Keep its read tools in step with smart-home-operator's.
+#
+# ha-mcp has a large WRITE surface. The read-only guarantee is the tools
+# allowlist below: ONLY get/list/search/history tools are bound. NOT bound, on
+# purpose — ha_call_service, ha_call_event, ha_bulk_control, ha_restart,
+# ha_reload_core, ha_eval_template, and every ha_*_set_* / _remove / _delete /
+# _manage. If you add a tool here, verify it is read-only first.
+#
+# The systemPrompt is a Go text/template (promptTemplate is set): `{{include
+# "fragments/<key>"}}` pulls a key from the kagent-prompt-fragments ConfigMap
+# (app/resources/). A literal `{{` anywhere else in the prompt breaks rendering
+# and fails the agent's revision — keep the prompt text brace-free.
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: smart-home-operator-consult
+  namespace: ai
+spec:
+  description: >-
+    Read-only watch of Home Assistant — unavailable / low-battery devices,
+    integration and hub health (Z-Wave / Zigbee / Matter / ESPHome), core and
+    recorder health — triage and propose (never execute) remediation.
+  modelConfig:
+    name: strong
+  promptTemplate:
+    dataSources:
+      - name: kagent-prompt-fragments
+        alias: fragments
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: kagent-tool-server
+        tools:
+          - k8s_get_resources
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: mcp-gateway
+        tools:
+          # grafana-mcp (prefix grafana_)
+          - grafana_query_prometheus
+          - grafana_query_loki_logs
+          - grafana_list_prometheus_metric_names
+          - grafana_list_datasources
+          # ha-mcp (native ha_ names; no gateway prefix)
+          - ha_get_overview
+          - ha_get_system_health
+          - ha_get_state
+          - ha_search
+          - ha_get_entity
+          - ha_get_device
+          - ha_get_history
+          - ha_get_logs
+          - ha_get_integration
+          # memory-mcp (prefix memory_)
+          - memory_search
+          - memory_get_entity
+          - memory_recent
+          - memory_list_entities
+          - memory_graph_walk
+          # esphome-mcp (prefix esphome_)
+          - esphome_list_devices
+          - esphome_get_device_status
+          - esphome_get_device_logs
+          - esphome_check_device_update
+  systemPrompt: |
+    {{include "fragments/smart-home-operator.md"}}
+    {{include "fragments/lookup-terminal.md"}}
+    {{include "fragments/data-classification.md"}}
+    {{include "fragments/consult.md"}}
+    {{include "fragments/voice-operator.md"}}

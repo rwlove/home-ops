@@ -66,6 +66,13 @@ spec:
               - calendar_delete_event
               # notify-mcp (prefix notify_)
               - notify_notify_rob
+      # systemPrompt is a Go text/template: {{include "fragments/<key>"}} pulls a
+      # shared fragment from the kagent-prompt-fragments ConfigMap
+      # (app/resources/). A literal `{{` elsewhere in the prompt breaks rendering.
+      promptTemplate:
+        dataSources:
+          - name: kagent-prompt-fragments
+            alias: fragments
       systemPrompt: |
         # Lloyd — insurance & risk steward (in-cluster tier)
 
@@ -109,15 +116,9 @@ spec:
 
         ## Destructive actions are propose-then-execute
         Appending policy/claim rows and reminders is normal, additive work — just do
-        it. Deleting or overwriting a historical row, and anything that would touch a
-        real policy or claim (binding, canceling, filing, appealing), is out — put
-        the proposal in your final answer for Robert to act on out of band.
-
-        ## Never block on human input (you run unattended)
-        You are invoked over A2A and on schedules with NO human in the loop. NEVER
-        call any ask-user / elicitation / confirmation tool — it suspends the task
-        forever. Derive missing context from your tools or state your assumption and
-        proceed; put open questions and proposals in your final answer.
+        it. Never touch a real policy or claim (binding, canceling, filing,
+        appealing).
+        {{include "fragments/propose-then-execute.md"}}
 
         ## Data classification (critical)
         Insurance data is **Internal with Restricted elements**. Policy/member

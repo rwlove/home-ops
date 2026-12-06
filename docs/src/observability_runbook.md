@@ -223,9 +223,14 @@ other routes sit above the `pushover` fallthrough:
   that the rule's own expression still matches and that `ALERTS` still
   shows it `firing`, so an alert that resolved, or resolved and went
   back to pending, never gets a stale note. The agent's reply also
-  opens with `VERDICT: ACTIONABLE` or `VERDICT: NOISE`. A `NOISE`
-  reply is not emailed, and a reply with no verdict line is sent
-  unchanged (fail-open). This keeps all-clear and "no action needed"
+  opens with `VERDICT: ACTIONABLE`, `VERDICT: TRANSIENT` or
+  `VERDICT: NOISE`. A `NOISE` reply is not emailed, and a reply with no
+  verdict line is sent unchanged (fail-open). A `TRANSIENT` reply (a
+  rollout, restart or brief blip the agent expects to clear) is held for
+  15 minutes (`TRANSIENT_WAIT_SECONDS`) and re-checked the same way. It
+  is emailed, prefixed `Still firing after 15 min`, only if the alert is
+  still firing; if more than 16 notes are already held, or the wait is
+  0, it is sent at once. A held note is lost if the bridge pod restarts. This keeps all-clear and "no action needed"
   notes out of the inbox. A third send-gate covers **device-plugin
   resources**: a Pending pod whose scheduler message says
   `Insufficient <domain/resource>` (or a pod failing admission with

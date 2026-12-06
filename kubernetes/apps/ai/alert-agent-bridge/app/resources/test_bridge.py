@@ -1,5 +1,5 @@
 """Tests for bridge.py's send-gates: the extended-resource evidence + completeness gate,
-the still-firing recheck, and the VERDICT gate.
+the still-firing recheck, the VERDICT gate, and the TRANSIENT hold.
 
 Run from this directory: python3 -m unittest test_bridge
 
@@ -470,6 +470,105 @@ class SendGates(unittest.TestCase):
 
     def test_noise_verdict_without_ext_resource_problem_is_suppressed(self):
         self.assertEqual(run_handle("VERDICT: NOISE\nAll benign.", FakeProm())[0], [])
+
+
+TRANSIENT_REPLY = (
+    "VERDICT: TRANSIENT\nLokiRequestLatency: push p99 3.6s since a compactor restart 2m ago. "
+    "Next step: if it persists, check Ceph write latency on Loki's node."
+)
+
+
+class FakeTimer:
+    """threading.Timer stand-in that records the hold instead of waiting."""
+    made = []
+
+    def __init__(self, interval, fn, args):
+        self.interval, self.fn, self.args = interval, fn, args
+        self.daemon = False
+        FakeTimer.made.append(self)
+
+    def start(self):
+        pass
+
+
+class TransientHold(unittest.TestCase):
+    """VERDICT: TRANSIENT is held on a timer, re-checked, and sent only if still firing."""
+
+    def setUp(self):
+        FakeTimer.made = []
+        bridge._transient_pending = 0
+
+    def hold(self, reply, prom, **env):
+        with mock.patch.object(bridge.threading, "Timer", FakeTimer), \
+                mock.patch.multiple(bridge, **dict({"TRANSIENT_WAIT": 900}, **env)):
+            return handle(LOKI_PAYLOAD, reply, prom)
+
+    def follow_up(self, prom):
+        sent = []
+        t = FakeTimer.made[0]
+        with mock.patch.object(bridge, "_prom_opt", prom), \
+                mock.patch.object(bridge, "PROM_URL", "http://prometheus.example.test"), \
+                mock.patch.object(bridge, "_notify", lambda subj, body: sent.append((subj, body))):
+            t.fn(*t.args)
+        return sent
+
+    def test_parsed(self):
+        self.assertEqual(bridge._split_verdict(TRANSIENT_REPLY)[0], "transient")
+
+    def test_prompt_offers_it(self):
+        self.assertIn("VERDICT: TRANSIENT", bridge._agent_prompt(bridge._firing(LOKI_PAYLOAD)))
+
+    def test_held_not_sent_and_worker_slot_released(self):
+        self.assertEqual(self.hold(TRANSIENT_REPLY, RecheckProm()), [])
+        self.assertEqual(len(FakeTimer.made), 1)
+        self.assertEqual(FakeTimer.made[0].interval, bridge.TRANSIENT_WAIT)
+        self.assertTrue(FakeTimer.made[0].daemon)
+        self.assertEqual(bridge._transient_pending, 1)
+        # _handle released its semaphore slot: all MAX_INFLIGHT are free again.
+        got = [bridge._sem.acquire(blocking=False) for _ in range(bridge.MAX_INFLIGHT)]
+        for ok in got:
+            if ok:
+                bridge._sem.release()
+        self.assertTrue(all(got))
+
+    def test_cleared_during_hold_sends_nothing(self):
+        self.hold(TRANSIENT_REPLY, RecheckProm())
+        self.assertEqual(self.follow_up(RecheckProm(expr_true=False)), [])
+        self.assertEqual(bridge._transient_pending, 0)
+
+    def test_still_firing_after_hold_is_sent_with_a_note(self):
+        self.hold(TRANSIENT_REPLY, RecheckProm())
+        sent = self.follow_up(RecheckProm())
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][0], "kagent enrichment: LokiRequestLatency")
+        self.assertTrue(sent[0][1].startswith("Still firing after 15 min"))
+        self.assertIn("compactor restart", sent[0][1])
+        self.assertNotIn("VERDICT", sent[0][1])
+        self.assertEqual(bridge._transient_pending, 0)
+
+    def test_unknown_after_hold_fails_open(self):
+        self.hold(TRANSIENT_REPLY, RecheckProm())
+        self.assertEqual(len(self.follow_up(RecheckProm(expr_down=True))), 1)
+
+    def test_cleared_before_the_first_send_is_not_held(self):
+        self.assertEqual(self.hold(TRANSIENT_REPLY, RecheckProm(state="pending")), [])
+        self.assertEqual(FakeTimer.made, [])
+
+    def test_full_hold_sends_now(self):
+        sent = self.hold(TRANSIENT_REPLY, RecheckProm(), MAX_TRANSIENT_PENDING=0)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(FakeTimer.made, [])
+
+    def test_zero_wait_sends_now(self):
+        sent = self.hold(TRANSIENT_REPLY, RecheckProm(), TRANSIENT_WAIT=0)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(FakeTimer.made, [])
+
+    def test_ext_resource_flag_is_not_held(self):
+        with mock.patch.object(bridge.threading, "Timer", FakeTimer):
+            sent, _ = run_handle("VERDICT: TRANSIENT\n" + MISS_REPLY, FakeProm())
+        self.assertIn("INCOMPLETE DIAGNOSIS", sent[0][1])
+        self.assertEqual(FakeTimer.made, [])
 
 
 class AgentInstructions(unittest.TestCase):

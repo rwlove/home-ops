@@ -89,7 +89,12 @@ persona):
   100%. A claimed BGP authentication problem (`MissingAuthSecret`, "no auth
   configured", MD5) is dropped the same way when every
   `cilium_bgp_control_plane_session_state` series stayed established over the
-  window: the sessions are unauthenticated by design. Tests:
+  window: the sessions are unauthenticated by design. A claimed Omada device
+  CPU/memory spike is dropped with its fix when every device the chunk names
+  (by name or management IP) averaged under 80% CPU and memory over the last
+  30 minutes of `omada_device_{cpu,mem}_percentage`. Switch management CPUs
+  burst to ~90% for minutes many times a day, and the agent reads one live
+  sample. Tests:
   `python3 -m unittest test_cilium_verify` from `resources/`.
 - `observability-triage` / `observability-doer` — `resources/observability_verify.py`
   rewrites a "Kustomizations failing/pending" claim to its real root(s) when

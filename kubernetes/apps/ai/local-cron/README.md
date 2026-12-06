@@ -82,8 +82,9 @@ persona):
   ledger-triage-test2`) that Robert reads before it is unsuspended.
 - `ml-triage` / `ml-doer`
 - `network-triage` — a claimed flow-table / conntrack / BPF-map exhaustion is
-  checked against Prometheus (CT/NAT map pressure, Hubble lost events
-  excluding the ring-buffer source, map-insertion drops) by
+  checked against Prometheus (CT/NAT map pressure and map-insertion drops;
+  Hubble lost events are observability loss, not datapath drops, so they are
+  not a signal) by
   `resources/cilium_verify.py` and dropped, together with the "Proposed fix"
   chunk that follows it, when contradicted. The `hubble status`
   "65,535/65,535 flows" figure is the observer ring buffer and always reads

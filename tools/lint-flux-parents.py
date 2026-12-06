@@ -19,9 +19,12 @@ Checks:
 - the parents' paths are exactly the roots, one to one: ./kubernetes/apps plus
   every ./kubernetes/tiers/<t> that has a kustomization.yaml (a root no parent
   points at leaves its dirs unmanaged);
-- the child-default patches are the expected three, including the
+- the child-default patches are the expected four, including the
   home-ops.io/child-prune=disabled opt-out (removing it from every copy at once
-  would still pass an identity check);
+  would still pass an identity check), an unscoped prune/retryInterval patch,
+  and exactly one sourceRef patch scoped to
+  home-ops.io/source!=external-artifact (the source-watcher pilot children
+  declare their own ExternalArtifact sourceRef; see docs/src/gitops_layout.md);
 - `prune: false` only with the annotation home-ops.io/move-window naming the
   open window's PR (a forgotten one silently leaks removals);
 - no other YAML in the dir: the sync Kustomization applies the whole directory,
@@ -39,6 +42,9 @@ import yaml
 LABEL = "home-ops.io/tier-parent"
 NON_PARENTS = {"cluster-config"}
 PER_PARENT = {"path", "prune"}
+# Children carrying home-ops.io/source: external-artifact declare their own
+# ExternalArtifact sourceRef; `!=` still matches children without the label.
+SOURCE_SELECTOR = "home-ops.io/source!=external-artifact"
 
 
 def main() -> int:
@@ -97,8 +103,18 @@ def main() -> int:
         if len(((ref.get("postBuild") or {}).get("substituteFrom")) or []) < 2:
             errors.append(f"{where}: postBuild.substituteFrom must list cluster-config and cluster-secrets")
         patches = ref.get("patches") or []
-        if len(patches) != 3:
-            errors.append(f"{where}: expected the 3 child-default patches, found {len(patches)}")
+        if len(patches) != 4:
+            errors.append(f"{where}: expected the 4 child-default patches, found {len(patches)}")
+        # prune/retryInterval reach every child; sourceRef reaches every child
+        # except the ExternalArtifact-sourced ones (source-watcher pilot).
+        unscoped = [p for p in patches if not (p.get("target") or {}).get("labelSelector")]
+        if not any("prune: true" in str(p.get("patch", "")) and "retryInterval:" in str(p.get("patch", "")) for p in unscoped):
+            errors.append(f"{where}: missing the unscoped prune: true + retryInterval patch")
+        src = [p for p in patches if "sourceRef:" in str(p.get("patch", ""))]
+        if len(src) != 1 or (src[0].get("target") or {}).get("labelSelector") != SOURCE_SELECTOR:
+            errors.append(f"{where}: exactly one patch must inject sourceRef, targeted at labelSelector {SOURCE_SELECTOR}")
+        elif "home-ops-kubernetes" not in str(src[0].get("patch", "")):
+            errors.append(f"{where}: the sourceRef patch must point children at GitRepository home-ops-kubernetes")
         optout = [p for p in patches if (p.get("target") or {}).get("labelSelector") == "home-ops.io/child-prune=disabled"]
         if len(optout) != 1 or "prune: false" not in str(optout[0].get("patch", "")):
             errors.append(f"{where}: missing the home-ops.io/child-prune=disabled -> prune: false opt-out patch")

@@ -48,6 +48,11 @@ during an Authelia incident.
 - `sourceRef`, `retryInterval` and `prune: true`: the tier parents' patch
   (`spec.patches` on each parent in `kubernetes/flux/cluster/ks.yaml`) injects all three and **overrides** any child
   value (strategic merge is patch-wins). It sets `retryInterval: 2m`.
+  Sole exception: a child labelled `home-ops.io/source: external-artifact`
+  (the source-watcher pilot, `docs/src/gitops_layout.md`) is skipped by the
+  sourceRef patch and must declare its own `sourceRef` of kind
+  `ExternalArtifact`. The label and the sourceRef go together; the lint
+  rejects either alone.
 - To opt a child out of pruning, label it `home-ops.io/child-prune: disabled`
   (literal in its `ks.yaml`; `prune: false` may stay as documentation).
 - To protect a parent-rendered object from garbage collection entirely, label

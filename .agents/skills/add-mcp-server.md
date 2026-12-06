@@ -25,7 +25,7 @@ Canonical references in the repo:
 kubernetes/apps/mcp-system/<app>/
 ├── ks.yaml                       # 2 Kustomizations: app + mcpserverregistration
 ├── app/
-│   ├── kustomization.yaml        # uses components/repos/app-template
+│   ├── kustomization.yaml        # chartRef app-template (namespace renders it)
 │   ├── helmrelease.yaml
 │   └── externalsecret.yaml       # if upstream needs an API key
 └── mcp/
@@ -113,8 +113,6 @@ spec:
 # yaml-language-server: $schema=https://json.schemastore.org/kustomization
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-components:
-  - ../../../../components/repos/app-template
 resources:
   - ./helmrelease.yaml
   # - ./externalsecret.yaml   # add if secrets needed

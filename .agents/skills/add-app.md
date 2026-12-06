@@ -7,8 +7,10 @@ description: Scaffold a new app-template HelmRelease application in this repo
 
 This skill scaffolds a new application following the conventions in
 `kubernetes/apps/`. The app-template chart is shared via the
-`components/repos/app-template/` Component — apps consume it through
-`chartRef`, not by creating their own `OCIRepository`.
+`components/repos/app-template/` Component, rendered once per namespace by
+`kubernetes/apps/<namespace>/kustomization.yaml`. Apps consume it through
+`chartRef` and neither render the Component nor create their own
+`OCIRepository`.
 
 For MCP servers under `kubernetes/apps/mcp-system/`, prefer the
 `add-mcp-server` skill — that pattern has a sidecar
@@ -77,16 +79,18 @@ spec:
 # yaml-language-server: $schema=https://json.schemastore.org/kustomization
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-components:
-  - ../../../../components/repos/app-template
 resources:
   - ./helmrelease.yaml
   # - ./externalsecret.yaml   # add if secrets needed
 ```
 
-The `components/repos/app-template/` Component supplies the shared
-`OCIRepository/app-template`. Do not create a per-app `ocirepository.yaml`
-for the app-template chart.
+The shared `OCIRepository/app-template` comes from the namespace-level
+`kubernetes/apps/<namespace>/kustomization.yaml`, which lists
+`../../components/repos/app-template` under `components:`. Do not add the
+Component to the app's own `kustomization.yaml`: several producers of one
+source race in flate CI ("missing url"). Do not create a per-app
+`ocirepository.yaml` either. In a new namespace, add the Component to the
+namespace `kustomization.yaml` first.
 
 ---
 

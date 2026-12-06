@@ -13,6 +13,12 @@
       datasourceTemplate: "docker",
     },
     {
+      // Engine images are now pinned ONCE per family/major in the
+      // ClusterImageCatalogs under cloudnative-pg/catalog/ (`image:` keys); the
+      // clusters reference them via imageCatalogRef. The cluster.yaml pattern
+      // is kept so a cluster that is ever put back on `imageName:` is still
+      // tracked. Built-in `kubernetes` manager is disabled for the catalog dir
+      // in packageRules.json5 so these deps are not detected twice.
       // CNPG pins its Postgres engine image in the non-standard `imageName:`
       // field. The built-in kubernetes manager only matches `image:`, and no
       // manager above matches `imageName:`, so Renovate detected ZERO of the
@@ -27,9 +33,10 @@
       description: "Process CNPG cluster engine imageName",
       managerFilePatterns: [
         "/^kubernetes/apps/databases/cloudnative-pg/config/.+/cluster\\.yaml$/",
+        "/^kubernetes/apps/databases/cloudnative-pg/catalog/.+\\.yaml$/",
       ],
       matchStrings: [
-        "imageName:\\s+(?<depName>ghcr\\.io/cloudnative-pg/postgresql):(?<currentValue>\\S+)",
+        "(?:imageName|image):\\s+(?<depName>ghcr\\.io/cloudnative-pg/postgresql):(?<currentValue>\\S+)",
       ],
       datasourceTemplate: "docker",
     },
@@ -47,9 +54,10 @@
       description: "Process CNPG PostGIS / VectorChord engine imageName (tag + digest)",
       managerFilePatterns: [
         "/^kubernetes/apps/databases/cloudnative-pg/config/.+/cluster\\.yaml$/",
+        "/^kubernetes/apps/databases/cloudnative-pg/catalog/.+\\.yaml$/",
       ],
       matchStrings: [
-        "imageName:\\s+(?<depName>ghcr\\.io/(?:cloudnative-pg/postgis|tensorchord/cloudnative-vectorchord)):(?<currentValue>[^@\\s]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?",
+        "(?:imageName|image):\\s+(?<depName>ghcr\\.io/(?:cloudnative-pg/postgis|tensorchord/cloudnative-vectorchord)):(?<currentValue>[^@\\s]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?",
       ],
       datasourceTemplate: "docker",
     },

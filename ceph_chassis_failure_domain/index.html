@@ -3066,19 +3066,25 @@ source OSDs free space as each PG finishes.</p>
   <code>CephPG*AtRisk</code> or <code>CephSlowOps</code>; any of them is the abort signal
   (<code>ceph osd set norebalance</code>, then assess).</li>
 <li><strong>The control plane shares the path.</strong> <code>beast</code> itself has a 10 GbE
-  uplink to the 10 GbE switch, but that switch reaches the core switch
-  over a <strong>single 1 GbE link</strong>. master1 and worker2-4 (1 GbE each) sit on
-  the core switch, so all backfill between <code>beast</code> and the bare-metal
-  OSDs crosses that one link. So does etcd traffic between master1 and
-  the two etcd voter VMs on <code>beast</code>. master1's disk (osd.1, a main
-  backfill target) also holds etcd. Abort on any etcd leader change,
+  uplink to the 10 GbE switch (switch-10), but that switch reaches the
+  core switch (switch-core) over only 1 GbE links. This run used a
+  <strong>single 1 GbE link</strong>; since 2026-12-06 the two switches are joined by
+  a 2 x 1 GbE LACP LAG (switch-10 ports 1+2 to switch-core ports 25+26),
+  so the figures below were measured on the single link and the ceiling
+  is now about twice as high (a single flow still tops out at 1 GbE,
+  because LACP hashes per flow). master1 has no 10 GbE port (1 GbE only,
+  like worker2-4) and sits on the core switch, so all backfill between
+  <code>beast</code> and the bare-metal OSDs crosses the inter-switch link. So does
+  etcd traffic between master1 and the two etcd voter VMs on <code>beast</code>. master1's disk (osd.1, a main backfill
+  target) also holds etcd. Abort on any etcd leader change,
   <code>NodeDiskIOSaturation</code> on master1, Ceph <code>OSD_SLOW_PING_TIME_*</code>,
   <code>MON_DOWN</code>, or OSDs flapping. Treat <code>etcdMemberCommunicationSlow</code> as a
   signal to throttle (below), and never silence it.</li>
-<li>About 2.2 TiB of writes, most of it over that 1 GbE link. It took
+<li>About 2.2 TiB of writes, most of it over the single 1 GbE link. It took
   9 h 45 min. Start in the afternoon or early evening ET, outside CNPG
   base-backup windows.</li>
-<li><strong>Concurrency is capped by that link, not by Ceph.</strong> Measured with
+<li><strong>Concurrency was capped by that link, not by Ceph.</strong> Measured on the
+  single 1 GbE link, with
   <code>osd_mclock_override_recovery_settings true</code>,
   <code>osd_recovery_max_active 1</code> and <code>osd_mclock_profile high_client_ops</code>:</li>
 </ul>
@@ -3111,9 +3117,11 @@ source OSDs free space as each PG finishes.</p>
 <p>Run at <strong>2</strong>. The master2-master3 path (both on <code>beast</code>) stayed at
   25 ms throughout; every slow etcd path involved master1. Limiting only
   osd.1 to 1 backfill did not help etcd and starved the PGs waiting on
-  osd.1, so don't pin a single OSD. Faster recovery needs a network
-  change (a LAG between the two switches, or master1 on the 10 GbE
-  switch), not Ceph tuning.
+  osd.1, so don't pin a single OSD. Faster recovery needed a network
+  change, not Ceph tuning. The LAG between the two switches is that
+  change; re-measure <code>osd_max_backfills</code> and etcd peer RTT before
+  raising it above 2. Moving master1 is not an option, because it has
+  no 10 GbE port.
 - <strong>Throttle on etcd, in steps, and step back up.</strong> When etcd peer
   RTT p99 stays over 100 ms for two one-minute samples, tighten the
   mClock recovery limit one step:</p>

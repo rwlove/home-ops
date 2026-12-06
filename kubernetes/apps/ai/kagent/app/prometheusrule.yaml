@@ -76,3 +76,55 @@ spec:
               hop, or kagent-controller/litellm down outright. Self-
               clears on the next real agent task completion — no
               action needed once the underlying path is fixed.
+
+    # Concierge-agent coverage (home-ops follow-up to the group above).
+    # KagentFleetTaskActivityStale / KagentFleetE2EStale only prove the
+    # k8s_* built-in tool path (operator personas) and the ml-operator canary.
+    # The concierge personas (warren, crusher, radar, arnold, ...) call
+    # federated mcp-gateway tools instead and can fail silently while both of
+    # those stay green. The concierge CronJobs that drive them over the same
+    # controller -> Substrate -> LLM path (local-cron a2a_client users) are the
+    # best always-on signal: the cluster-wide kube_cronjob_status_last_successful_time
+    # only advances on exit 0, and these scripts exit non-zero on a bad/empty
+    # agent reply.
+    #
+    # Sustained, not transient: each tier fires only after TWO consecutive
+    # scheduled runs have been missed or failed (period x 2 + slack), then
+    # holds `for: 30m`. A single failed run never alerts. Suspended CronJobs
+    # are excluded (an intentional pause is not an outage). A CronJob that has
+    # never succeeded has no series and does not alert; that gap is covered by
+    # the operator-path rules above and is the accepted limit here.
+    - name: kagent-fleet.concierge
+      rules:
+        - alert: KagentConciergeCronStale
+          expr: |
+            (
+              (
+                time() - kube_cronjob_status_last_successful_time{namespace="ai", cronjob=~"local-cron-(crusher-weight-sync|radar-morning-brief)"} > 50 * 3600
+              )
+              or
+              (
+                time() - kube_cronjob_status_last_successful_time{namespace="ai", cronjob=~"local-cron-(crusher-review|arnold-queue-check|homeops-hygiene)"} > 15 * 86400
+              )
+              or
+              (
+                time() - kube_cronjob_status_last_successful_time{namespace="ai", cronjob="local-cron-warren-plan-refresh"} > 63 * 86400
+              )
+            )
+            unless on (namespace, cronjob) (kube_cronjob_spec_suspend{namespace="ai"} == 1)
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "kagent concierge CronJob {{ $labels.cronjob }}: two consecutive scheduled runs missed or failed"
+            description: >-
+              {{ $labels.cronjob }} (a concierge agent driver in ns ai) has
+              not completed successfully for two consecutive scheduled
+              periods. A single failed run is deliberately ignored. This
+              covers concierge agents that never touch the k8s_* tool path
+              watched by KagentFleetTaskActivityStale. Check:
+                kubectl -n ai get jobs | grep {{ $labels.cronjob }}
+                kubectl -n ai logs job/<latest-job>
+              then run the kagent-e2e-verify recipe against the affected
+              agent for the real TASK_STATE error. Self-clears on the next
+              successful run.

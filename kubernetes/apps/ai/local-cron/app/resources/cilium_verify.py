@@ -23,17 +23,20 @@ map 100x behind a cluster-wide agent restart. The prompt-level grounding guard
 positive -> fix deterministically in the harness, not by prompt-steering) the
 claim is checked against the real signals here.
 
-Ground truth (all must confirm; any one failing keeps the chunk):
+Ground truth (both must confirm; either failing keeps the chunk):
   1. cilium_bpf_map_pressure for CT/NAT maps returns data AND its max < 0.9
-  2. hubble_lost_events_total increase over the window, EXCLUDING
-     source="hubble_ring_buffer", returns a value == 0. Ring-buffer lost
-     events are the observer buffer overwriting entries before a reader
-     drained them -- the very wrap the false claim misreads, never a datapath
-     drop. On 2026-11-28 a stray 3 such events (2 runs) left the gate "not
-     confirmed" and both false pages went out.
-  3. cilium_drop_count_total for map-insertion-failure reasons over the window
+  2. cilium_drop_count_total for map-insertion-failure reasons over the window
      is 0 (an empty vector counts as 0 -- only once (1) has proven Prometheus
      answers and the Cilium metrics exist)
+
+hubble_lost_events_total is deliberately NOT a signal. Every source of it
+(hubble_ring_buffer, observer_events_queue, perf_event_ring_buffer) counts
+flow EVENTS the observability pipeline failed to record, never a datapath
+drop, so it cannot prove or disprove map exhaustion. It only ever kept false
+pages alive: 3 ring-buffer events on 2026-11-28, and on 2026-12-06 one
+08:30-09:00 ET burst (~243k observer-queue + 860 perf-ring events, zero
+since) held the gate "not confirmed" for the next 6h while CT/NAT pressure
+sat at 9% with zero insertion drops.
 
 FAIL-SAFE DIRECTION: this module can only ever REMOVE a chunk it has POSITIVELY
 verified as a false claim. PROM_URL unset, Prometheus unreachable, an empty or
@@ -68,10 +71,6 @@ _EXHAUST = re.compile(
 )
 
 Q_PRESSURE = 'max(cilium_bpf_map_pressure{map_name=~"(ct|nat|snat).*"})'
-Q_LOST = (
-    'sum(increase(hubble_lost_events_total{source!="hubble_ring_buffer"}[%s]))'
-    % WINDOW
-)
 Q_INSERT_DROPS = (
     'sum(increase(cilium_drop_count_total{reason=~"(?i).*(insertion failed|'
     'map full|no space).*"}[%s]))' % WINDOW
@@ -116,25 +115,23 @@ def _query(prom_url, expr, timeout=10):
 
 
 def maps_confirmed_healthy(prom_url, log=None, query=None):
-    """True only when all three ground-truth signals positively confirm no
+    """True only when both ground-truth signals positively confirm no
     flow/conntrack exhaustion. Any failure or ambiguity -> False."""
     q = query or (lambda expr: _query(prom_url, expr))
     try:
         pressure = q(Q_PRESSURE)
-        lost = q(Q_LOST)
         drops = q(Q_INSERT_DROPS)
     except Exception as e:  # noqa: BLE001 -- any fetch/parse failure: don't confirm
         if log:
             log("cilium-verify: prometheus query failed (%s) -- not confirmed" % e)
         return False
     ok = (bool(pressure) and max(pressure) < PRESSURE_MAX
-          and bool(lost) and sum(lost) == 0
           and sum(drops) == 0)
     if log:
-        log("cilium-verify: ct/nat map pressure max=%s lost_events(%s)=%s "
-            "insertion_drops(%s)=%s -> %s"
-            % (pressure and "%.3f" % max(pressure), WINDOW, lost and sum(lost),
-               WINDOW, sum(drops), "HEALTHY" if ok else "not confirmed"))
+        log("cilium-verify: ct/nat map pressure max=%s insertion_drops(%s)=%s "
+            "-> %s"
+            % (pressure and "%.3f" % max(pressure), WINDOW, sum(drops),
+               "HEALTHY" if ok else "not confirmed"))
     return ok
 
 
@@ -155,7 +152,7 @@ def suppress_false_exhaustion(body, log=None, query=None):
         kept, dropped = _drop_claims(chunks)
         if log:
             log("cilium-verify: dropped %d flow-exhaustion claim/fix chunk(s) "
-                "contradicted by live map pressure / lost-event / drop metrics"
+                "contradicted by live map pressure / insertion-drop metrics"
                 % dropped)
         return "\n\n".join(kept).rstrip()
     except Exception as e:  # noqa: BLE001
@@ -272,11 +269,14 @@ _LOAD_HIGH = re.compile(
 )
 # A chunk that ALSO reports an observed fault is not purely a load claim -- a
 # calm 30m average does not disprove packet loss or a port fault -- so it is
-# never dropped here. (Advice like "check for loops" is not a symptom.)
+# never dropped here. A storm or loop counts only when reported as DETECTED:
+# the agent's stock speculation ("may indicate a broadcast storm", "check for
+# loops") is not a symptom, and matching it let the 2026-12-06 12:45 ET page
+# through.
 _LOAD_SYMPTOM = re.compile(
     r"(?i)unreachable|packet[ \t-]*loss|\boffline\b|disconnect|\bflap|"
-    r"\bdown\b|loop[ \t]+detected|broadcast[ \t]+storm|\b(?:crc|port)[ \t]+"
-    r"errors?|discards"
+    r"\bdown\b|(?:loop|storm)[ \t]+(?:was[ \t]+)?detected|"
+    r"\b(?:crc|port)[ \t]+errors?|discards"
 )
 Q_LOAD_CPU = "avg_over_time(omada_device_cpu_percentage[%s])" % LOAD_WINDOW
 Q_LOAD_MEM = "avg_over_time(omada_device_mem_percentage[%s])" % LOAD_WINDOW

@@ -33,19 +33,42 @@ EMAIL_2 = (
 )
 
 
-def _prom(pressure=0.1, lost=0.0, drops=None):
+# The 2026-12-06 12:45 ET network-triage email (pre-scrub; switch name and IP
+# replaced with placeholders). Both items were false: CT/NAT pressure 9%, zero
+# insertion drops; the named switch's 30m CPU average was 33%. It went out
+# because a morning Hubble observer-queue burst held the flow gate "not
+# confirmed", and "may indicate a broadcast storm" tripped the load gate's
+# symptom guard.
+EMAIL_1206 = (
+    "PROBLEM:\n\n"
+    "- **Hubble flow table at 100% capacity** — `hubble status` shows "
+    "`Current/Max Flows: 720,885/720,885`. The `cilium-config` ConfigMap has "
+    "no `flow-table-size` key; flow tables are sized by "
+    "`bpf-map-dynamic-size-ratio: \"0.0025\"`. When full, Cilium cannot track "
+    "new connections and will drop packets. **Proposed fix:** human-only — "
+    "add `flow-table-size` or increase `bpf-map-dynamic-size-ratio` in the "
+    "`cilium-config` ConfigMap to expand the flow table.\n"
+    "- **switch-b CPU at 90%** — Omada reports `cpuUtil: 90` on the "
+    "TL-SG2428P PoE switch (`switch-b`, IP 192.0.2.48). Sustained 90% CPU may "
+    "indicate a broadcast storm or misconfiguration. **Proposed fix:** "
+    "human-only — check switch interface counters for error/storm conditions "
+    "and LLDP neighbor table; consider reboot if no clear cause."
+)
+
+
+def _prom(pressure=0.1, drops=None):
     def q(expr):
         if "pressure" in expr:
             return [pressure]
-        if "lost_events" in expr:
-            return [lost]
         return [] if drops is None else [drops]
     return q
 
 
-class LostEventsQuery(unittest.TestCase):
-    def test_excludes_ring_buffer_source(self):
-        self.assertIn('source!="hubble_ring_buffer"', cilium_verify.Q_LOST)
+class Signals(unittest.TestCase):
+    def test_lost_events_not_a_signal(self):
+        # Every hubble_lost_events_total source is observability loss, never a
+        # datapath drop; querying it only kept false pages alive (11-28, 12-06).
+        self.assertFalse(hasattr(cilium_verify, "Q_LOST"))
 
 
 class Suppress(unittest.TestCase):
@@ -77,10 +100,10 @@ class Suppress(unittest.TestCase):
             EMAIL_2, query=_prom(pressure=0.95))
         self.assertEqual(out, EMAIL_2)
 
-    def test_real_lost_events_keep_body(self):
-        out = cilium_verify.suppress_false_exhaustion(
-            EMAIL_2, query=_prom(lost=12.0))
-        self.assertEqual(out, EMAIL_2)
+    def test_1206_flow_item_dropped_switch_item_kept(self):
+        out = cilium_verify.suppress_false_exhaustion(EMAIL_1206, query=_prom())
+        self.assertNotIn("bpf-map-dynamic-size-ratio", out)
+        self.assertIn("switch-b CPU", out)
 
     def test_insertion_drops_keep_body(self):
         out = cilium_verify.suppress_false_exhaustion(
@@ -241,6 +264,24 @@ class DeviceLoad(unittest.TestCase):
 
     def test_name_prefix_is_not_a_match(self):
         body = "PROBLEM:\n\n- switch-a-2 CPU spike to 95%."
+        self.assertEqual(
+            cilium_verify.suppress_false_device_load(body, query=_load()), body)
+
+    def test_1206_switch_item_dropped(self):
+        q = _load(name="switch-b", ip="192.0.2.48", cpu=33.0, mem=60.0)
+        out = cilium_verify.suppress_false_device_load(EMAIL_1206, query=q)
+        self.assertNotIn("switch-b", out)
+        self.assertIn("Hubble flow table", out)
+
+    def test_1206_email_fully_suppressed_by_both_gates(self):
+        q = _load(name="switch-b", ip="192.0.2.48", cpu=33.0, mem=60.0)
+        out = cilium_verify.suppress_false_exhaustion(EMAIL_1206, query=_prom())
+        out = cilium_verify.suppress_false_device_load(out, query=q)
+        self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_detected_storm_never_dropped(self):
+        body = ("PROBLEM:\n\n- switch-a CPU at 89%; broadcast storm detected "
+                "on port 3.")
         self.assertEqual(
             cilium_verify.suppress_false_device_load(body, query=_load()), body)
 

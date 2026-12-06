@@ -1,0 +1,92 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fluxcd-community/flux2-schemas/main/helmrelease-helm-v2.json
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: &app stash-library-scan
+spec:
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+  interval: 1h
+  values:
+    defaultPodOptions:
+      # Same UID/GID as Stash so the library mount reads identically.
+      securityContext:
+        runAsGroup: 1001
+        runAsNonRoot: true
+        runAsUser: 1114
+        seccompProfile: {type: RuntimeDefault}
+
+    controllers:
+      stash-library-scan:
+        pod:
+          automountServiceAccountToken: false
+          restartPolicy: Never
+        cronjob:
+          # Shipped suspended: test once with
+          # `kubectl -n media create job --from=cronjob/stash-library-scan stash-library-scan-test`,
+          # then flip to false.
+          suspend: true
+          # Nightly, in the middle of the night Eastern; clear of the
+          # Longhorn snapshot/backup window (~00:00 UTC).
+          schedule: "0 3 * * *"
+          timeZone: America/New_York
+          concurrencyPolicy: Forbid
+          successfulJobsHistory: 1
+          failedJobsHistory: 3
+          backoffLimit: 1
+          # Covers waiting on Stash to generate previews/sprites for a
+          # large drop of new files.
+          activeDeadlineSeconds: 14400
+          ttlSecondsAfterFinished: 86400
+        type: cronjob
+        containers:
+          app:
+            image:
+              repository: docker.io/library/python
+              tag: 3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd
+
+            command:
+              - python3
+              - /script/scan.py
+
+            env:
+              STASH_URL: http://stash.media.svc.cluster.local:9999
+              LIBRARY_ROOT: /media
+              LOOKBACK_HOURS: "72"
+              SETTLE_MINUTES: "10"
+
+            envFrom:
+              - secretRef:
+                  name: stash-library-scan-secret
+
+            resources:
+              requests:
+                cpu: 10m
+                memory: 32M
+              limits:
+                memory: 128M
+
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: {drop: ["ALL"]}
+
+    persistence:
+      # Stash's own RWX library claim, mounted read-only at the same path
+      # Stash uses (STASH_STASH=/media/) so walked paths are valid Stash
+      # library paths verbatim.
+      media:
+        existingClaim: stash-media-pvc
+        globalMounts:
+          - path: /media
+            readOnly: true
+      script:
+        type: configMap
+        name: stash-library-scan-script
+        defaultMode: 0555
+        globalMounts:
+          - path: /script/scan.py
+            subPath: scan.py
+            readOnly: true

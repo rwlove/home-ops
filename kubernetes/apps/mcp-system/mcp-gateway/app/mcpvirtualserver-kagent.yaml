@@ -5,7 +5,10 @@
 # kagent's `mcp-gateway` RemoteMCPServer. This is the union of every prefixed tool
 # any migrated agent uses; it grows one backend at a time as the migration
 # proceeds (Batch A = the 9 already-federated backends; + comfyui for dali). Stays
-# well under the ~940-tool federated catalog.
+# well under the ~940-tool federated catalog. Wave-2 trim (2026-12-06): tools no
+# agent binds were dropped — before re-adding one, bind it to an agent first;
+# before removing one, `git grep -w` it repo-wide (watchdog canary, local-cron,
+# skills, conformance canaries).
 apiVersion: mcp.kuadrant.io/v1
 kind: MCPVirtualServer
 metadata:
@@ -32,18 +35,9 @@ spec:
     - calendar_update_event
     # cilium-mcp (network-operator — Hubble read-only observability)
     - cilium_call_hubble
-    # comfyui (dali — full comfyui tool scope)
-    - comfyui_apply_manifest
-    - comfyui_apps
-    - comfyui_batch
-    - comfyui_bisect
-    - comfyui_calculate
-    - comfyui_call_tool
-    - comfyui_clear_vram
-    - comfyui_comfy_cli
+    # comfyui (dali — the read / author / render subset)
     - comfyui_create_workflow
     - comfyui_describe_tool
-    - comfyui_download_model
     - comfyui_enqueue_workflow
     - comfyui_generate_image
     - comfyui_get_defaults
@@ -51,50 +45,23 @@ spec:
     - comfyui_get_image
     - comfyui_get_system_stats
     - comfyui_get_workflow
-    - comfyui_install_comfyui
-    - comfyui_install_custom_node
-    - comfyui_kitchen
     - comfyui_list_api_nodes
     - comfyui_list_local_models
-    - comfyui_list_packs
     - comfyui_list_tools
     - comfyui_model_metadata
-    - comfyui_node_pack
-    - comfyui_node_snapshot
-    - comfyui_queue
-    - comfyui_report_issue
-    - comfyui_restart_comfyui
-    - comfyui_runpod
-    - comfyui_runpod_watch
     - comfyui_save_workflow
-    - comfyui_search_custom_nodes
-    - comfyui_train_doctor
-    - comfyui_train_prepare_dataset
-    - comfyui_train_start
     - comfyui_upload_image
-    - comfyui_visualize_workflow
-    - comfyui_workspace
     - esphome_check_device_update
     - esphome_get_device_logs
     - esphome_get_device_status
     - esphome_list_devices
-    - ghostfolio_create_account
-    - ghostfolio_create_activity
-    - ghostfolio_delete_activity
-    - ghostfolio_get_account_balances
-    - ghostfolio_get_account_details
     - ghostfolio_get_accounts
     - ghostfolio_get_dividends
-    - ghostfolio_get_health
     - ghostfolio_get_investments
     - ghostfolio_get_orders
     - ghostfolio_get_portfolio_details
     - ghostfolio_get_portfolio_holdings
     - ghostfolio_get_portfolio_performance
-    - ghostfolio_get_position
-    - ghostfolio_get_user_info
-    - ghostfolio_import_transactions
-    - ghostfolio_update_account
     - github_get_commit
     - github_get_file_contents
     - github_get_latest_release
@@ -142,7 +109,6 @@ spec:
     - memory_list_entities
     - memory_recent
     - memory_search
-    - memory_update_entity
     - memory_update_observation
     - netbox_netbox_get_changelogs
     - netbox_netbox_get_object_by_id
@@ -155,18 +121,11 @@ spec:
     - omada_getWanHealthDetail
     - omada_listDevices
     - owl_compare_to_baseline
-    - owl_convert_ss_benefit
     - owl_explain_results
     - owl_list_contribution_limits
-    - owl_list_mortality_tables
     - owl_list_rate_models
     - owl_run_from_params
-    - owl_run_historical
-    - owl_run_longevity_stochastic
     - owl_run_monte_carlo
-    - owl_run_spending_bequest_frontier
-    - owl_run_stochastic
-    - owl_run_year1_robustness
     - paperless_download_document
     - paperless_get_document
     - paperless_get_document_content
@@ -190,45 +149,22 @@ spec:
     - ricklibrary_rescan
     - ricklibrary_revert
     # cooter-mcp (prefix cooter_)
-    - cooter_delete_vehicle_gasrecords_delete
-    - cooter_delete_vehicle_odometerrecords_delete
-    - cooter_delete_vehicle_repairrecords_delete
-    - cooter_delete_vehicles_delete
-    - cooter_delete_vehicle_servicerecords_delete
     - cooter_get_vehicle_gasrecords
     - cooter_get_vehicle_notes
     - cooter_get_vehicle_odometerrecords
     - cooter_get_vehicle_odometerrecords_latest
-    - cooter_get_vehicle_planrecords
     - cooter_get_vehicle_reminders
     - cooter_get_vehicle_repairrecords
     - cooter_get_vehicles
     - cooter_get_vehicle_servicerecords
-    - cooter_get_vehicle_supplyrecords
-    - cooter_get_vehicle_taxrecords
-    - cooter_get_vehicle_upgraderecords
     - cooter_post_vehicle_gasrecords_add
     - cooter_post_vehicle_notes_add
     - cooter_post_vehicle_odometerrecords_add
     - cooter_post_vehicle_reminders_add
     - cooter_post_vehicle_repairrecords_add
-    - cooter_post_vehicles_add
     - cooter_post_vehicle_servicerecords_add
-    - cooter_put_vehicle_gasrecords_update
-    - cooter_put_vehicle_notes_update
-    - cooter_put_vehicle_odometerrecords_update
-    - cooter_put_vehicle_reminders_update
-    - cooter_put_vehicle_repairrecords_update
-    - cooter_put_vehicle_servicerecords_update
-    - cooter_put_vehicles_update
     # gordon-mcp (prefix gordon_)
-    - gordon_delete_household_by_household_id_planner_recipe_by_id
-    - gordon_delete_recipe_by_id
-    - gordon_delete_shoppinglist_by_id
-    - gordon_delete_shoppinglist_by_id_item
     - gordon_get_household
-    - gordon_get_household_by_household_id
-    - gordon_get_household_by_household_id_category
     - gordon_get_household_by_household_id_item
     - gordon_get_household_by_household_id_item_search
     - gordon_get_household_by_household_id_planner
@@ -237,23 +173,15 @@ spec:
     - gordon_get_household_by_household_id_recipe
     - gordon_get_household_by_household_id_recipe_search
     - gordon_get_household_by_household_id_shoppinglist
-    - gordon_get_item_by_id
     - gordon_get_recipe_by_id
     - gordon_get_shoppinglist_by_id_items
-    - gordon_get_shoppinglist_by_id_recent_items
     - gordon_post_household_by_household_id_item
     - gordon_post_household_by_household_id_planner_recipe
     - gordon_post_household_by_household_id_recipe
-    - gordon_post_household_by_household_id_recipe_filter
-    - gordon_post_household_by_household_id_recipe_scrape
     - gordon_post_household_by_household_id_shoppinglist
-    - gordon_post_item_by_id
-    - gordon_post_recipe_by_id
-    - gordon_post_shoppinglist_by_id
     - gordon_post_shoppinglist_by_id_add_item_by_name
     - gordon_post_shoppinglist_by_id_recipeitems
     # grocy-mcp (prefix grocy_)
-    - grocy_delete_objects_by_entity_by_objectid
     - grocy_get_batteries
     - grocy_get_chores
     - grocy_get_chores_by_choreid
@@ -265,7 +193,6 @@ spec:
     - grocy_post_objects_by_entity
     - grocy_put_objects_by_entity_by_objectid
     # homebox-mcp (prefix homebox_)
-    - homebox_delete_v1_entities_by_id
     - homebox_get_v1_entities
     - homebox_get_v1_entities_by_id
     - homebox_get_v1_entities_by_id_maintenance
@@ -284,80 +211,27 @@ spec:
     - lloyd_post_v2_tables_by_tableid_records
     - lloyd_patch_v2_tables_by_tableid_records
     # tim-mcp (prefix tim_)
-    - tim_delete_v1_items_by_item_id
-    - tim_delete_v1_items_by_item_id_images_by_image_id
-    - tim_delete_v1_outfits_by_outfit_id
-    - tim_delete_v1_outfits_by_outfit_id_family_rating
-    - tim_delete_v1_pairings_by_pairing_id
-    - tim_delete_v1_users_me_preferences_excluded_items_by_item_id
     - tim_get_v1_analytics
     - tim_get_v1_items
     - tim_get_v1_items_by_item_id
-    - tim_get_v1_items_by_item_id_history
-    - tim_get_v1_items_by_item_id_wash_history
     - tim_get_v1_items_by_item_id_wear_stats
-    - tim_get_v1_items_colors
-    - tim_get_v1_items_tagging_progress
     - tim_get_v1_items_types
-    - tim_get_v1_learning
-    - tim_get_v1_learning_item_pairs_by_item_id
     - tim_get_v1_outfits
     - tim_get_v1_outfits_by_outfit_id
-    - tim_get_v1_outfits_by_outfit_id_family_ratings
-    - tim_get_v1_outfits_by_outfit_id_feedback
     - tim_get_v1_pairings
-    - tim_get_v1_pairings_item_by_item_id
     - tim_get_v1_users_me_preferences
     - tim_get_v1_weather_current
     - tim_get_v1_weather_forecast
     - tim_patch_v1_items_by_item_id
-    - tim_patch_v1_items_by_item_id_images_reorder
     - tim_patch_v1_outfits_by_outfit_id
-    - tim_patch_v1_users_me_preferences
     - tim_post_v1_items
-    - tim_post_v1_items_bulk
-    - tim_post_v1_items_bulk_analyze
-    - tim_post_v1_items_bulk_cancel_analysis
-    - tim_post_v1_items_bulk_delete
-    - tim_post_v1_items_bulk_remove_background
-    - tim_post_v1_items_bulk_rotate
-    - tim_post_v1_items_by_item_id_analyze
-    - tim_post_v1_items_by_item_id_archive
-    - tim_post_v1_items_by_item_id_cancel_analysis
-    - tim_post_v1_items_by_item_id_images
-    - tim_post_v1_items_by_item_id_images_by_image_id_set_primary
-    - tim_post_v1_items_by_item_id_remove_background
-    - tim_post_v1_items_by_item_id_retag
-    - tim_post_v1_items_by_item_id_rotate
-    - tim_post_v1_items_by_item_id_wash
     - tim_post_v1_items_by_item_id_wear
-    - tim_post_v1_learning_generate_insights
-    - tim_post_v1_learning_insights_by_insight_id_acknowledge
-    - tim_post_v1_learning_recompute
-    - tim_post_v1_outfits_bulk_delete
-    - tim_post_v1_outfits_by_outfit_id_accept
-    - tim_post_v1_outfits_by_outfit_id_clone_to_lookbook
-    - tim_post_v1_outfits_by_outfit_id_family_rating
-    - tim_post_v1_outfits_by_outfit_id_feedback
-    - tim_post_v1_outfits_by_outfit_id_reject
-    - tim_post_v1_outfits_by_outfit_id_skip
     - tim_post_v1_outfits_by_outfit_id_wear_today
-    - tim_post_v1_outfits_by_outfit_id_wore_instead
     - tim_post_v1_outfits_studio
     - tim_post_v1_outfits_suggest
-    - tim_post_v1_outfits_suggestions
-    - tim_post_v1_outfits_suggest_options
     - tim_post_v1_pairings_generate_by_item_id
-    - tim_post_v1_pairings_item_by_item_id
-    - tim_post_v1_users_me_preferences_excluded_items_by_item_id
-    - tim_post_v1_users_me_preferences_reset
-    - tim_post_v1_users_me_preferences_test_ai_endpoint
-    - tim_put_v1_items_by_item_id_image
-    # vikunja-mcp (prefix vikunja_) — read-only Fleet Todos backlog (radar
-    # morning-brief agent). No create/update/delete tool exists: the bridge's
-    # spec declares GET-only paths, so this is read-only by construction.
-    - vikunja_get_v1_labels
+    # vikunja-mcp (prefix vikunja_) — read-only Fleet Todos backlog. No agent
+    # binds it today (radar moved to a deterministic harness); the one tool kept
+    # is the mcp-conformance canary for the vikunja registration. No
+    # create/update/delete tool exists: the bridge's spec declares GET-only paths.
     - vikunja_get_v1_projects
-    - vikunja_get_v1_projects_by_id
-    - vikunja_get_v1_projects_by_id_tasks
-    - vikunja_get_v1_tasks_by_id

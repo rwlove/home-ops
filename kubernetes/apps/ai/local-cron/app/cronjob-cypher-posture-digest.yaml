@@ -1,0 +1,137 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/cronjob-batch-v1.json
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: local-cron-cypher-posture-digest
+  labels:
+    app.kubernetes.io/name: local-cron
+spec:
+  # cypher (security posture, in-cluster tier) — WEEKLY problems-only digest.
+  # Asks the read-only kagent `cypher` agent to check certificate expiry and
+  # readiness, ExternalSecret sync health, and long-open dependency PRs that move
+  # a security boundary, then emails Robert ONLY actionable problems with one
+  # next step each ("ALL CLEAR" -> silent). The agent cannot rotate, disable, or
+  # change anything. Delivery + send-gate live in the shared /app/triage_run.py.
+  # Monday 07:30 ET.
+  #
+  # Ships SUSPENDED. Rollout: manual test
+  # (`kubectl -n ai create job --from=cronjob/local-cron-cypher-posture-digest cypher-posture-digest-test`),
+  # verify the output, then set `suspend: false`.
+  suspend: true
+  schedule: "30 7 * * 1"
+  timeZone: America/New_York
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      # NO Job-level retry. triage_run.py already requeues internally for the
+      # 900s backend window, and its only designed non-zero exit
+      # (TRIAGE_RESULT=error) means that window was spent. A Job retry would
+      # hit the down backend for another full window and log a second error
+      # line, so one sweep alone would trip KagentTriageGpuUnavailable (>= 2 in
+      # 6h, meant as multiple runs). restartPolicy: Never keeps the failed pod
+      # + logs (OnFailure deleted them when the Job failed).
+      backoffLimit: 0
+      # One attempt: the 900s backend requeue window + the 800s budget +
+      # slack, so the client's own graceful exit fires before the deadline.
+      activeDeadlineSeconds: 2100
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: local-cron
+          annotations:
+            k8tz.io/inject: "false"
+        spec:
+          nodeSelector:
+            kubernetes.io/arch: amd64
+          serviceAccountName: local-cron
+          automountServiceAccountToken: false
+          # Never (not OnFailure): a failed attempt's pod and logs are KEPT, and
+          # any retry runs in a fresh pod.
+          restartPolicy: Never
+          containers:
+            - name: triage
+              image: docker.io/library/python:3.15@sha256:05b4c03bc012030c217aa4bcdb7bcb67f24e99701bb3ec73b365d0dd0e1f4d2d
+              imagePullPolicy: IfNotPresent
+              command:
+                - /bin/sh
+                - -ceu
+                - exec python3 /app/triage_run.py
+              env:
+                - name: HOME
+                  value: /tmp
+                - name: TZ
+                  value: America/New_York
+                - name: AGENT_URL
+                  # kagent 1.0 ATE removed the per-agent Service + A2A endpoint;
+                  # invocation now goes through the controller's own MCP interface
+                  # (kagent-dev/kagent#1160), shared by every agent.
+                  value: http://kagent-controller.ai:8083/mcp
+                - name: AGENT
+                  value: cypher
+                - name: AGENT_NAME
+                  value: cypher
+                - name: TITLE
+                  value: cypher posture digest
+                - name: BUDGET_SECONDS
+                  value: "800"
+                # Internal FQDN suffix scrubbed from outgoing mail (resources/scrub.py).
+                # Flux-substituted; never committed.
+                - name: SCRUB_DOMAINS
+                  value: "${SECRET_DOMAIN}"
+                - name: PROMPT
+                  value: >-
+                    Run your weekly security-posture checks using your
+                    read-only tools. (1) Certificates: any certificate
+                    expiring in under 21 days or not Ready. (2)
+                    ExternalSecrets: any that are persistently not
+                    synced over the last 6 hours. (3) Open dependency-
+                    update pull requests older than 7 days that bump a
+                    security boundary: authentication, ingress or
+                    gateway, certificate management, secrets
+                    management, the CNI, or network policy. (4)
+                    Anything else concrete you can derive from these
+                    read tools. Check memory first and do not re-
+                    report items recorded as acknowledged, accepted,
+                    or planned. State each problem as its own bullet
+                    with the single next step you propose. Never print
+                    a secret value, never name restricted-tier apps,
+                    and never claim to have rotated or changed
+                    anything. If nothing is actionable, reply ALL
+                    CLEAR.
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+                runAsNonRoot: true
+                runAsUser: 1000
+                runAsGroup: 1000
+                seccompProfile:
+                  type: RuntimeDefault
+              volumeMounts:
+                - name: script
+                  mountPath: /app
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: script
+              configMap:
+                name: local-cron-scripts
+                defaultMode: 0o555
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 64Mi

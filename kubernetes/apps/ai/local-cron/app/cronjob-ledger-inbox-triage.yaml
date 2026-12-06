@@ -1,0 +1,132 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/cronjob-batch-v1.json
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: local-cron-ledger-inbox-triage
+  labels:
+    app.kubernetes.io/name: local-cron
+spec:
+  # ledger (records clerk, in-cluster tier) — WEEKLY propose-only Paperless
+  # inbox triage. Asks the read-only kagent `ledger` agent to review documents
+  # still in the inbox or missing a correspondent / document type / tags, and to
+  # PROPOSE metadata (existing values only) plus likely duplicates. Emails Robert
+  # ONLY when there is something to triage ("ALL CLEAR" -> silent). The agent has
+  # no Paperless write tool; Robert or the interactive ledger applies proposals.
+  # Delivery + send-gate live in the shared /app/triage_run.py. Sunday 18:00 ET.
+  #
+  # Ships SUSPENDED. Rollout: manual test
+  # (`kubectl -n ai create job --from=cronjob/local-cron-ledger-inbox-triage ledger-inbox-triage-test`),
+  # verify the output, then set `suspend: false`.
+  suspend: true
+  schedule: "0 18 * * 0"
+  timeZone: America/New_York
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      # NO Job-level retry. triage_run.py already requeues internally for the
+      # 900s backend window, and its only designed non-zero exit
+      # (TRIAGE_RESULT=error) means that window was spent. A Job retry would
+      # hit the down backend for another full window and log a second error
+      # line, so one sweep alone would trip KagentTriageGpuUnavailable (>= 2 in
+      # 6h, meant as multiple runs). restartPolicy: Never keeps the failed pod
+      # + logs (OnFailure deleted them when the Job failed).
+      backoffLimit: 0
+      # One attempt: the 900s backend requeue window + the 800s budget +
+      # slack, so the client's own graceful exit fires before the deadline.
+      activeDeadlineSeconds: 2100
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: local-cron
+          annotations:
+            k8tz.io/inject: "false"
+        spec:
+          nodeSelector:
+            kubernetes.io/arch: amd64
+          serviceAccountName: local-cron
+          automountServiceAccountToken: false
+          # Never (not OnFailure): a failed attempt's pod and logs are KEPT, and
+          # any retry runs in a fresh pod.
+          restartPolicy: Never
+          containers:
+            - name: triage
+              image: docker.io/library/python:3.15@sha256:05b4c03bc012030c217aa4bcdb7bcb67f24e99701bb3ec73b365d0dd0e1f4d2d
+              imagePullPolicy: IfNotPresent
+              command:
+                - /bin/sh
+                - -ceu
+                - exec python3 /app/triage_run.py
+              env:
+                - name: HOME
+                  value: /tmp
+                - name: TZ
+                  value: America/New_York
+                - name: AGENT_URL
+                  # kagent 1.0 ATE removed the per-agent Service + A2A endpoint;
+                  # invocation now goes through the controller's own MCP interface
+                  # (kagent-dev/kagent#1160), shared by every agent.
+                  value: http://kagent-controller.ai:8083/mcp
+                - name: AGENT
+                  value: ledger
+                - name: AGENT_NAME
+                  value: ledger
+                - name: TITLE
+                  value: ledger inbox triage
+                - name: BUDGET_SECONDS
+                  value: "800"
+                # Internal FQDN suffix scrubbed from outgoing mail (resources/scrub.py).
+                # Flux-substituted; never committed.
+                - name: SCRUB_DOMAINS
+                  value: "${SECRET_DOMAIN}"
+                - name: PROMPT
+                  value: >-
+                    Run your weekly document triage using your read-only tools. Read the existing tags,
+                    correspondents, and document types first. Then
+                    review up to the 10 oldest documents that carry
+                    the inbox tag or lack a correspondent, document
+                    type, or tags. For each, give one bullet that
+                    leads with the numeric document ID, then the
+                    proposed correspondent, document type, and tags
+                    chosen only from the existing lists (say new
+                    needed when nothing fits), and flag any likely
+                    duplicate. Use opaque IDs and short generic titles
+                    only: never reproduce document content, account
+                    numbers, or personal details. You apply nothing.
+                    If there is nothing to triage, reply ALL CLEAR.
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+                runAsNonRoot: true
+                runAsUser: 1000
+                runAsGroup: 1000
+                seccompProfile:
+                  type: RuntimeDefault
+              volumeMounts:
+                - name: script
+                  mountPath: /app
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: script
+              configMap:
+                name: local-cron-scripts
+                defaultMode: 0o555
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 64Mi

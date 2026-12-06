@@ -59,3 +59,33 @@ subjects:
   - kind: ServiceAccount
     name: mcp-conformance
     namespace: mcp-system
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/clusterrole-rbac-v1.json
+#
+# Cluster-settle gate (2026-12-06): before emailing, the probe lists nodes
+# and holds the email while any node is NotReady or changed Ready state in
+# the last 20 min, so a network cutover / node reboot doesn't email as an
+# MCP failure. Nodes are cluster-scoped, so this one verb can't live in the
+# namespaced Role above. list only -- no get/watch, nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mcp-conformance-nodes-read
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list"]
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/clusterrolebinding-rbac-v1.json
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mcp-conformance-nodes-read
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mcp-conformance-nodes-read
+subjects:
+  - kind: ServiceAccount
+    name: mcp-conformance
+    namespace: mcp-system

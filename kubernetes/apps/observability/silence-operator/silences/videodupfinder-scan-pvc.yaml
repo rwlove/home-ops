@@ -1,0 +1,32 @@
+---
+# yaml-language-server: $schema=https://k8s-schemas.home-operations.com/observability.giantswarm.io/silence_v1alpha2.json
+#
+# videodupfinder's two scan PVCs are NFS exports on the same mass-storage
+# filesystem as the PVCs in beast-mass-storage-pvc.yaml, so they report that
+# filesystem's fill % and would alert on the same single signal.
+# NodeFilesystemAlmostOutOfSpace on the NFS host still catches saturation.
+apiVersion: observability.giantswarm.io/v1alpha2
+kind: Silence
+metadata:
+  name: kubepersistentvolumefillingup-videodupfinder-scan
+spec:
+  matchers:
+    - name: alertname
+      value: KubePersistentVolumeFillingUp
+    - matchType: "=~"
+      name: persistentvolumeclaim
+      value: videodupfinder-scan[12]-pvc
+
+---
+# yaml-language-server: $schema=https://k8s-schemas.home-operations.com/observability.giantswarm.io/silence_v1alpha2.json
+apiVersion: observability.giantswarm.io/v1alpha2
+kind: Silence
+metadata:
+  name: kubepersistentvolumeinodesfillingup-videodupfinder-scan
+spec:
+  matchers:
+    - name: alertname
+      value: KubePersistentVolumeInodesFillingUp
+    - matchType: "=~"
+      name: persistentvolumeclaim
+      value: videodupfinder-scan[12]-pvc

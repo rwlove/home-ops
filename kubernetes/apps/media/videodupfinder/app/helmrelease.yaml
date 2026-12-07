@@ -15,8 +15,8 @@ spec:
       videodupfinder:
         pod:
           securityContext:
-            # No fsGroup: the only volume is the NFS library, which must keep
-            # its media-group ownership. Join that group instead (setgid,
+            # No fsGroup: the volumes are the two NFS shares, which must keep
+            # their media-group ownership. Join that group instead (setgid,
             # group-writable dirs) so binning can rename files and rewrite
             # symlinks.
             supplementalGroups:
@@ -40,10 +40,9 @@ spec:
           app:
             image:
               repository: ghcr.io/rwlove/videodupfinder
-              tag: v0.4-4@sha256:f9d08d44554623ba6a23f1becdd8cd04be1a1783143e0a6a9c192ccab7588666
+              tag: v0.4-5@sha256:afc176ff3ab0fe9155e7875e1850b70b1b5f8ba1d04abcb98250d4f350361d94
 
             env:
-              VIDEODUPFINDER_BIN_DIR: /mnt/scan/.videodupfinder-bin
               VIDEODUPFINDER_LOG_FORMAT: json
               VIDEODUPFINDER_SCAN_WORKERS: "3"
               VIDEODUPFINDER_LISTEN_ADDR: ":8000"
@@ -112,10 +111,18 @@ spec:
     persistence:
       scan:
         type: persistentVolumeClaim
-        existingClaim: videodupfinder-scan-pvc
+        existingClaim: videodupfinder-scan1-pvc
         globalMounts:
           # Writable: bin/restore rename files within this filesystem (the
           # bin is a hidden dir inside it) and repoint symlinks. Nothing
           # changes on disk except through an explicit click in the UI.
           - path: /mnt/scan
+            readOnly: false
+      scan2:
+        type: persistentVolumeClaim
+        existingClaim: videodupfinder-scan2-pvc
+        globalMounts:
+          # Second share, lower priority. Writable for the same reason, with
+          # its own hidden bin dir so a bin is a rename on that filesystem.
+          - path: /mnt/scan2
             readOnly: false

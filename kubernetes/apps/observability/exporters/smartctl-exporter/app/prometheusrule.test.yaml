@@ -1,0 +1,63 @@
+---
+# promtool unit tests for prometheusrule.yaml (SmartDeviceBadSectorsGrowing,
+# SmartDevicePendingSectors). Not a Kubernetes manifest: deliberately absent
+# from kustomization.yaml.
+#
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+# Locally, from the repo root (needs yq + docker or podman):
+#
+#   tools/test-prometheusrules.sh kubernetes/apps/observability/exporters
+#
+# Series are hourly, so evaluation is hourly too: with a shorter interval the
+# 5m lookback leaves gaps between samples and `for:` never accumulates.
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1h
+
+tests:
+  # A: +3 reallocated within a day -> fires; B: flat 411 for 2 days -> silent;
+  # C: +1 only -> silent; D: pod label changes mid-way (DaemonSet restart), +2 -> fires once.
+  - interval: 1h
+    input_series:
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",attribute_id="5",device="sdn",instance="beast",job="smartctl-exporter"}'
+        values: "10x30 13x20"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",attribute_id="5",device="sdl",instance="beast",job="smartctl-exporter"}'
+        values: "411x50"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Uncorrectable_Error_Cnt",attribute_id="187",device="sde",instance="brain",job="smartctl-exporter"}'
+        values: "40x30 41x20"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Runtime_Bad_Block",device="sda",instance="w1",job="smartctl-exporter",pod="a"}'
+        values: "5x30 _x20"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Runtime_Bad_Block",device="sda",instance="w1",job="smartctl-exporter",pod="b"}'
+        values: "_x30 7x20"
+    alert_rule_test:
+      - eval_time: 30h
+        alertname: SmartDeviceBadSectorsGrowing
+        exp_alerts: []
+      - eval_time: 33h
+        alertname: SmartDeviceBadSectorsGrowing
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: beast, device: sdn, attribute_name: Reallocated_Sector_Ct}
+            exp_annotations:
+              summary: "Drive sdn on beast gained 3 Reallocated_Sector_Ct in the last 24h; the disk is still degrading. Plan a replacement."
+          - exp_labels: {severity: warning, instance: w1, device: sda, attribute_name: Runtime_Bad_Block}
+            exp_annotations:
+              summary: "Drive sda on w1 gained 2 Runtime_Bad_Block in the last 24h; the disk is still degrading. Plan a replacement."
+  # Pending: E clears after 10h -> silent; F holds 26h -> fires.
+  - interval: 1h
+    input_series:
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Current_Pending_Sector",device="sdb",instance="beast",job="smartctl-exporter"}'
+        values: "0x2 4x10 0x20"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Current_Pending_Sector",device="sdc",instance="beast",job="smartctl-exporter"}'
+        values: "0x2 2x30"
+    alert_rule_test:
+      - eval_time: 20h
+        alertname: SmartDevicePendingSectors
+        exp_alerts: []
+      - eval_time: 28h
+        alertname: SmartDevicePendingSectors
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: beast, device: sdc}
+            exp_annotations:
+              summary: "Drive sdc on beast has had 2 unreadable pending sector(s) for 24h."

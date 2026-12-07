@@ -223,6 +223,32 @@ class CallAgentDetail(unittest.TestCase):
         self.assertEqual(text, "")
         self.assertTrue(state.startswith("transport-error"))
 
+    def test_every_prompt_carries_todays_date(self):
+        # The local models have no clock: without this line the infra watcher
+        # called a 5-day-old self-test "future -- likely clock skew" (2026-12-07).
+        with mock.patch.object(a2a_client, "_post", side_effect=OSError("x")) as post, \
+                mock.patch.object(a2a_client, "date_preamble", return_value="DATE\n\n"):
+            a2a_client.call_agent("u", "a", "the task")
+        sent = post.call_args[0][1]["params"]["arguments"]["message"]
+        self.assertEqual(sent, "DATE\n\nthe task")
+
+
+class DatePreamble(unittest.TestCase):
+    def test_names_weekday_date_and_zone(self):
+        import datetime
+        now = datetime.datetime(2026, 12, 7, 0, 12)
+        line = a2a_client.date_preamble(now)
+        self.assertIn("today is Monday 2026-12-07", line)
+        self.assertIn("America/New_York", line) if a2a_client._ET else None
+        self.assertTrue(line.endswith("\n\n"))
+
+    def test_computed_at_call_time_not_import_time(self):
+        import datetime
+        a = a2a_client.date_preamble(datetime.datetime(2026, 12, 7, 23, 59))
+        b = a2a_client.date_preamble(datetime.datetime(2026, 12, 8, 0, 1))
+        self.assertIn("2026-12-07", a)
+        self.assertIn("2026-12-08", b)
+
 
 # A failed task's text once LiteLLM's pre-call check rejects an over-window
 # prompt. The LiteLLM message is verbatim from its log (2026-12-04 18:13 ET,

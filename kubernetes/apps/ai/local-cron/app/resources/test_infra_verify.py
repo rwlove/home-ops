@@ -389,6 +389,66 @@ class SelfTestClaims(unittest.TestCase):
         self.assertIn("pending reboot", out)
 
 
+
+# Exact text of the 2026-12-07 00:12 ET scheduled run. Its battery finding is
+# real (UPS-1500 is past its 06/2025 recommended replace date); the self-test
+# date "12/02/2026 (future ...)" was 5 days old.
+SKEW_EMAIL = (
+    "PROBLEM:\n"
+    "- UPS-1500 battery is ~6 years old and 16+ months past its recommended "
+    "replacement date (06/16/2025); last replaced 11/05/2020. Both UPSes show "
+    "self-test date 12/02/2026 (future \u2014 likely clock skew on NMCs). Proposal: "
+    "replace the UPS-1500 battery during a planned maintenance window; the UPS is "
+    "online at 11% load with ~20 min runtime, no urgency to act immediately. Verify "
+    "UPS-1500 battery health on next self-test cycle."
+)
+DEC7 = datetime.date(2026, 12, 7)
+
+
+class SelfTestFutureClaims(unittest.TestCase):
+    def test_exact_dec7_email_drops_only_the_skew_sentence(self):
+        out, logs = sverify(SKEW_EMAIL, today=DEC7)
+        self.assertNotIn("clock skew", out)
+        self.assertNotIn("future", out)
+        self.assertIn("16+ months past its recommended replacement date", out)
+        self.assertIn("replace the UPS-1500 battery", out)
+        self.assertIn("next self-test cycle", out)
+        self.assertTrue(any("not in the future" in m for m in logs), logs)
+        self.assertFalse(triage_run.is_empty_finding(out))
+
+    def test_skew_headline_drops_the_finding(self):
+        body = ("PROBLEM:\n- **UPS NMC clock skew** \u2014 apc-ups-3000 self-test date "
+                "12/02/2026 is in the future. Propose resyncing NTP on the NMC.\n\n"
+                "- A node has a pending reboot. Propose a planned drain.")
+        out, _ = sverify(body, today=DEC7)
+        self.assertNotIn("clock skew", out)
+        self.assertNotIn("resyncing NTP", out)
+        self.assertIn("pending reboot", out)
+
+    def test_really_future_date_is_kept(self):
+        series = series_stub(tests={"apc-ups-1500": "12/20/2026", "apc-ups-3000": "12/20/2026"})
+        out, _ = sverify(SKEW_EMAIL, today=DEC7, series=series)
+        self.assertIn("clock skew", out)
+
+    def test_future_date_on_the_named_ups_only_is_kept(self):
+        series = series_stub(tests={"apc-ups-1500": "12/02/2026", "apc-ups-3000": "12/20/2026"})
+        body = "PROBLEM:\n- apc-ups-3000 self-test date is in the future: NMC clock skew. Propose NTP."
+        out, _ = sverify(body, today=DEC7, series=series)
+        self.assertIn("clock skew", out)
+
+    def test_proposal_to_test_in_the_future_is_not_a_date_claim(self):
+        body = ("PROBLEM:\n- apc-ups-1500 battery is past its recommended replace date. "
+                "Propose a battery swap and run another self-test in the future.")
+        out, _ = sverify(body, today=DEC7)
+        self.assertIn("run another self-test in the future", out)
+
+    def test_conditional_skew_wording_is_kept(self):
+        body = ("PROBLEM:\n- apc-ups-1500 battery is past its recommended replace date; "
+                "if the self-test date ever shows clock skew, resync NTP. Propose a swap.")
+        out, _ = sverify(body, today=DEC7)
+        self.assertIn("clock skew", out)
+
+
 class SeriesHttpPath(unittest.TestCase):
     def test_series_parses_prometheus_json(self):
         import json

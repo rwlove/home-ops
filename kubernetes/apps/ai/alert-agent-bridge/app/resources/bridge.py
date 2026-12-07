@@ -55,6 +55,7 @@ Stdlib only. Config via env:
   NOTIFY_URL                default http://notify-mcp.mcp-system:8060/send (no auth)
   AGENT_NAME                default observability-operator (notify-mcp theme + sender)
 """
+import datetime
 import json
 import os
 import re
@@ -65,6 +66,12 @@ import urllib.parse
 import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+try:
+    from zoneinfo import ZoneInfo
+    _ET = ZoneInfo("America/New_York")
+except Exception:  # noqa: BLE001 -- no tzdb (k8tz normally mounts one): pod's local zone
+    _ET = None
 
 # kagent 1.0's ATE rewrite removed the per-agent Deployment + Service + raw-A2A
 # endpoint this used to speak (http://<agent>.ai:8080/, message/send). Agents
@@ -765,6 +772,19 @@ def _task_dump_text(s):
     return "\n\n".join(found)
 
 
+def date_preamble(now=None):
+    """Prepended to every agent prompt: the model has no clock, and without the
+    date it judges cert expiry, backup age or "firing since" against a date it
+    guesses from training data. Same line as local-cron's a2a_client."""
+    if now is None:
+        now = datetime.datetime.now(_ET) if _ET else datetime.datetime.now().astimezone()
+    zone = "America/New_York" if _ET else (now.tzname() or "local time")
+    return ("CURRENT DATE: today is %s %s (%s). Use this date, not one you remember, "
+            "for every age, overdue, expiry or past/future judgment: a date on or "
+            "before today is in the past.\n\n"
+            % (now.strftime("%A"), now.strftime("%Y-%m-%d"), zone))
+
+
 def _call_agent(prompt):
     body = json.dumps({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -772,7 +792,7 @@ def _call_agent(prompt):
             "name": "invoke_agent",
             "arguments": {
                 "agent": {"namespace": "ai", "name": AGENT},
-                "message": prompt,
+                "message": date_preamble() + prompt,
                 # message_id is a STICKY SESSION KEY in the kagent controller, not a
                 # request id (home-ops#15934 / project_kagent_broker_handshake_stale_catalog
                 # in memory) — reusing a constant here made every invocation replay the

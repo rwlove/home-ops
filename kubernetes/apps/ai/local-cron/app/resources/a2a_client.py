@@ -26,10 +26,24 @@ decide whether that is a silent no-op (triage) or a logged skip (doer). This
 is what turns a slow/misbehaving agent into a silent skipped run instead of a
 KubeJobFailed page. Stdlib only — runs on the doer's python image and the
 triage python image with nothing to pip-install.
+
+Every prompt is prefixed with today's date (`date_preamble`), computed at call
+time. The local models have no clock: told to "compute the age from today", the
+infra watcher guessed today from its training data and reported the same
+12/02/2026 UPS self-test as "94d old", "7+ months ago" and finally "future --
+likely clock skew on the NMCs" (2026-12-05..07). Putting the date in the prompt
+here covers every caller at once.
 """
+import datetime
 import json
 import urllib.request
 import uuid
+
+try:
+    from zoneinfo import ZoneInfo
+    _ET = ZoneInfo("America/New_York")
+except Exception:  # noqa: BLE001 -- no tzdb in the image: use the pod's local zone
+    _ET = None
 
 # Terminal MCP/A2A task states (after stripping any `task_state_` / `TASK_STATE_`
 # prefix and lowercasing). `working`/`submitted`/`auth-required` would be the
@@ -140,6 +154,17 @@ def _state_of(tool_result):
     return "failed" if tool_result.get("isError") else "?"
 
 
+def date_preamble(now=None):
+    """The line prepended to every agent prompt. `now` is the test seam."""
+    if now is None:
+        now = datetime.datetime.now(_ET) if _ET else datetime.datetime.now().astimezone()
+    zone = "America/New_York" if _ET else (now.tzname() or "local time")
+    return ("CURRENT DATE: today is %s %s (%s). Use this date, not one you remember, "
+            "for every age, overdue, expiry or past/future judgment: a date on or "
+            "before today is in the past.\n\n"
+            % (now.strftime("%A"), now.strftime("%Y-%m-%d"), zone))
+
+
 def call_agent(agent_mcp_url, agent_name, prompt, budget=600, poll_interval=10,
                 message_id="local-cron", agent_namespace="ai"):
     """Send `prompt` to the kagent Agent `agent_name` (namespace `agent_namespace`)
@@ -186,7 +211,7 @@ def call_agent_detail(agent_mcp_url, agent_name, prompt, budget=600,
             "name": "invoke_agent",
             "arguments": {
                 "agent": {"namespace": agent_namespace, "name": agent_name},
-                "message": prompt,
+                "message": date_preamble() + prompt,
                 "message_id": run_message_id,
             },
         },

@@ -85,3 +85,37 @@ tests:
           - exp_labels: {severity: warning, instance: brain, device: sda}
             exp_annotations:
               summary: "Device sda on instance brain has used 85% of its rated write endurance."
+  # Disappeared: h1 sda vanishes with its exporter up and fires. sdb -> sdc
+  # rename (same serial), h2 going down with its exporter, and a detached
+  # virtual disk all stay silent.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="smartctl-exporter",instance="h1"}'
+        values: "1x260"
+      - series: 'up{job="smartctl-exporter",instance="h2"}'
+        values: "1x60 0x200"
+      - series: 'smartctl_device{job="smartctl-exporter",instance="h1",device="sda",model_name="Samsung SSD 870 EVO 1TB",serial_number="S1"}'
+        values: "1x60 _x200"
+      - series: 'smartctl_device{job="smartctl-exporter",instance="h1",device="sdb",model_name="ST14000NM0121",serial_number="S2"}'
+        values: "1x60 _x200"
+      - series: 'smartctl_device{job="smartctl-exporter",instance="h1",device="sdc",model_name="ST14000NM0121",serial_number="S2"}'
+        values: "_x61 1x199"
+      - series: 'smartctl_device{job="smartctl-exporter",instance="h2",device="sda",model_name="WD Blue SN570 1TB",serial_number="S3"}'
+        values: "1x60 _x200"
+      - series: 'smartctl_device{job="smartctl-exporter",instance="h1",device="sdg",model_name="IET VIRTUAL-DISK",serial_number="V1"}'
+        values: "1x60 _x200"
+    alert_rule_test:
+      - eval_time: 130m
+        alertname: SmartDeviceDisappeared
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: SmartDeviceDisappeared
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: h1
+              device: sda
+              model_name: Samsung SSD 870 EVO 1TB
+              serial_number: S1
+            exp_annotations:
+              summary: "Drive sda (Samsung SSD 870 EVO 1TB) on h1 stopped reporting SMART data 1h+ ago while its exporter is up. It may have failed or dropped off the bus."

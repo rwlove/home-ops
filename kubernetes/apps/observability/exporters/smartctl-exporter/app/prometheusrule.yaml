@@ -138,6 +138,34 @@ spec:
           for: 24h
           labels:
             severity: warning
+        # A drive that stops answering SMART drops out of the exporter: no
+        # SMART alert can fire for it and the exporter itself stays up.
+        # Fires when a drive seen in the last 3d is gone for 1h while its
+        # host's exporter is up. Keyed on serial so a reboot that renames
+        # sdX doesn't fire; a dead host is TargetDown's job, not this one.
+        # Virtual (iSCSI) disks attach and detach as volumes move, so they
+        # are excluded. A drive removed on purpose fires for up to 3d;
+        # silence it.
+        - alert: SmartDeviceDisappeared
+          annotations:
+            summary:
+              Drive {{ $labels.device }} ({{ $labels.model_name }}) on
+              {{ $labels.instance }} stopped reporting SMART data 1h+ ago
+              while its exporter is up. It may have failed or dropped off
+              the bus.
+          expr: |
+            (
+              max by (instance, device, model_name, serial_number) (
+                last_over_time(smartctl_device{model_name!~".*VIRTUAL.*"}[3d])
+              )
+              and on (instance)
+              (up{job="smartctl-exporter"} == 1)
+            )
+            unless on (serial_number)
+            smartctl_device
+          for: 1h
+          labels:
+            severity: warning
         # The built-in TargetDown is a percentage rule (> 10% of a job down),
         # and this job has 12+ targets (the DaemonSet plus the off-cluster
         # hosts in kube-prometheus-stack addons/scrapeconfigs), so one host

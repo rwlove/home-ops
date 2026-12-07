@@ -69,6 +69,10 @@ prompt-steering) the claims are tested here.
    * "self-test overdue / stale / not run" (no figure) is contradicted when
      every UPS tested within SELFTEST_STALE_DAYS;
    * "self-test failed" is contradicted when every result is 1 (ok).
+   * "self-test date is in the future / clock skew / NMC time drift"
+     (added 2026-12-07: the model, with no date in its prompt, called the
+     5-day-old 12/02/2026 test "future -- likely clock skew on NMCs") is
+     contradicted when every named UPS's date is on or before today.
    A contradicted self-test claim in a chunk's FIRST sentence is the finding
    itself, so the whole chunk (and a following fix chunk) is dropped. Later in
    a chunk, the age figure is rewritten to the verified age and a stale/failed
@@ -254,6 +258,17 @@ _STALE = re.compile(
 _FAILED = re.compile(
     r"(?i)" + _ST + r"[^.\n]{0,40}\bfail(?:ed|ing|ure)\b|\bfail(?:ed|ing)[ \t]+(?:ups[ \t]+)?" + _ST
 )
+# A self-test date called future-dated, or blamed on a wrong NMC clock. A bare
+# "in the future" is NOT matched: "run another self-test in the future" is a
+# proposal, not a date claim.
+_SKEW = re.compile(
+    r"(?i)\(future\b|\bfuture[ \t-]+dated\b|\bfuture[ \t]+date\b|"
+    r"\b(?:is|are|lies|appears|shows?)[ \t]+(?:to[ \t]+be[ \t]+)?in[ \t]+the[ \t]+future\b|"
+    r"\bclock[ \t-]*(?:skew|drift|error|is[ \t]+(?:wrong|off|ahead|behind))|"
+    r"\b(?:time|date)[ \t-]*(?:skew|drift)|\bskew(?:ed)?\b|"
+    r"\bwrong[ \t]+(?:clock|system[ \t]+time|time|date)\b"
+)
+_SKEW_WHY = "self-test date is not in the future"
 _CONDITIONAL = re.compile(r"(?i)\bif\b|\bwould\b|\bshould\b|\bcould\b|\bunless\b|in[ \t]+case")
 
 
@@ -283,6 +298,9 @@ def _selftest_fix(sent, ctx):
         "%s %s (%dd ago, %s)" % (t, tests[t].strftime("%Y-%m-%d"), ages[t],
                                  {1: "passed", 2: "failed"}.get(ctx["results"].get(t), "result unknown"))
         for t in sorted(named))
+    if _SKEW.search(sent) and not _CONDITIONAL.search(sent):
+        if all(a >= 0 for a in ages.values()):
+            return "", _SKEW_WHY + " (every named UPS tested on/before today)"
     m = _AGE.search(sent)
     if m and not _FUTURE.search(sent[m.start("age"):]):
         claimed = _age_days(m.group("num"), m.group("unit"))
@@ -396,7 +414,8 @@ def _fix_sentence_core(sent, ctx):
 def _needs_sentence_pass(chunk):
     return bool(_INDICATOR_ONE.search(chunk) or _DATE_CLAIM.search(chunk)
                 or (_RUNTIME_WORD.search(chunk) and _FIGURE.search(chunk))
-                or _AGE.search(chunk) or _STALE.search(chunk) or _FAILED.search(chunk))
+                or _AGE.search(chunk) or _STALE.search(chunk) or _FAILED.search(chunk)
+                or (_SELFTEST.search(chunk) and _SKEW.search(chunk)))
 
 
 def _sentence_pass(chunk, ctx_fn, log):
@@ -413,9 +432,12 @@ def _sentence_pass(chunk, ctx_fn, log):
             out.append(sent)
             continue
         new, why = _fix_sentence(sent, ctx)
+        head = _HEADLINE.match(sent).group(1)
         if (why and first and why.startswith("self-test")
-                and _SELFTEST.search(_HEADLINE.match(sent).group(1))):
-            # The finding's own headline is a false self-test claim: the chunk
+                and (_SELFTEST.search(head)
+                     or (why.startswith(_SKEW_WHY) and _SKEW.search(head)))):
+            # The finding's own headline is a false self-test claim (or a
+            # "clock skew" headline the self-test date disproves): the chunk
             # is that finding. A self-test aside in another finding's lead
             # sentence (a battery finding citing "diagnostics ~94d old") is
             # rewritten in place instead.

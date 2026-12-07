@@ -58,7 +58,8 @@ persona):
   contradicted age ("self-test 7+ months ago" for a 4-day-old test), "overdue"
   (every named UPS tested within 21 days) or "failed" (every result 1) is dropped
   with its fix chunk; the same age figure inside another finding is rewritten to
-  the verified date. Tests: `cd resources && PYTHONPATH=. python3 -m unittest
+  the verified date. A self-test date called "in the future" or blamed on NMC
+  clock skew is dropped when every named UPS's date is on or before today. Tests: `cd resources && PYTHONPATH=. python3 -m unittest
   test_infra_verify`.
 - `cypher-posture-digest` — weekly (Mon 07:30 ET) problems-only security
   posture digest from the read-only `cypher` agent: certificates expiring in
@@ -148,6 +149,16 @@ model wrote before it (alert rosters, "Let me check …" working notes) and any
 later first-person narration lines are stripped by `triage_run.strip_preamble`.
 A list item whose closing verdict is "All clear" / "No action needed" and that
 proposes nothing is dropped by `triage_run.strip_benign_items`.
+
+**Today's date in every prompt.** `a2a_client.call_agent_detail` prefixes
+every agent prompt with `date_preamble()`: today's weekday and date in
+America/New_York, computed at call time, never baked into a manifest. The local
+models have no clock. Told to compute an age "from today", the infra watcher
+guessed the date from its training data and called the same 5-day-old UPS
+self-test "94d old", "7+ months ago" and "future -- clock skew" (2026-12-05 to
+12-07). Every job that calls an agent through this client gets the line,
+including the recheck and corrective re-asks. The alert-agent-bridge adds the
+same line in its own client.
 
 **Grounding gate.** Before a `PROBLEM:` reply is sent, `triage_run` reads the
 replying turn back with the controller's `get_session` tool. A turn with zero

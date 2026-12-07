@@ -586,6 +586,33 @@ class AgentInstructions(unittest.TestCase):
             self.assertTrue(needle in text, "system prompt lacks %r" % needle)
 
 
+
+class DatePreamble(unittest.TestCase):
+    def test_line_names_the_date(self):
+        import datetime
+        line = bridge.date_preamble(datetime.datetime(2026, 12, 7, 0, 12))
+        self.assertIn("today is Monday 2026-12-07", line)
+
+    def test_agent_message_starts_with_the_date(self):
+        import json
+        seen = {}
+
+        class R:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return b"{}"
+
+        def fake_urlopen(req, timeout=None):
+            seen["msg"] = json.loads(req.data)["params"]["arguments"]["message"]
+            raise OSError("stop here")
+
+        with mock.patch.object(bridge, "date_preamble", return_value="DATE\n\n"), \
+                mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with self.assertRaises(OSError):
+                bridge._call_agent("triage this")
+        self.assertEqual(seen["msg"], "DATE\n\ntriage this")
+
+
 if __name__ == "__main__":
     os.environ.setdefault("PYTHONHASHSEED", "0")
     unittest.main()

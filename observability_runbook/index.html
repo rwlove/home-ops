@@ -3219,8 +3219,14 @@ blackbox's single-packet ICMP probe time out on nearly every scrape.</p>
 </span><span id="__span-2-12"><a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a><span class="w">  </span><span class="nt">metricsPath</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/metrics</span>
 </span></code></pre></div>
 <p>See <code>kubernetes/apps/observability/kube-prometheus-stack/addons/scrapeconfigs/</code>
-for live examples (bare-metal node-exporter on hosts outside the
-kubelet's reach, an SMTP relay, Home Assistant).</p>
+for live examples (bare-metal node-exporter and smartctl-exporter on hosts
+outside the kubelet's reach, an SMTP relay, Home Assistant). The
+bare-metal exporters are installed by the <code>hw-exporters</code> role in the
+ansible repo. Each static job is relabeled to its in-cluster job name, so
+the existing rules (<code>NodeExporterTargetDown</code>, <code>SmartDevice*</code>,
+<code>SmartctlExporterTargetDown</code>) cover those hosts too. A new off-cluster
+port also needs an egress entry in
+<code>kube-prometheus-stack/app/cnp-allow.yaml</code>.</p>
 <h3 id="why-isnt-my-target-being-scraped">Why isn't my target being scraped?<a class="headerlink" href="#why-isnt-my-target-being-scraped" title="Permanent link">&para;</a></h3>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1"># List every discovered target and its health</span>
 </span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>port-forward<span class="w"> </span>svc/kube-prometheus-stack-prometheus<span class="w"> </span><span class="m">9090</span>:9090

@@ -14,10 +14,40 @@ spec:
       pihole:
         annotations:
           reloader.stakater.com/auto: "true"
-        type: deployment
-        # RWO ceph-block PVCs — a single instance, so Recreate avoids two pods
-        # fighting over the same volume during a roll.
-        strategy: Recreate
+        # StatefulSet, not Deployment: two replicas each need their OWN gravity
+        # DB + FTL state, and nebula-sync must be able to address every pod
+        # individually. volumeClaimTemplates give each pod its own RWO PVC (no
+        # shared-RWO conflict), and the headless Service below gives each pod a
+        # stable DNS name (pihole-N.pihole-headless.network.svc) that nebula-sync
+        # targets one by one — a ClusterIP Service would sync only a random pod.
+        type: statefulset
+        replicas: 2
+        # Node drains / reinstalls (worker2/3/4 cycle one at a time) must never
+        # take both resolvers: minAvailable 1 blocks the second eviction until
+        # the first replacement is Ready.
+        podDisruptionBudget:
+          minAvailable: 1
+        statefulset:
+          # Bind per-pod DNS to the headless Service below.
+          serviceName:
+            identifier: headless
+          # Pods are independent (no quorum/ordering). Parallel only affects
+          # first creation; RollingUpdate still replaces ONE pod at a time and
+          # waits for it to be Ready, so one replica is always serving.
+          podManagementPolicy: Parallel
+          volumeClaimTemplates:
+            - name: config
+              accessMode: ReadWriteOnce
+              size: 1Gi
+              storageClass: ceph-block
+              globalMounts:
+                - path: /etc/pihole
+            - name: dnsmasq
+              accessMode: ReadWriteOnce
+              size: 256Mi
+              storageClass: ceph-block
+              globalMounts:
+                - path: /etc/dnsmasq.d
         pod:
           # HA rationale: run ONLY on the bare-metal M910q workers. A beast-VM
           # outage must not evict this pod. worker2/3/4 are the physical nodes
@@ -35,6 +65,15 @@ spec:
                           - worker2.thesteamedcrab.com
                           - worker3.thesteamedcrab.com
                           - worker4.thesteamedcrab.com
+            # One replica per node: required anti-affinity so a single mini
+            # outage/drain can never hold both. 3 candidate minis for 2 replicas
+            # means an evicted pod always has a free node to land on.
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: pihole
+                  topologyKey: kubernetes.io/hostname
           # fsGroup so FTL (which drops to a non-root uid inside the image) can
           # write the ceph-block PVCs.
           securityContext:
@@ -160,6 +199,14 @@ spec:
         ports:
           http:
             port: &webPort 80
+      # Headless: per-pod DNS (pihole-0/1.pihole-headless.network.svc) for
+      # nebula-sync's per-replica targets and the StatefulSet serviceName.
+      headless:
+        controller: pihole
+        clusterIP: None
+        ports:
+          http:
+            port: *webPort
     route:
       app:
         annotations:
@@ -176,22 +223,3 @@ spec:
           - backendRefs:
               - identifier: web
                 port: *webPort
-    persistence:
-      config:
-        type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        size: 1Gi
-        storageClass: ceph-block
-        advancedMounts:
-          pihole:
-            app:
-              - path: /etc/pihole
-      dnsmasq:
-        type: persistentVolumeClaim
-        accessMode: ReadWriteOnce
-        size: 256Mi
-        storageClass: ceph-block
-        advancedMounts:
-          pihole:
-            app:
-              - path: /etc/dnsmasq.d

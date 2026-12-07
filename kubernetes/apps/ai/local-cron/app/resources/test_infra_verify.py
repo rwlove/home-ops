@@ -449,6 +449,81 @@ class SelfTestFutureClaims(unittest.TestCase):
         self.assertIn("clock skew", out)
 
 
+
+# Exact text of the 2026-12-07 06:39 ET manual run (the first with today's date
+# in the prompt): 06/15/2025 -> 12/07/2026 is 540 days, not 603.
+OVERDUE_EMAIL = (
+    "PROBLEM:\n"
+    "- **apc-ups-1500 battery overdue**: last-replace `11/05/2020` (6+ yrs), "
+    "recommended-replace `06/15/2025` (603 days past). Replace-indicator=1 (no flag "
+    "yet), but runtime at 12% load is only 18.2 min \u2014 degrading with age. SPOF: "
+    "if this UPS drops, all fed devices go down. **Propose**: human-only battery "
+    "replacement; schedule during low-load window; rollback = swap in correct "
+    "Schneider replacement kit."
+)
+LIVE_DATES = {"apc-ups-1500": "06/15/2025", "apc-ups-3000": "02/07/2030"}
+
+
+class OverdueFigures(unittest.TestCase):
+    def v(self, body, **kw):
+        kw.setdefault("series", series_stub(dates=LIVE_DATES))
+        return sverify(body, today=DEC7, **kw)
+
+    def test_exact_dec7_email_figure_is_rewritten(self):
+        out, logs = self.v(OVERDUE_EMAIL)
+        self.assertIn("`06/15/2025` (540 days past)", out)
+        self.assertNotIn("603", out)
+        self.assertIn("(6+ yrs)", out)  # last-replace age, not an overdue figure
+        self.assertIn("18.2 min", out)
+        self.assertIn("Schneider replacement kit", out)
+        self.assertTrue(any("overdue figure" in m for m in logs), logs)
+
+    def test_close_figure_is_kept(self):
+        body = "PROBLEM:\n- apc-ups-1500 battery is 545 days past its recommended replace date. Propose a swap."
+        out, _ = self.v(body)
+        self.assertIn("545 days past", out)
+
+    def test_month_figures(self):
+        body = "PROBLEM:\n- apc-ups-1500 battery is 18 months past its recommended replace date. Propose a swap."
+        self.assertIn("18 months past", self.v(body)[0])
+        body = "PROBLEM:\n- apc-ups-1500 battery is 9 months past its recommended replace date. Propose a swap."
+        out, _ = self.v(body)
+        self.assertIn("540 days past", out)
+        self.assertNotIn("9 months", out)
+
+    def test_plus_is_a_lower_bound(self):
+        body = "PROBLEM:\n- apc-ups-1500 battery is 16+ months past its recommended replacement date. Propose a swap."
+        self.assertIn("16+ months past", self.v(body)[0])
+        body = "PROBLEM:\n- apc-ups-1500 battery is 2+ years past its recommended replacement date. Propose a swap."
+        out, _ = self.v(body)
+        self.assertNotIn("2+ years", out)
+        self.assertIn("540 days past", out)
+
+    def test_overdue_by_form(self):
+        body = "PROBLEM:\n- apc-ups-1500 battery replacement is overdue by 900 days. Propose a swap."
+        out, _ = self.v(body)
+        self.assertIn("overdue by 540 days", out)
+
+    def test_not_overdue_ups_figure_is_left_to_the_past_claim_check(self):
+        # 3000 is due 2030: the "past" claim itself is the false part, and the
+        # existing replace-date check drops that sentence.
+        body = ("PROBLEM:\n- apc-ups-1500 battery is overdue. apc-ups-3000 battery is "
+                "40 days past its recommended replace date. Propose a swap.")
+        out, _ = self.v(body)
+        self.assertNotIn("apc-ups-3000 battery is", out)
+        self.assertIn("apc-ups-1500 battery is overdue", out)
+
+    def test_future_wording_is_not_checked(self):
+        body = ("PROBLEM:\n- apc-ups-1500 battery replace date passed; it will be 900 days "
+                "past due next year. Propose a swap.")
+        self.assertIn("900 days", self.v(body)[0])
+
+    def test_unparsable_date_never_rewrites(self):
+        series = series_stub(dates={"apc-ups-1500": "garbage", "apc-ups-3000": "02/07/2030"})
+        out, _ = self.v(OVERDUE_EMAIL, series=series)
+        self.assertIn("603 days past", out)
+
+
 class SeriesHttpPath(unittest.TestCase):
     def test_series_parses_prometheus_json(self):
         import json

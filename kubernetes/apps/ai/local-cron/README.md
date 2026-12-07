@@ -59,7 +59,10 @@ persona):
   (every named UPS tested within 21 days) or "failed" (every result 1) is dropped
   with its fix chunk; the same age figure inside another finding is rewritten to
   the verified date. A self-test date called "in the future" or blamed on NMC
-  clock skew is dropped when every named UPS's date is on or before today. Tests: `cd resources && PYTHONPATH=. python3 -m unittest
+  clock skew is dropped when every named UPS's date is on or before today. An
+  "N days/months past" or "overdue by N" figure on the battery replace date is
+  rewritten to the real day count when it is clearly off (a "N+" figure is a
+  lower bound). Tests: `cd resources && PYTHONPATH=. python3 -m unittest
   test_infra_verify`.
 - `cypher-posture-digest` — weekly (Mon 07:30 ET) problems-only security
   posture digest from the read-only `cypher` agent: certificates expiring in

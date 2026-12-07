@@ -87,6 +87,24 @@ spec:
           for: 5m
           labels:
             severity: warning
+        - alert: UPSSelfTestScheduleChanged
+          annotations:
+            description: >-
+              UPS {{ $labels.target }} self-test schedule is
+              {{ $value }}, not 8 (biweeklySinceLastTest). A firmware update or
+              NMC reset can set it to never/atTurnOn; without self-tests the
+              battery-replace flag goes stale. Restore the schedule on the NMC.
+            summary: UPS self-test schedule changed.
+          # upsAdvTestDiagnosticSchedule: 1=unknown, 2=biweekly, 3=weekly, 4=atTurnOn,
+          # 5=never, 6=fourWeeks, 7=twelveWeeks, 8=biweeklySinceLastTest,
+          # 9=weeklySinceLastTest, 10=eightWeeks, 11=twentysixWeeks, 12=fiftytwoWeeks.
+          # Both NMCs run 8. Stands in for a "self-test overdue" alert: the test
+          # date is a label and retention (14d) equals the cadence, so test age
+          # can't be alerted on. last_over_time rides out scrape gaps.
+          expr: last_over_time(upsAdvTestDiagnosticSchedule[30m]) != 8
+          for: 1h
+          labels:
+            severity: warning
     # Derived/aggregated power metrics. Single source of truth for the
     # Grafana Power dashboard, the HA SNMP-derived sensors, and the
     # power-anomaly alerts below.

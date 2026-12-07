@@ -13,8 +13,66 @@ spec:
             summary:
               Mounted drive {{ $labels.device }} on device {{ $labels.instance }}
               has a temperature higher than 65°C.
-          expr: smartctl_device_temperature{temperature_type="current"} > 65
+          # NVMe is excluded: its limits are 80-90 C, so NvmeTemperatureHigh /
+          # NvmeTemperatureCritical (relative to each drive's own limit) own it.
+          expr: smartctl_device_temperature{temperature_type="current",device!~"nvme.*"} > 65
           for: 15m
+          labels:
+            severity: critical
+        # NVMe drives carry their own thermal limits, exposed per drive by
+        # smartctl: op_limit_max = WCTEMP (warning composite temperature,
+        # where the drive starts throttling) and critical_limit_max = CCTEMP.
+        # They differ by model (80-90 C across the fleet), so a hardcoded
+        # threshold is wrong for some drive. This recording rule resolves the
+        # effective limit per (instance, device): WCTEMP, else CCTEMP - 1,
+        # else 80 (the lowest WCTEMP in the fleet) for a drive that reports
+        # neither. `or` keeps the left-most series per label set.
+        - record: smartctl:nvme_temperature_limit_celsius
+          expr: |
+            max by (instance, device) (smartctl_device_temperature{temperature_type="op_limit_max",device=~"nvme.*"})
+            or
+            (max by (instance, device) (smartctl_device_temperature{temperature_type="critical_limit_max",device=~"nvme.*"}) - 1)
+            or
+            (max by (instance, device) (smartctl_device_temperature{temperature_type="current",device=~"nvme.*"}) * 0 + 80)
+        # The composite temperature is the only sensor smartctl exposes
+        # (temperature_type="current"), so there are no per-sensor
+        # duplicates. Margins are below the drive's own WCTEMP: warning at
+        # -8 C for 15m is "running hot, plan airflow/heatsink"; critical at
+        # -2 C for 5m is "about to throttle, etcd/Longhorn latency at risk".
+        # Fleet 7d max is 62 C (lowest-limit drives sit at 58 C max vs a 72 C
+        # warning line), so normal operation stays well clear. Replaces the
+        # generic >65 C SmartDeviceHighTemperature for NVMe (which excludes
+        # nvme.* below), whose bar is wrong for 80-90 C-rated drives.
+        - alert: NvmeTemperatureHigh
+          annotations:
+            summary:
+              NVMe {{ $labels.device }} on {{ $labels.instance }} is at
+              {{ $value }}C, within 8C of its own throttle limit.
+            description:
+              The drive composite temperature has been within 8C of its
+              reported warning limit (WCTEMP) for 15m. Check chassis airflow;
+              an unheatsinked M.2 under sustained load is the usual cause.
+          expr: |
+            max by (instance, device) (smartctl_device_temperature{temperature_type="current",device=~"nvme.*"})
+            >= on (instance, device)
+            (smartctl:nvme_temperature_limit_celsius - 8)
+          for: 15m
+          labels:
+            severity: warning
+        - alert: NvmeTemperatureCritical
+          annotations:
+            summary:
+              NVMe {{ $labels.device }} on {{ $labels.instance }} is at
+              {{ $value }}C, within 2C of its own throttle limit.
+            description:
+              The drive composite temperature has been within 2C of its
+              reported warning limit (WCTEMP) for 5m; it is about to throttle
+              or is throttling. Reduce load or fix cooling now.
+          expr: |
+            max by (instance, device) (smartctl_device_temperature{temperature_type="current",device=~"nvme.*"})
+            >= on (instance, device)
+            (smartctl:nvme_temperature_limit_celsius - 2)
+          for: 5m
           labels:
             severity: critical
         - alert: SmartDeviceTestFailed

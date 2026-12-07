@@ -35,7 +35,7 @@ rebuild silently drops the tuning.
 | `evictionHard.memory.available` | 500Mi (was 100Mi) | The kubelet evicts pods before the kernel OOM killer has to step in. Every signal is listed, because setting the map replaces the defaults |
 | `serverTLSBootstrap` | true | The :10250 serving certificate comes from the cluster CA and rotates (see [Serving certificates](#serving-certificates)) |
 
-master2 and master3 override the memory reservations (see
+master3 overrides the memory reservations (see
 [Control-plane override](#control-plane-override)).
 
 Applied fleet-wide on 2026-11-22. Before the reservations, 13 CNPG clusters
@@ -62,8 +62,9 @@ controllers replace them, and the pod GC removes the leftovers.
 
 ### Control-plane override
 
-master2 and master3 are ~10Gi VMs that run only the control plane and
-DaemonSets. With the cluster-wide reservations, their pod memory sat about
+master3 is a ~10Gi VM that runs only the control plane and
+DaemonSets. master2 had the same override while it was a VM and dropped it
+when it moved to bare metal (MS-01, 192.168.4.15). With the cluster-wide reservations, their pod memory sat about
 790Mi above the 500Mi `allocatableMemory.available` threshold, and every
 kube-apiserver spike evicted kube-vip (about 100 evictions in a day on
 master3, 2026-11-23). Static pods are exempt from eviction, so the
@@ -165,7 +166,7 @@ openssl s_client -connect <node-ip>:10250 </dev/null 2>/dev/null \
    /etc/kubernetes/upgradeconfiguration.yaml`. Then it restarts the kubelet
    and prints the resulting reservations. Do not run `kubeadm upgrade node`
    by hand without that config file. A bare run skips the patches and
-   silently reverts master2 and master3 to the cluster-wide values.
+   silently reverts master3 to the cluster-wide values.
 
    Restarting the kubelet does not touch running containers. CRI-O and
    containerd are separate daemons, and static pods (etcd, apiserver)

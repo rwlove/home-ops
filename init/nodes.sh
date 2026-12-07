@@ -11,9 +11,11 @@ MASTER_INIT="master1"
 JOIN_MASTERS=(master2 master3)
 
 # Nodes that get the kubelet patches in init/patches/small-control-plane/: the
-# ~10Gi VM masters, where the cluster-wide memory reservations leave too little
-# headroom above the eviction threshold (see docs/src/kubelet_tuning.md).
-SMALL_CONTROL_PLANE=(master2 master3)
+# ~10Gi VM master (master3), where the cluster-wide memory reservations leave
+# too little headroom above the eviction threshold (see
+# docs/src/kubelet_tuning.md). master2 is bare metal (MS-01) and keeps the
+# cluster-wide values.
+SMALL_CONTROL_PLANE=(master3)
 
 # Make a node's /etc/kubernetes/patches match git: the small-control-plane
 # patches on SMALL_CONTROL_PLANE nodes, empty everywhere else. kubeadm reads

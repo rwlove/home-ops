@@ -401,6 +401,6 @@ etcd data dir can be wiped and the VM image deleted.
 
 This procedure swaps one control-plane host. If two of your three
 control planes still share a single failure domain (e.g. master3
-remains a VM on the same host as the retired master2 *was*), repeat
+remains a VM on the host where the retired master2 VM ran; master2 itself was later replaced by bare-metal MS-01 hardware, name kept, at 192.168.4.15), repeat
 the procedure for master3 against another bare-metal worker. Only then
 does the control plane have three independent failure domains.

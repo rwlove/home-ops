@@ -46,7 +46,7 @@
 #     refresh_kubeconfig re-pulls it after the final verify.
 #   - `kubeadm upgrade node` re-renders the kubelet config from the
 #     kubelet-config ConfigMap. Without the node's patches it silently drops
-#     master2/3's small-control-plane memory override, so pkg_upgrade_reboot
+#     master3's small-control-plane memory override, so pkg_upgrade_reboot
 #     syncs the patches and passes init/upgradeconfiguration.yaml, exactly as
 #     `just cluster kubelet-resync` does (docs/src/kubelet_tuning.md).
 # ============================================================================
@@ -265,8 +265,8 @@ upgrade_worker(){ # $1 short, $2 optional dnf exclude
 echo "########## ROLLING UPGRADE START $(ts) — target $VER ##########"
 verify_quorum
 # Control planes first (the FIRST one must already have had `kubeadm upgrade apply`).
-# One at a time with the etcd quorum gate between: both are VMs on beast, so
-# two down at once loses quorum.
+# One at a time with the etcd quorum gate between: two down at once loses
+# quorum.
 upgrade_master_light master2
 upgrade_master_light master3
 # Workers (hardware-pinned / GPU last; pass a dnf --exclude to hold a pinned GPU driver):

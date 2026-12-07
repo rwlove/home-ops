@@ -156,9 +156,11 @@ FALSE_CHUNK = (
 )
 
 
-def series_stub(dates=None, runtime=None):
+def series_stub(dates=None, runtime=None, tests=None, results=None, test_fail=False):
     dates = dates or {"apc-ups-1500": "06/16/2025", "apc-ups-3000": "02/07/2030"}
     runtime = runtime or {"apc-ups-1500": 122800.0, "apc-ups-3000": 107200.0}
+    tests = tests or {"apc-ups-1500": "12/02/2026", "apc-ups-3000": "12/02/2026"}
+    results = results or {"apc-ups-1500": 1.0, "apc-ups-3000": 1.0}
 
     def s(expr):
         if expr == infra_verify.Q_REPLACE_DATE:
@@ -166,6 +168,13 @@ def series_stub(dates=None, runtime=None):
                     for t, d in dates.items()]
         if expr == infra_verify.Q_RUNTIME:
             return [({"target": t}, v) for t, v in runtime.items()]
+        if expr in (infra_verify.Q_TEST_DATE, infra_verify.Q_TEST_RESULT) and test_fail:
+            raise OSError("self-test series down")
+        if expr == infra_verify.Q_TEST_DATE:
+            return [({"target": t, infra_verify.Q_TEST_DATE: d}, 1.0)
+                    for t, d in tests.items()]
+        if expr == infra_verify.Q_TEST_RESULT:
+            return [({"target": t}, v) for t, v in results.items()]
         raise AssertionError(expr)
     return s
 
@@ -173,7 +182,8 @@ def series_stub(dates=None, runtime=None):
 def sverify(body, **kw):
     logs = []
     kw.setdefault("series", series_stub())
-    out = infra_verify.verify(body, log=logs.append, query=prom(), today=TODAY, **kw)
+    kw.setdefault("today", TODAY)
+    out = infra_verify.verify(body, log=logs.append, query=prom(), **kw)
     return out, logs
 
 
@@ -256,6 +266,127 @@ class SentenceSemantics(unittest.TestCase):
         body = "PROBLEM:\n- apc-ups-1500 is overdue for a battery replace. Propose a plan."
         out, _ = sverify(body, series=series)
         self.assertEqual(out, body)
+
+
+# --- self-test claims (2026-12-05/06 runs) -----------------------------------
+# Exact leaked text: the 2026-12-06 scheduled run. The node-drift chunk is
+# genericized (no hostnames in a public repo); it only has to survive.
+SELFTEST_EMAIL = (
+    "PROBLEM:\n"
+    "- **UPS runtime tight at current load** — `apc-ups-1500` (11% load) estimates "
+    "20.5 min runtime; `apc-ups-3000` (32% load) estimates 18.7 min. Both are on-line "
+    "(not on battery), but runtime would shrink significantly at higher load, "
+    "potentially not covering a graceful shutdown. No action now, but flag for review.\n"
+    "\n"
+    "- **UPS self-test last run 7+ months ago** — both `apc-ups-1500` and "
+    "`apc-ups-3000` last ran diagnostics on 12/02/2026. Recommended interval is 3-6 "
+    "months. Proposed fix: schedule and run a new diagnostics test on each UPS during "
+    "a maintenance window, verify result=1 (passed).\n"
+    "- **OS/kernel drift across 6 nodes** — three kernel versions are running. "
+    "Proposed fix: update the out-of-date hosts and reboot in a maintenance window."
+)
+# Exact text from the 2026-12-05 manual validation run.
+SELFTEST_94D = (
+    "- **UPS-1500 self-test 94d old:** The last diagnostics self-test was performed "
+    "12/02/2026. Propose scheduling a UPS self-test/calibration run within the next "
+    "week to verify runtime at current load. Human-only: initiate via the UPS network card."
+)
+BATTERY_WITH_SELFTEST_AGE = (
+    "- **UPS-1500 battery overdue for replacement:** The battery last replaced "
+    "11/05/2020 (~7y old), recommended replace date was 06/16/2025 (~9mo overdue), "
+    "and last diagnostics was 12/02/2026 (~94d old). Propose a human-only windowed "
+    "battery swap with the vendor replacement battery, then run a calibration "
+    "self-test to verify runtime."
+)
+DEC6 = datetime.date(2026, 12, 6)
+
+
+class SelfTestClaims(unittest.TestCase):
+    def test_exact_leaked_email_drops_only_the_selftest_finding(self):
+        out, logs = sverify(SELFTEST_EMAIL, today=DEC6)
+        self.assertNotIn("7+ months", out)
+        self.assertNotIn("schedule and run a new diagnostics test", out)
+        self.assertIn("UPS runtime tight at current load", out)
+        self.assertIn("OS/kernel drift", out)
+        self.assertTrue(any("chunk dropped (self-test age" in m for m in logs), logs)
+        self.assertFalse(triage_run.is_empty_finding(out))
+
+    def test_exact_leaked_email_is_empty_when_it_was_the_only_finding(self):
+        body = "PROBLEM:\n" + SELFTEST_EMAIL.split("\n\n")[1].split("\n- **OS")[0]
+        out, _ = sverify(body, today=DEC6)
+        self.assertTrue(triage_run.is_empty_finding(out), out)
+
+    def test_94d_headline_dropped(self):
+        out, _ = sverify("PROBLEM:\n" + SELFTEST_94D)
+        self.assertNotIn("94d", out)
+        self.assertNotIn("calibration run", out)
+
+    def test_age_inside_a_true_battery_finding_is_rewritten_not_dropped(self):
+        out, _ = sverify("PROBLEM:\n" + BATTERY_WITH_SELFTEST_AGE)
+        self.assertNotIn("94d old", out)
+        self.assertIn("[verified: last self-test apc-ups-1500 2026-12-02 (3d ago, passed)]", out)
+        self.assertIn("~7y old", out)            # battery age untouched
+        self.assertIn("battery overdue for replacement", out)
+        self.assertIn("Propose a human-only windowed battery swap", out)
+
+    def test_true_age_claim_is_kept(self):
+        body = "PROBLEM:\n- apc-ups-1500 self-test last ran 5 months ago. Propose running one."
+        out, _ = sverify(body, series=series_stub(tests={"apc-ups-1500": "07/01/2026",
+                                                         "apc-ups-3000": "12/02/2026"}))
+        self.assertEqual(out, body)
+
+    def test_age_close_to_live_is_kept(self):
+        body = "PROBLEM:\n- Both UPS self-tests ran 2 days ago and passed; runtime is fine. Propose nothing."
+        out, _ = sverify(body)
+        self.assertEqual(out, body)
+
+    def test_interval_figure_is_not_an_age(self):
+        body = "PROBLEM:\n- Recommended UPS self-test interval is 3-6 months; ours is biweekly. Propose nothing."
+        out, _ = sverify(body)
+        self.assertEqual(out, body)
+
+    def test_stale_claim_without_figure(self):
+        body = "PROBLEM:\n- Both UPS self-tests are overdue. Propose running one on each UPS."
+        out, _ = sverify(body)
+        self.assertTrue(triage_run.is_empty_finding(out), out)
+        old = series_stub(tests={"apc-ups-1500": "10/01/2026", "apc-ups-3000": "10/01/2026"})
+        out, _ = sverify(body, series=old)
+        self.assertEqual(out, body)
+
+    def test_failed_claim(self):
+        body = "PROBLEM:\n- apc-ups-3000 self-test failed. Propose a battery check."
+        out, _ = sverify(body)
+        self.assertTrue(triage_run.is_empty_finding(out), out)
+        failed = series_stub(results={"apc-ups-1500": 1.0, "apc-ups-3000": 2.0})
+        out, _ = sverify(body, series=failed)
+        self.assertEqual(out, body)
+
+    def test_conditional_failure_wording_is_kept(self):
+        body = "PROBLEM:\n- apc-ups-1500 battery is old; if the self-test fails, replace it. Propose a plan."
+        out, _ = sverify(body)
+        self.assertEqual(out, body)
+
+    def test_unparsable_test_date_is_kept(self):
+        body = "PROBLEM:\n" + SELFTEST_94D
+        out, _ = sverify(body, series=series_stub(tests={"apc-ups-1500": "n/a",
+                                                          "apc-ups-3000": "12/02/2026"}))
+        self.assertEqual(out, body)
+
+    def test_selftest_series_failure_keeps_other_checks(self):
+        out, logs = sverify(FALSE_CHUNK, series=series_stub(test_fail=True))
+        self.assertNotIn("ReplaceIndicator=1", out)   # replace-date/indicator checks still run
+        self.assertTrue(any("self-test series failed" in m for m in logs), logs)
+        out, _ = sverify("PROBLEM:\n" + SELFTEST_94D, series=series_stub(test_fail=True))
+        self.assertIn("94d", out)                     # self-test claim not checked -> kept
+
+    def test_fix_chunk_after_dropped_headline_is_dropped(self):
+        body = ("PROBLEM:\n- apc-ups-3000 self-test last ran 9 months ago.\n\n"
+                "Proposed fix: run a self-test in a window.\n\n"
+                "- A node has a pending reboot. Propose a planned drain.")
+        out, _ = sverify(body)
+        self.assertNotIn("9 months", out)
+        self.assertNotIn("run a self-test in a window", out)
+        self.assertIn("pending reboot", out)
 
 
 class SeriesHttpPath(unittest.TestCase):

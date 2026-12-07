@@ -58,6 +58,22 @@ prompt-steering) the claims are tested here.
    Parsing is conservative: a sentence that names no UPS, mentions a budget or
    proposal, or has any unparsable piece is KEPT.
 
+4. SELF-TEST CLAIMS (added 2026-12-06 after a run emailed "UPS self-test last
+   run 7+ months ago" for a test 4 days old; earlier runs said "94d old" for
+   the same 12/02/2026 date). `upsAdvTestLastDiagnosticsDate` is a MM/DD/YYYY
+   LABEL on a value-1 series; `upsAdvTestDiagnosticsResults` 1 = ok,
+   2 = failed. Per named UPS (or every UPS when none is named):
+   * an age figure tied to the self-test ("self-test 94d old", "diagnostics
+     last run 7+ months ago") is contradicted when every UPS's real age is
+     outside 0.5x-2x of the figure and more than a week away from it;
+   * "self-test overdue / stale / not run" (no figure) is contradicted when
+     every UPS tested within SELFTEST_STALE_DAYS;
+   * "self-test failed" is contradicted when every result is 1 (ok).
+   A contradicted self-test claim in a chunk's FIRST sentence is the finding
+   itself, so the whole chunk (and a following fix chunk) is dropped. Later in
+   a chunk, the age figure is rewritten to the verified age and a stale/failed
+   sentence is dropped, so a true finding around it survives.
+
 FAIL-SAFE DIRECTION: PROM_URL unset, Prometheus unreachable, an empty or
 unparseable result -> the body is returned UNCHANGED. A verify failure must
 never bury a real finding.
@@ -217,6 +233,74 @@ _INDICATOR_OK = re.compile(
     r"(?i)no[ \t]+(?:battery[ \t]+)?replac|not[ \t]+(?:need|require|due)|noBattery|"
     r"\bok\b|healthy|normal|\bfine\b|nothing[ \t]+to[ \t]+replace|no[ \t]+action"
 )
+# --- 4. self-test claims ------------------------------------------------------
+Q_TEST_DATE = "upsAdvTestLastDiagnosticsDate"
+Q_TEST_RESULT = "upsAdvTestDiagnosticsResults"
+# NMC schedule biweeklySinceLastTest (both units) = 14d; one missed test plus a
+# week of slack.
+SELFTEST_STALE_DAYS = 21
+_ST = r"(?:self[ \t-]?tests?|diagnostics?)"
+_SELFTEST = re.compile(r"(?i)" + _ST)
+_UNIT_DAYS = (("y", 365.25), ("mo", 30.44), ("m", 30.44), ("w", 7.0), ("d", 1.0))
+_AGE = re.compile(
+    r"(?i)" + _ST + r"[^;\n]{0,50}?(?P<age>~?[ \t]*(?P<num>\d+(?:\.\d+)?)\+?[ \t]*"
+    r"(?P<unit>d|days?|w|wks?|weeks?|mo|mos|months?|y|yrs?|years?)[ \t]+(?:old|ago))"
+)
+_STALE = re.compile(
+    r"(?i)" + _ST + r"[^.,;\n]{0,40}\b(?:overdue|stale|out[ \t-]of[ \t-]date|lapsed|"
+    r"(?:has[ \t]*n[o']t|not|never)[ \t]+(?:been[ \t]+)?run)|"
+    r"\b(?:overdue|stale|missed)[ \t]+(?:ups[ \t]+)?" + _ST
+)
+_FAILED = re.compile(
+    r"(?i)" + _ST + r"[^.\n]{0,40}\bfail(?:ed|ing|ure)\b|\bfail(?:ed|ing)[ \t]+(?:ups[ \t]+)?" + _ST
+)
+_CONDITIONAL = re.compile(r"(?i)\bif\b|\bwould\b|\bshould\b|\bcould\b|\bunless\b|in[ \t]+case")
+
+
+# A finding's headline: its lead up to the first " — ", ":" or bold-close; the
+# whole sentence when it has none.
+_HEADLINE = re.compile(r"(?s)^(.*?)(?:\s[\u2014\u2013-]\s|\*\*:|:\*\*|:\s|$)")
+
+
+def _age_days(num, unit):
+    u = unit.lower()
+    for prefix, days in _UNIT_DAYS:
+        if u.startswith(prefix):
+            return float(num) * days
+    return None
+
+
+def _selftest_fix(sent, ctx):
+    """(new_or_empty, reason) for a contradicted self-test claim, else None."""
+    tests = ctx.get("tests") or {}
+    if not tests or not _SELFTEST.search(sent):
+        return None
+    named = _named_targets(sent, list(tests)) or list(tests)
+    if any(tests[t] is None for t in named):
+        return None  # an unparsable date never disproves anything
+    ages = {t: (ctx["today"] - tests[t]).days for t in named}
+    verified = "[verified: last self-test %s]" % ", ".join(
+        "%s %s (%dd ago, %s)" % (t, tests[t].strftime("%Y-%m-%d"), ages[t],
+                                 {1: "passed", 2: "failed"}.get(ctx["results"].get(t), "result unknown"))
+        for t in sorted(named))
+    m = _AGE.search(sent)
+    if m and not _FUTURE.search(sent[m.start("age"):]):
+        claimed = _age_days(m.group("num"), m.group("unit"))
+        if claimed is not None and all(
+                not (claimed / 2.0 <= a <= claimed * 2.0) and abs(claimed - a) > 7
+                for a in ages.values()):
+            return (sent[:m.start("age")] + verified + sent[m.end("age"):],
+                    "self-test age disagrees with %s" % Q_TEST_DATE)
+        return None
+    if _STALE.search(sent) and not _CONDITIONAL.search(sent):
+        if all(0 <= a <= SELFTEST_STALE_DAYS for a in ages.values()):
+            return "", "self-test is not stale (every named UPS tested <= %dd ago)" % SELFTEST_STALE_DAYS
+    if _FAILED.search(sent) and not _CONDITIONAL.search(sent):
+        if all(ctx["results"].get(t) == 1 for t in named):
+            return "", "self-test did not fail (%s=1)" % Q_TEST_RESULT
+    return None
+
+
 _RUNTIME_WORD = re.compile(r"(?i)run[ \t-]?time|runtime|battery[ \t]+life|remaining[ \t]+on[ \t]+battery")
 _RUNTIME_BUDGET = re.compile(r"(?i)graceful|budget|shutdown|threshold|window|\bneeds?\b|require|at[ \t]+least|target|slo")
 _FIGURE = re.compile(r"(?i)(\d+(?:\.\d+)?)[ \t]*(h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?)\b")
@@ -258,7 +342,21 @@ def _series(prom_url, expr, series):
 
 
 def _fix_sentence(sent, ctx):
-    """Return (new_sentence_or_None_to_drop, reason) or (sent, None) to keep."""
+    """Return (new_sentence_or_None_to_drop, reason) or (sent, None) to keep.
+
+    (4) self-test runs first: a contradicted stale/failed sentence is dropped;
+    a contradicted age figure is rewritten in place and the rewritten sentence
+    still goes through (1)-(3), since it often also carries a battery date."""
+    st = _selftest_fix(sent, ctx)
+    if st and not st[0]:
+        return st
+    new, why = _fix_sentence_core(st[0] if st else sent, ctx)
+    if st:
+        return new, st[1] + ("; " + why if why else "")
+    return new, why
+
+
+def _fix_sentence_core(sent, ctx):
     # (1) replace indicator =1 cited as needing replacement
     if (_INDICATOR_ONE.search(sent) and not _INDICATOR_OK.search(sent)):
         return "", "indicator=1 means no replacement needed"
@@ -297,7 +395,8 @@ def _fix_sentence(sent, ctx):
 
 def _needs_sentence_pass(chunk):
     return bool(_INDICATOR_ONE.search(chunk) or _DATE_CLAIM.search(chunk)
-                or (_RUNTIME_WORD.search(chunk) and _FIGURE.search(chunk)))
+                or (_RUNTIME_WORD.search(chunk) and _FIGURE.search(chunk))
+                or _AGE.search(chunk) or _STALE.search(chunk) or _FAILED.search(chunk))
 
 
 def _sentence_pass(chunk, ctx_fn, log):
@@ -307,13 +406,23 @@ def _sentence_pass(chunk, ctx_fn, log):
     ctx = ctx_fn()
     if ctx is None:
         return chunk, 0
-    out, changed = [], 0
+    out, changed, first = [], 0, True
     for m in _SENT.finditer(chunk):
         sent = m.group(0)
         if not sent.strip():
             out.append(sent)
             continue
         new, why = _fix_sentence(sent, ctx)
+        if (why and first and why.startswith("self-test")
+                and _SELFTEST.search(_HEADLINE.match(sent).group(1))):
+            # The finding's own headline is a false self-test claim: the chunk
+            # is that finding. A self-test aside in another finding's lead
+            # sentence (a battery finding citing "diagnostics ~94d old") is
+            # rewritten in place instead.
+            if log:
+                log("infra-verify: chunk dropped (%s)" % why)
+            return "", 1
+        first = False
         if why:
             changed += 1
             if log:
@@ -416,17 +525,33 @@ def verify(body, log=None, query=None, series=None, today=None):
                         labels.get("upsAdvBatteryRecommendedReplaceDate", ""))
                 for labels, v in _series(prom_url, Q_RUNTIME, series):
                     runtime[labels.get("target", "")] = v / 6000.0
+                tests, results = {}, {}
+                try:
+                    for labels, _v in _series(prom_url, Q_TEST_DATE, series):
+                        tests[labels.get("target", "")] = _parse_date(
+                            labels.get(Q_TEST_DATE, ""))
+                    for labels, v in _series(prom_url, Q_TEST_RESULT, series):
+                        results[labels.get("target", "")] = int(v)
+                except Exception as e:  # noqa: BLE001 -- self-test checks off only
+                    tests, results = {}, {}
+                    if log:
+                        log("infra-verify: self-test series failed (%s) -- "
+                            "self-test claims not checked" % e)
                 if log:
-                    log("infra-verify: replace dates=%d runtime series=%d"
-                        % (len(dates), len(runtime)))
-                return {"dates": dates, "runtime": runtime,
-                        "today": today or datetime.date.today()}
+                    log("infra-verify: replace dates=%d runtime series=%d "
+                        "self-test dates=%d" % (len(dates), len(runtime), len(tests)))
+                return {"dates": dates, "runtime": runtime, "tests": tests,
+                        "results": results, "today": today or datetime.date.today()}
             return cached("sentence-ctx", build) or None
 
-        fixed_total, final = 0, []
+        fixed_total, final, prev_gone = 0, [], False
         for c in kept:
+            if prev_gone and cilium_verify._FIX_LEAD.match(c):
+                fixed_total += 1
+                continue
             c2, n = _sentence_pass(c, ctx_fn, log)
             fixed_total += n
+            prev_gone = bool(n) and not c2.strip()
             if c2.strip():
                 final.append(c2)
         if fixed_total and log:

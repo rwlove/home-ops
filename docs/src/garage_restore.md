@@ -11,8 +11,10 @@ the running deployment before executing destructive steps.
 - Substrate: NFS-backed PVCs on `brain`
   - `/mnt/kubernetes/garage/data/` — object data
   - `/mnt/kubernetes/garage/meta/` — Garage internal metadata
-- Both directories are on `brain`'s `/mnt/mass_storage` RAID6
-  (tolerates 2-disk loss)
+- Both directories are on `brain`'s `/mnt/kubernetes`, an XFS logical
+  volume (`ssd_storage`) on a **single SATA SSD** (Samsung 870 EVO 2TB).
+  There is **no RAID and no disk redundancy**: one disk failure loses the
+  whole Garage substrate. This is not the `/mnt/mass_storage` RAID6 array.
 - Storage tier (per `storage-class.instructions.md`):
   S3-compatible, used for CNPG Barman backups + app-level S3
   workloads + offsite-backup destinations.
@@ -66,8 +68,9 @@ Pod is in CrashLoopBackOff but the NFS-backed PVCs are healthy.
 
 ### Scenario B — NFS substrate PVCs lost
 
-The brain NFS mounts are gone (filesystem wipe, RAID failure, etc.).
-This is rare given the RAID6 substrate but possible.
+The brain NFS mounts are gone (filesystem wipe, SSD failure, etc.).
+The substrate is a single SSD with no redundancy, so a disk failure
+produces exactly this scenario.
 
 **What this means in practice:**
 

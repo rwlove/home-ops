@@ -1,0 +1,40 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolume-v1.json
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: etcd-snapshots-pv
+spec:
+  capacity:
+    storage: 50Gi
+  accessModes:
+    - ReadWriteMany
+  storageClassName: etcd-snapshots
+  persistentVolumeReclaimPolicy: Retain
+  # Off-beast and readable without Kubernetes: this is a plain directory on
+  # brain, reachable with ssh/NFS when the API server is down. The directory
+  # must exist and be owned by 65534:65534 (root_squash maps the Job's root to
+  # nobody); see docs/src/etcd_snapshots.md for the one-time setup.
+  nfs:
+    server: "${NFS_HOST_0}"
+    path: /mnt/kubernetes/etcd-snapshots
+  mountOptions:
+    - nfsvers=4.2
+    - nconnect=8
+    - hard
+    - noatime
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolumeclaim-v1.json
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: etcd-snapshots-pvc
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: etcd-snapshots
+  volumeName: etcd-snapshots-pv
+  resources:
+    requests:
+      storage: 50Gi

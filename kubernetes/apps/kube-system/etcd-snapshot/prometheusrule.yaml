@@ -1,0 +1,48 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: etcd-snapshot-rules
+spec:
+  groups:
+    - name: etcd-snapshot
+      rules:
+        # The CronJob runs every 6h, so 12h is two missed runs: one transient
+        # failure (the Job retries twice inside its run) or a slow NFS never
+        # trips it. Staleness on kube_cronjob_status_last_successful_time
+        # rather than KubeJobFailed alone, because it also catches a CronJob
+        # that stops being scheduled or a Job stuck Pending (NFS export down,
+        # missing 1Password cert) and clears itself on the next good run.
+        - alert: EtcdSnapshotStale
+          annotations:
+            summary: No successful etcd snapshot in over 12h
+            description: |
+              etcd-snapshot last succeeded {{ $value | humanizeDuration }} ago
+              (schedule is every 6h). Until it recovers there is no fresh
+              off-host restore point: do NOT start a control-plane membership
+              change. Read the last run with
+              kubectl -n kube-system logs -l app.kubernetes.io/name=etcd-snapshot --all-containers --tail=50
+              and see docs/src/etcd_snapshots.md (Troubleshooting).
+          expr: |
+            time() - kube_cronjob_status_last_successful_time{namespace="kube-system",cronjob="etcd-snapshot"} > 12 * 3600
+          for: 15m
+          labels:
+            severity: warning
+        # The metric does not exist until the first success, so the stale
+        # expression above cannot fire on a CronJob that never worked (bad
+        # NFS path, missing cert in 1Password). 13h covers two schedule
+        # slots plus slack after the first deploy.
+        - alert: EtcdSnapshotNeverSucceeded
+          annotations:
+            summary: etcd-snapshot has never completed successfully
+            description: |
+              kube_cronjob_status_last_successful_time for etcd-snapshot has been
+              absent for 13h. First-run setup is probably incomplete (NFS
+              directory on the storage host, or the encryption certificate in
+              1Password). See docs/src/etcd_snapshots.md (One-time setup).
+          expr: |
+            absent(kube_cronjob_status_last_successful_time{namespace="kube-system",cronjob="etcd-snapshot"})
+          for: 13h
+          labels:
+            severity: warning

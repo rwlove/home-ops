@@ -173,7 +173,10 @@ kubectl get clusters.postgresql.cnpg.io -A \
 
 ### Phase 2 — Snapshot and storage prep
 
-1. **etcd snapshot** from a surviving voter, copied off-host:
+1. **etcd snapshot**. Take an on-demand run of the automated off-host job
+   first (see [etcd snapshots](etcd_snapshots.md): `kubectl -n kube-system
+   create job --from=cronjob/etcd-snapshot ...`) and confirm the file on brain.
+   Optionally also take a manual one from a surviving voter, copied off-host:
 
    ```sh
    kubectl -n kube-system exec etcd-master2.${SECRET_DOMAIN} -- etcdctl \

@@ -1,0 +1,102 @@
+---
+# promtool unit tests for etcd-snapshot alerts in prometheusrule.yaml
+# (EtcdSnapshotStale, EtcdSnapshotNeverSucceeded). Not a Kubernetes manifest:
+# deliberately absent from kustomization.yaml, so Flux never applies it. CI
+# (tools/test-prometheusrules.sh) runs it automatically; locally, from the
+# repo root: tools/test-prometheusrules.sh kubernetes
+#
+# promtool's clock starts at epoch 0, so time() == eval_time in seconds and a
+# series value of 0 means "last success at epoch 0" (age == eval_time).
+# Thresholds under test: Stale > 12h for 15m; NeverSucceeded absent for 13h.
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Healthy: a success is recorded every 6h, so age never exceeds 6h.
+  - name: stale - healthy 6h cadence does not fire
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{namespace="kube-system", cronjob="etcd-snapshot"}'
+        values: "0+21600x3000"
+    alert_rule_test:
+      - eval_time: 2d
+        alertname: EtcdSnapshotStale
+        exp_alerts: []
+
+  # One missed run (age peaks just under 12h) must not fire.
+  - name: stale - one missed run does not fire
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{namespace="kube-system", cronjob="etcd-snapshot"}'
+        values: "0x2000"
+    alert_rule_test:
+      - eval_time: 11h
+        alertname: EtcdSnapshotStale
+        exp_alerts: []
+      # Age > 12h starts at 12h01m but `for: 15m` holds it pending.
+      - eval_time: 12h10m
+        alertname: EtcdSnapshotStale
+        exp_alerts: []
+
+  # Stalled: last success at epoch 0, nothing since; fires after 12h + 15m.
+  - name: stale - two missed runs fires
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{namespace="kube-system", cronjob="etcd-snapshot"}'
+        values: "0x2000"
+    alert_rule_test:
+      - eval_time: 12h30m
+        alertname: EtcdSnapshotStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: kube-system
+              cronjob: etcd-snapshot
+            exp_annotations:
+              summary: No successful etcd snapshot in over 12h
+              description: |
+                etcd-snapshot last succeeded 12h 30m 0s ago
+                (schedule is every 6h). Until it recovers there is no fresh
+                off-host restore point: do NOT start a control-plane membership
+                change. Read the last run with
+                kubectl -n kube-system logs -l app.kubernetes.io/name=etcd-snapshot --all-containers --tail=50
+                and see docs/src/etcd_snapshots.md (Troubleshooting).
+
+  # Never succeeded: metric absent. Pending until 13h, firing after.
+  - name: never-succeeded - absent metric fires after 13h
+    interval: 1m
+    input_series:
+      - series: 'up{job="unrelated"}'
+        values: "1x2000"
+    alert_rule_test:
+      - eval_time: 12h
+        alertname: EtcdSnapshotNeverSucceeded
+        exp_alerts: []
+      - eval_time: 13h30m
+        alertname: EtcdSnapshotNeverSucceeded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cronjob: etcd-snapshot
+              namespace: kube-system
+            exp_annotations:
+              summary: etcd-snapshot has never completed successfully
+              description: |
+                kube_cronjob_status_last_successful_time for etcd-snapshot has been
+                absent for 13h. First-run setup is probably incomplete (NFS
+                directory on the storage host, or the encryption certificate in
+                1Password). See docs/src/etcd_snapshots.md (One-time setup).
+
+  # Present metric: NeverSucceeded stays quiet.
+  - name: never-succeeded - present metric does not fire
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{namespace="kube-system", cronjob="etcd-snapshot"}'
+        values: "0+21600x3000"
+    alert_rule_test:
+      - eval_time: 1d
+        alertname: EtcdSnapshotNeverSucceeded
+        exp_alerts: []

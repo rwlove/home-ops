@@ -61,3 +61,27 @@ tests:
           - exp_labels: {severity: warning, instance: beast, device: sdc}
             exp_annotations:
               summary: "Drive sdc on beast has had 2 unreadable pending sector(s) for 24h."
+  # Endurance: NVMe percentage_used 85 fires; SATA wear value 15 (85% used)
+  # fires; SATA wear value 28 (72% used) and NVMe 50 stay silent.
+  - interval: 1h
+    input_series:
+      - series: 'smartctl_device_percentage_used{device="nvme0",instance="w2",job="smartctl-exporter",pod="a"}'
+        values: "85x3"
+      - series: 'smartctl_device_percentage_used{device="nvme1",instance="w2",job="smartctl-exporter",pod="a"}'
+        values: "50x3"
+      - series: 'smartctl_device_attribute{attribute_value_type="value",attribute_name="Wear_Leveling_Count",attribute_id="177",device="sdl",instance="beast",job="smartctl-exporter"}'
+        values: "28x3"
+      - series: 'smartctl_device_attribute{attribute_value_type="value",attribute_name="Media_Wearout_Indicator",attribute_id="233",device="sda",instance="brain",job="smartctl-exporter"}'
+        values: "15x3"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Wear_Leveling_Count",attribute_id="177",device="sdl",instance="beast",job="smartctl-exporter"}'
+        values: "1744x3"
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: SmartDeviceEnduranceHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: w2, device: nvme0}
+            exp_annotations:
+              summary: "Device nvme0 on instance w2 has used 85% of its rated write endurance."
+          - exp_labels: {severity: warning, instance: brain, device: sda}
+            exp_annotations:
+              summary: "Device sda on instance brain has used 85% of its rated write endurance."

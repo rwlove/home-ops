@@ -80,12 +80,20 @@ spec:
         # end-of-life; percentage_used warns while there's still runway
         # to plan a replacement. warning -> Pushover only, which is
         # right for a "schedule a swap" signal, not an incident.
+        # percentage_used is NVMe-only; SATA SSDs report wear as a
+        # normalized life-remaining attribute (100 -> 0), converted here
+        # to percent used so both share the 80% bar.
         - alert: SmartDeviceEnduranceHigh
           annotations:
             summary:
               Device {{ $labels.device }} on instance {{ $labels.instance }}
               has used {{ $value }}% of its rated write endurance.
-          expr: smartctl_device_percentage_used >= 80
+          expr: |
+            max by (instance, device) (smartctl_device_percentage_used) >= 80
+            or
+            max by (instance, device) (
+              100 - smartctl_device_attribute{attribute_value_type="value",attribute_name=~"Wear_Leveling_Count|Media_Wearout_Indicator"}
+            ) >= 80
           for: 1h
           labels:
             severity: warning

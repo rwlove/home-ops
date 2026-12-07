@@ -119,3 +119,83 @@ tests:
               serial_number: S1
             exp_annotations:
               summary: "Drive sda (Samsung SSD 870 EVO 1TB) on h1 stopped reporting SMART data 1h+ ago while its exporter is up. It may have failed or dropped off the bus."
+  # NVMe temperature. Limits: A WCTEMP 86 (warn 78 / crit 84), B WCTEMP 80
+  # (warn 72 / crit 78), C no op limit but CCTEMP 87 (limit 86), D no limits
+  # at all (fallback 80). Hourly samples: pending on the first hot eval, fires
+  # on the next (15m / 5m `for` are both < 1h).
+  - interval: 1h
+    input_series:
+      # A: 79 C hot (warning only), then 85 C (critical too)
+      - series: 'smartctl_device_temperature{job="smartctl-exporter",instance="m1",device="nvme1",temperature_type="current"}'
+        values: "60 79 79 79 85 85 85 60"
+      - series: 'smartctl_device_temperature{job="smartctl-exporter",instance="m1",device="nvme1",temperature_type="op_limit_max"}'
+        values: "86x7"
+      - series: 'smartctl_device_temperature{job="smartctl-exporter",instance="m1",device="nvme1",temperature_type="critical_limit_max"}'
+        values: "87x7"
+      # B: 70 C on an 80 C drive stays quiet (would be loud with a hardcoded 65)
+      - series: 'smartctl_device_temperature{job="smartctl-exporter",instance="w1",device="nvme0",temperature_type="current"}'
+        values: "70x7"
+      - series: 'smartctl_device_temperature{job="smartctl-exporter",instance="w1",device="nvme0",temperature_type="op_limit_max"}'
+        values: "80x7"
+      # C: no op limit, CCTEMP 87 -> limit 86; 79 C warns
+      - series: 'smartctl_device_temperature{job="smartctl-exporter",instance="w2",device="nvme0",temperature_type="current"}'
+        values: "79x7"
+      - series: 'smartctl_device_temperature{job="smartctl-exporter",instance="w2",device="nvme0",temperature_type="critical_limit_max"}'
+        values: "87x7"
+      # D: no limits reported -> 80 fallback; 73 C warns
+      - series: 'smartctl_device_temperature{job="smartctl-exporter",instance="w3",device="nvme0",temperature_type="current"}'
+        values: "73x7"
+      # E: SATA at 66 C still hits the generic rule; an NVMe at 66 C does not
+      - series: 'smartctl_device_temperature{job="smartctl-exporter",instance="h1",device="sda",temperature_type="current"}'
+        values: "66x7"
+      - series: 'smartctl_device_temperature{job="smartctl-exporter",instance="h1",device="nvme0",temperature_type="current"}'
+        values: "66x7"
+      - series: 'smartctl_device_temperature{job="smartctl-exporter",instance="h1",device="nvme0",temperature_type="op_limit_max"}'
+        values: "84x7"
+    alert_rule_test:
+      - eval_time: 0h
+        alertname: NvmeTemperatureHigh
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: NvmeTemperatureHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: m1, device: nvme1}
+            exp_annotations:
+              summary: "NVMe nvme1 on m1 is at 79C, within 8C of its own throttle limit."
+              description: "The drive composite temperature has been within 8C of its reported warning limit (WCTEMP) for 15m. Check chassis airflow; an unheatsinked M.2 under sustained load is the usual cause."
+          - exp_labels: {severity: warning, instance: w2, device: nvme0}
+            exp_annotations:
+              summary: "NVMe nvme0 on w2 is at 79C, within 8C of its own throttle limit."
+              description: "The drive composite temperature has been within 8C of its reported warning limit (WCTEMP) for 15m. Check chassis airflow; an unheatsinked M.2 under sustained load is the usual cause."
+          - exp_labels: {severity: warning, instance: w3, device: nvme0}
+            exp_annotations:
+              summary: "NVMe nvme0 on w3 is at 73C, within 8C of its own throttle limit."
+              description: "The drive composite temperature has been within 8C of its reported warning limit (WCTEMP) for 15m. Check chassis airflow; an unheatsinked M.2 under sustained load is the usual cause."
+      # recovered at 7h (60 C): nothing left firing
+      - eval_time: 7h
+        alertname: NvmeTemperatureHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: w2, device: nvme0}
+            exp_annotations:
+              summary: "NVMe nvme0 on w2 is at 79C, within 8C of its own throttle limit."
+              description: "The drive composite temperature has been within 8C of its reported warning limit (WCTEMP) for 15m. Check chassis airflow; an unheatsinked M.2 under sustained load is the usual cause."
+          - exp_labels: {severity: warning, instance: w3, device: nvme0}
+            exp_annotations:
+              summary: "NVMe nvme0 on w3 is at 73C, within 8C of its own throttle limit."
+              description: "The drive composite temperature has been within 8C of its reported warning limit (WCTEMP) for 15m. Check chassis airflow; an unheatsinked M.2 under sustained load is the usual cause."
+      - eval_time: 3h
+        alertname: NvmeTemperatureCritical
+        exp_alerts: []
+      - eval_time: 6h
+        alertname: NvmeTemperatureCritical
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: m1, device: nvme1}
+            exp_annotations:
+              summary: "NVMe nvme1 on m1 is at 85C, within 2C of its own throttle limit."
+              description: "The drive composite temperature has been within 2C of its reported warning limit (WCTEMP) for 5m; it is about to throttle or is throttling. Reduce load or fix cooling now."
+      - eval_time: 3h
+        alertname: SmartDeviceHighTemperature
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: h1, device: sda, job: smartctl-exporter, temperature_type: current}
+            exp_annotations:
+              summary: "Mounted drive sda on device h1 has a temperature higher than 65°C."

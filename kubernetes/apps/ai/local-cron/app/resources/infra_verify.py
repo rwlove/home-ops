@@ -55,6 +55,14 @@ prompt-steering) the claims are tested here.
      runtime figure is more than ~2x off every UPS's live minutes is replaced
      with the verified values (the agent read ticks as seconds: "~36h" for
      ~21 minutes).
+   * "N days/months past" / "overdue by N" figures on the replace date (added
+     2026-12-07: with today's date in its prompt the model still emailed
+     "06/15/2025 (603 days past)" when it was 540) are checked against the
+     named UPS's real overdue days. A figure off by more than max(7 days,
+     10%) -- widened by the unit's rounding for months/years -- is rewritten
+     in place to the real day count; a "N+" figure is a lower bound and only
+     fails when the real figure is smaller. Only figures of UPSes actually past their date are checked
+     (a false "past" claim is the bullet above).
    Parsing is conservative: a sentence that names no UPS, mentions a budget or
    proposal, or has any unparsable piece is KEPT.
 
@@ -359,6 +367,57 @@ def _series(prom_url, expr, series):
     return [(s["metric"], float(s["value"][1])) for s in data["data"]["result"]]
 
 
+# --- 3b. overdue figures on the battery replace date ---------------------------
+_FIG_UNIT = r"(?P<unit>d|days?|w|wks?|weeks?|mo|mos|months?|y|yrs?|years?)"
+_FIG = r"(?P<fig>~?[ \t]*(?P<num>\d+(?:\.\d+)?)(?P<plus>\+)?[ \t]*" + _FIG_UNIT + r")"
+_OVERDUE_FIG = (
+    re.compile(r"(?i)" + _FIG + r"\b[ \t]*(?:past|overdue|beyond|late|behind|after)\b"),
+    re.compile(r"(?i)\b(?:overdue|late|past[ \t]+due|behind)[ \t]+by[ \t]+" + _FIG + r"\b"),
+)
+_REPLACE_WORD = re.compile(r"(?i)replac")
+
+
+def _overdue_fix(sent, ctx):
+    """(sentence, reason) with each wrong overdue figure rewritten; reason None
+    when nothing changed."""
+    if (not ctx.get("dates") or not _REPLACE_WORD.search(sent)
+            or _SELFTEST.search(sent) or _FUTURE.search(sent)):
+        return sent, None
+    named = _named_targets(sent, list(ctx["dates"])) or list(ctx["dates"])
+    if any(ctx["dates"][t] is None for t in named):
+        return sent, None  # an unparsable date never disproves anything
+    real = {t: (ctx["today"] - ctx["dates"][t]).days for t in named}
+    real = {t: d for t, d in real.items() if d > 0}
+    if not real:
+        return sent, None
+    spans = []
+    for rx in _OVERDUE_FIG:
+        for m in rx.finditer(sent):
+            claimed = _age_days(m.group("num"), m.group("unit"))
+            if claimed is None:
+                continue
+            unit_days = claimed / float(m.group("num")) if float(m.group("num")) else 1.0
+
+            def ok(d):
+                small = max(7.0, 0.1 * d)
+                if m.group("plus"):  # "16+ months": a lower bound
+                    return d >= claimed - small
+                # A coarse unit rounds: "18 months" covers ~17.5 to ~19 months.
+                return claimed - max(small, unit_days / 2) <= d <= claimed + max(small, unit_days)
+            if not any(ok(d) for d in real.values()):
+                spans.append((m.start("fig"), m.end("fig")))
+    if not spans:
+        return sent, None
+    if len(real) == 1:
+        fixed = "%d days" % next(iter(real.values()))
+    else:
+        fixed = "[verified: %s]" % ", ".join(
+            "%s %d days" % (t, d) for t, d in sorted(real.items()))
+    for a, b in sorted(set(spans), reverse=True):
+        sent = sent[:a] + fixed + sent[b:]
+    return sent, "overdue figure disagrees with upsAdvBatteryRecommendedReplaceDate"
+
+
 def _fix_sentence(sent, ctx):
     """Return (new_sentence_or_None_to_drop, reason) or (sent, None) to keep.
 
@@ -394,6 +453,8 @@ def _fix_sentence_core(sent, ctx):
                             ", ".join(past), ", ".join(ok_not),
                             ", ".join(ctx["dates"][t].strftime("%Y-%m-%d") for t in ok_not))), \
                     "replace-date claim true for only some named UPS"
+    # (3b) "N days past" figures on the replace date
+    sent, fig_why = _overdue_fix(sent, ctx)
     # (3) runtime figures vs upsAdvBatteryRunTimeRemaining / 6000
     if _RUNTIME_WORD.search(sent) and not _RUNTIME_BUDGET.search(sent) and ctx["runtime"]:
         figs = []
@@ -408,14 +469,15 @@ def _fix_sentence_core(sent, ctx):
                 return ("[verified runtime: %s]" % ", ".join(
                     "%s ~%.0f min" % (t, v) for t, v in sorted(ctx["runtime"].items()))), \
                     "runtime figure disagrees with upsAdvBatteryRunTimeRemaining/6000"
-    return sent, None
+    return sent, fig_why
 
 
 def _needs_sentence_pass(chunk):
     return bool(_INDICATOR_ONE.search(chunk) or _DATE_CLAIM.search(chunk)
                 or (_RUNTIME_WORD.search(chunk) and _FIGURE.search(chunk))
                 or _AGE.search(chunk) or _STALE.search(chunk) or _FAILED.search(chunk)
-                or (_SELFTEST.search(chunk) and _SKEW.search(chunk)))
+                or (_SELFTEST.search(chunk) and _SKEW.search(chunk))
+                or any(rx.search(chunk) for rx in _OVERDUE_FIG))
 
 
 def _sentence_pass(chunk, ctx_fn, log):

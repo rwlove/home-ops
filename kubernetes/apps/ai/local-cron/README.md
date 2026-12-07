@@ -322,6 +322,10 @@ Copy `cronjob-renovate-pr-digest.yaml`, then:
   egress rule here AND the matching ingress rule on the destination's own
   CNP (default-deny cuts both directions).
 - Pick a private sink (notify-mcp email, `/send`) — never per-item spam.
+- Put tests in `resources/test_*.py`. The `Lint` workflow's `python-tests`
+  job runs every suite in the python image this dir's manifests pin
+  (`tools/test-app-python.py`; run it locally the same way). A skipped test
+  fails it.
 
 ## Kill criteria
 

@@ -249,12 +249,45 @@ jobs:
         # renovate: datasource=pypi depName=zizmor
         version: 1.33.1
 
+  python-tests:
+    name: python-tests
+    # GitHub-hosted for every PR: the tests run in the apps' pinned python
+    # images via docker, and the in-cluster ARC set runs in kubernetes mode
+    # with no docker daemon. The tests are hermetic (--network=none, no
+    # secrets), so a hosted runner is fine for same-repo PRs too.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    # Code, tests, and the manifests that pin each app's python image: a
+    # Renovate image bump re-runs the tests in the new runtime.
+    - name: Get changed files
+      id: changed-files
+      uses: bjw-s-labs/action-changed-files@147be9638332cf68fd60714a610509d7a9360d60 # v0.7.0
+      with:
+        patterns: |-
+          kubernetes/**/*.py
+          kubernetes/**/app/*.yaml
+          tools/test-app-python.py
+          .github/workflows/lint.yaml
+
+    # Every kubernetes/**/test_*.py dir, in each python image its app pins.
+    # Fails on any failure, zero tests, a skipped test, or no pinned image.
+    - name: Run app unit tests in their shipped runtimes
+      if: steps.changed-files.outputs.changed_files != '[]'
+      run: tools/test-app-python.py kubernetes
+
   lint_success:
     needs:
     - actionlint
     - yamllint
     - markdownlint
     - repo-lints
+    - python-tests
     - zizmor
     if: ${{ !cancelled() }}
     name: Lint successful

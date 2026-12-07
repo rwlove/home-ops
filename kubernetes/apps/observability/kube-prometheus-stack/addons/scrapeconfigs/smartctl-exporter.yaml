@@ -1,0 +1,21 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/scrapeconfig_v1alpha1.json
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: &name smartctl-exporter
+spec:
+  # Disk SMART on the off-cluster hosts (the in-cluster DaemonSet only sees
+  # Kubernetes nodes). The exporters are installed by the rwlove/ansible
+  # hw-exporters role. Relabeled to the in-cluster job name so the
+  # SmartDevice* rules and SmartctlExporterTargetDown cover them unchanged.
+  staticConfigs:
+    - targets:
+        - brain.${SECRET_DOMAIN}:9633
+        - beast.${SECRET_DOMAIN}:9633
+        - security-storage.${SECRET_DOMAIN}:9633
+  metricsPath: /metrics
+  relabelings:
+    - action: replace
+      targetLabel: job
+      replacement: *name

@@ -86,6 +86,20 @@ prompt-steering) the claims are tested here.
    a chunk, the age figure is rewritten to the verified age and a stale/failed
    sentence is dropped, so a true finding around it survives.
 
+5. NO-BMC-BY-DESIGN HOSTS (added 2026-12-07: a run said "`security-storage`
+   has no BMC SNMP target ... no hardware telemetry; propose adding BMC
+   export"). NO_BMC_HOSTS are desktop boards with no BMC/IPMI at all; their
+   hardware telemetry is node-exporter (CPU temperatures) plus
+   smartctl_exporter (disk SMART), scraped off-cluster. A sentence naming one
+   of them that reports a missing BMC / out-of-band / hardware-telemetry gap,
+   or proposes adding a BMC export, is dropped; if it is the chunk's FIRST
+   sentence the chunk (and a following fix chunk) goes. A sentence that also
+   carries a real hardware signal (sectors, a failure, a temperature figure)
+   is kept, so a real disk finding is never buried with it. No Prometheus
+   query: this is a fact about the hardware. Such a sentence never makes its
+   chunk a section-1 missing-metrics claim, and a disk ("SMART self-test
+   failed on sdc") is never a section-4 UPS self-test claim.
+
 FAIL-SAFE DIRECTION: PROM_URL unset, Prometheus unreachable, an empty or
 unparseable result -> the body is returned UNCHANGED. A verify failure must
 never bury a real finding.
@@ -115,6 +129,29 @@ BMC_JOB = "snmp-exporter-dell-idrac"
 _UPS = re.compile(r"(?i)\bups(es)?\b|\bapc\b|upsAdv|upsBasic")
 _BMC = re.compile(r"(?i)\bidrac\b|\bbmc\b|\bracadm\b|power[ \t-]*suppl|\bchassis\b")
 _SNMP = re.compile(r"(?i)\bsnmp\b|\bexporter\b")
+
+# Hosts with no BMC/IPMI by design (section 5). security-storage is a 2006-era
+# Intel desktop board; ansible roles/server/hw-exporters installs its exporters.
+NO_BMC_HOSTS = ("security-storage",)
+_NO_BMC_HOST = re.compile(r"(?i)" + "|".join(
+    re.escape(h).replace(r"\-", r"[ \t_-]?") for h in NO_BMC_HOSTS))
+_BMC_WORD = r"(?:bmc|idrac|ipmi|out[ \t-]of[ \t-]band)"
+_BMC_GAP = re.compile(
+    r"(?i)\b(?:no|missing|without|lacks?|lacking|absent)\b[^.\n]{0,60}?\b" + _BMC_WORD + r"\b"
+    r"|\b" + _BMC_WORD + r"\b[^.\n]{0,40}?\b(?:missing|absent|not[ \t]+(?:found|configured|scraped|present))\b"
+    r"|\b(?:add|adding|deploy|deploying|enable|enabling|configure|set[ \t]*up|export)\b[^.\n]{0,40}?\b" + _BMC_WORD + r"\b"
+    r"|\bno[ \t]+(?:hardware|hw)[ \t]+(?:telemetry|metrics|monitoring)\b")
+_HW_FINDING = re.compile(
+    r"(?i)realloc|pending[ \t]+sector|uncorrect|\bcrc\b|predict|degrad|"
+    r"\bfail(?:ed|ing|ure|s)?\b|overheat|\b\d+(?:\.\d+)?[ \t]*\u00b0?[ \t]*C\b")
+_NO_BMC_WHY = "host has no BMC by design"
+
+
+def is_no_bmc_by_design(sentence):
+    """A sentence about a NO_BMC_HOSTS host that only reports its (by-design)
+    missing BMC / hardware telemetry or proposes adding a BMC export."""
+    return bool(_NO_BMC_HOST.search(sentence) and _BMC_GAP.search(sentence)
+                and not _HW_FINDING.search(sentence))
 _MISSING = re.compile(
     r"(?i)(\bno\b|\bzero\b|\bmissing\b|\bempty\b|\babsent\b|\bnot[ \t]+(?:being[ \t]+)?"
     r"(?:scraped|exported|collected|reporting|returned)|\bwithout\b|\bblind\b|"
@@ -253,6 +290,10 @@ Q_TEST_RESULT = "upsAdvTestDiagnosticsResults"
 SELFTEST_STALE_DAYS = 21
 _ST = r"(?:self[ \t-]?tests?|diagnostics?)"
 _SELFTEST = re.compile(r"(?i)" + _ST)
+# Disk subjects: a SMART self-test is a disk test, never a UPS one. Without this
+# a real "SMART self-test failed on sdc" was dropped because every UPS passed.
+_DISK = re.compile(r"(?i)\bsmart(?:ctl)?\b|\bdisks?\b|\bdrives?\b|\bnvme\d*(?:n\d+)?\b|"
+                   r"\bsd[a-z]{1,2}\b|\bssds?\b|\bhdds?\b")
 _UNIT_DAYS = (("y", 365.25), ("mo", 30.44), ("m", 30.44), ("w", 7.0), ("d", 1.0))
 _AGE = re.compile(
     r"(?i)" + _ST + r"[^;\n]{0,50}?(?P<age>~?[ \t]*(?P<num>\d+(?:\.\d+)?)\+?[ \t]*"
@@ -298,6 +339,8 @@ def _selftest_fix(sent, ctx):
     tests = ctx.get("tests") or {}
     if not tests or not _SELFTEST.search(sent):
         return None
+    if _DISK.search(sent) and not _UPS.search(sent):
+        return None  # a disk SMART self-test, not a UPS one
     named = _named_targets(sent, list(tests)) or list(tests)
     if any(tests[t] is None for t in named):
         return None  # an unparsable date never disproves anything
@@ -434,6 +477,9 @@ def _fix_sentence(sent, ctx):
 
 
 def _fix_sentence_core(sent, ctx):
+    # (0) a missing BMC on a host that has none by design (section 5)
+    if is_no_bmc_by_design(sent):
+        return "", _NO_BMC_WHY
     # (1) replace indicator =1 cited as needing replacement
     if (_INDICATOR_ONE.search(sent) and not _INDICATOR_OK.search(sent)):
         return "", "indicator=1 means no replacement needed"
@@ -473,7 +519,8 @@ def _fix_sentence_core(sent, ctx):
 
 
 def _needs_sentence_pass(chunk):
-    return bool(_INDICATOR_ONE.search(chunk) or _DATE_CLAIM.search(chunk)
+    return bool((_NO_BMC_HOST.search(chunk) and _BMC_GAP.search(chunk))
+                or _INDICATOR_ONE.search(chunk) or _DATE_CLAIM.search(chunk)
                 or (_RUNTIME_WORD.search(chunk) and _FIGURE.search(chunk))
                 or _AGE.search(chunk) or _STALE.search(chunk) or _FAILED.search(chunk)
                 or (_SELFTEST.search(chunk) and _SKEW.search(chunk))
@@ -546,10 +593,18 @@ def verify(body, log=None, query=None, series=None, today=None):
             return cache[key]
 
         def contradicted(chunk):
-            # 1. missing-metrics claim
-            if is_missing_metrics_claim(chunk):
-                need_ups = bool(_UPS.search(chunk))
-                need_bmc = bool(_BMC.search(chunk))
+            # 5. headline is a by-design missing BMC (no Prometheus needed)
+            first = next((m.group(0) for m in _SENT.finditer(chunk)
+                          if m.group(0).strip()), "")
+            if is_no_bmc_by_design(first):
+                return "no-bmc-by-design"
+            # 1. missing-metrics claim. By-design no-BMC sentences don't count:
+            # the sentence pass removes them in place, so the rest survives.
+            claim = "".join(m.group(0) for m in _SENT.finditer(chunk)
+                            if not is_no_bmc_by_design(m.group(0)))
+            if is_missing_metrics_claim(claim):
+                need_ups = bool(_UPS.search(claim))
+                need_bmc = bool(_BMC.search(claim))
                 if not need_ups and not need_bmc:  # generic SNMP/exporter claim
                     need_ups = need_bmc = True
                 ok = True

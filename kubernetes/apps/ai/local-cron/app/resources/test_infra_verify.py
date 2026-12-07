@@ -524,6 +524,79 @@ class OverdueFigures(unittest.TestCase):
         self.assertIn("603 days past", out)
 
 
+NO_BMC_EMAIL = (
+    "PROBLEM:\n"
+    "- **apc-ups-1500 battery overdue**: recommended-replace `06/15/2025` "
+    "(540 days past). Propose: human-only battery replacement.\n"
+    "- storage host `security-storage` has no BMC SNMP target (no "
+    "psu/fan/temp/temperature metrics found in Prometheus) \u2014 no hardware "
+    "telemetry; propose adding BMC export.\n"
+)
+
+
+class NoBmcByDesign(unittest.TestCase):
+    """Section 5: security-storage has no BMC; saying so is not a finding."""
+
+    def v(self, body, **kw):
+        kw.setdefault("series", series_stub(dates=LIVE_DATES))
+        return sverify(body, today=DEC7, **kw)
+
+    def test_dec7_recheck_line_is_dropped_keeping_the_real_finding(self):
+        out, logs = self.v(NO_BMC_EMAIL)
+        self.assertNotIn("security-storage", out)
+        self.assertIn("apc-ups-1500 battery overdue", out)
+        self.assertTrue(any("no-bmc-by-design" in l for l in logs), logs)
+
+    def test_dropped_even_when_the_idrac_job_is_down(self):
+        # The old path dropped it only because beast's BMC job had series.
+        out = infra_verify.verify(NO_BMC_EMAIL, query=prom(bmc_series=0),
+                                  series=series_stub(dates=LIVE_DATES), today=DEC7)
+        self.assertNotIn("security-storage", out)
+
+    def test_fix_chunk_after_it_goes_too(self):
+        body = ("PROBLEM:\n\n- security-storage lacks IPMI, so no out-of-band "
+                "telemetry.\n\nNext step: deploy a BMC exporter for it.\n\n"
+                "- master1 kernel drift vs peers.")
+        out, _ = self.v(body)
+        self.assertNotIn("security-storage", out)
+        self.assertNotIn("BMC exporter", out)
+        self.assertIn("master1 kernel drift", out)
+
+    def test_real_disk_finding_on_the_host_is_kept(self):
+        for body in (
+                "PROBLEM:\n- security-storage: sdc has 8 reallocated sectors; no BMC to cross-check.",
+                "PROBLEM:\n- security-storage disk sdd at 61\u00b0C with no BMC.",
+                "PROBLEM:\n- security-storage SMART self-test failed on sdc; no BMC present."):
+            out, _ = self.v(body)
+            self.assertIn("security-storage", out, body)
+
+    def test_aside_in_another_finding_is_removed_in_place(self):
+        body = ("PROBLEM:\n- worker8 kernel at 6.12.0-266 vs 271 on peers. "
+                "Also security-storage has no BMC metrics.")
+        out, _ = self.v(body)
+        self.assertIn("worker8 kernel", out)
+        self.assertNotIn("security-storage", out)
+
+    def test_other_hosts_missing_bmc_is_not_this_rule(self):
+        for s in ("- beast has no BMC metrics.",
+                  "- security-storage NFS export is slow."):
+            self.assertFalse(infra_verify.is_no_bmc_by_design(s), s)
+
+
+class DiskSelfTestIsNotUps(unittest.TestCase):
+    """A SMART (disk) self-test failure is never disproved by UPS results."""
+
+    def test_smart_failure_kept_while_every_ups_passed(self):
+        for body in ("PROBLEM:\n- worker3 SMART self-test failed on sda.",
+                     "PROBLEM:\n- beast drive sdq: short self-test failed, LBA 1234."):
+            out, _ = sverify(body)
+            self.assertEqual(out, body)
+
+    def test_ups_self_test_claim_still_checked(self):
+        out, _ = sverify("PROBLEM:\n- apc-ups-1500 self-test failed.")
+        self.assertNotIn("self-test failed", out)
+
+
 class SeriesHttpPath(unittest.TestCase):
     def test_series_parses_prometheus_json(self):
         import json

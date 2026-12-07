@@ -52,7 +52,13 @@ persona):
   to the verified set), `ReplaceIndicator=1` cited as needing replacement is
   dropped (PowerNet MIB: 1 = no replacement needed), and a runtime figure more
   than 2x off `upsAdvBatteryRunTimeRemaining / 6000` minutes is replaced with the
-  live values. Tests: `cd resources && PYTHONPATH=. python3 -m unittest
+  live values. Self-test claims are checked against the
+  `upsAdvTestLastDiagnosticsDate` label (MM/DD/YYYY) and
+  `upsAdvTestDiagnosticsResults` (1 = passed): a finding whose headline is a
+  contradicted age ("self-test 7+ months ago" for a 4-day-old test), "overdue"
+  (every named UPS tested within 21 days) or "failed" (every result 1) is dropped
+  with its fix chunk; the same age figure inside another finding is rewritten to
+  the verified date. Tests: `cd resources && PYTHONPATH=. python3 -m unittest
   test_infra_verify`.
 - `cypher-posture-digest` — weekly (Mon 07:30 ET) problems-only security
   posture digest from the read-only `cypher` agent: certificates expiring in

@@ -95,7 +95,9 @@ spec:
                 # UPS / BMC metrics are missing, or that a UPS is on battery / low
                 # runtime / low capacity / needs a battery replace / over the load
                 # threshold, is dropped (with its fix chunk) when Prometheus
-                # positively contradicts it. Any failure passes the body through.
+                # positively contradicts it; so is a self-test claim (age, overdue,
+                # failed) that upsAdvTestLastDiagnosticsDate / -Results disprove.
+                # Any failure passes the body through.
                 - name: INFRA_VERIFY
                   value: "true"
                 - name: PROM_URL
@@ -123,7 +125,13 @@ spec:
                     (upsAdvBatteryRecommendedReplaceDate and
                     upsBasicBatteryLastReplaceDate, MM/DD/YYYY): compare each UPS
                     to today's date separately before saying a battery is past
-                    due. Power: for each rack UPS, the battery-replace flag, last
+                    due. The last self-test date is also a MM/DD/YYYY LABEL on a
+                    value-1 series (upsAdvTestLastDiagnosticsDate): compute its
+                    age in days from today per UPS and quote the label value
+                    with any age you state. upsAdvTestDiagnosticsResults 1 =
+                    passed, 2 = failed. upsAdvTestDiagnosticSchedule 8 =
+                    biweeklySinceLastTest, so a test up to ~14 days old is on
+                    schedule, not overdue. Power: for each rack UPS, the battery-replace flag, last
                     self-test result and age, estimated runtime at current load
                     against a graceful-shutdown budget, load against the load
                     alerts, and any on-battery event in the last 24h (duration,

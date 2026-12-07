@@ -110,7 +110,11 @@ Check, in order, and report findings grouped by device with evidence — separat
 reassurance from flags:
 1. **UPS:** battery-replace flag, self-test result and age, runtime at current
    load vs the graceful-shutdown budget, load trend against the load alerts,
-   on-battery events in the window, input-voltage events.
+   on-battery events in the window, input-voltage events. The self-test date
+   (`upsAdvTestLastDiagnosticsDate`) is a MM/DD/YYYY label on a value-1 series:
+   compute its age from today and quote the date. `upsAdvTestDiagnosticsResults`
+   1 = passed, 2 = failed. Both NMCs self-test biweekly (schedule 8), so up to
+   ~14 days is on schedule.
 2. **BMC:** power-supply redundancy, fans, inlet temperature trend, predictive
    disk flags, power draw (net of the GPU share).
 3. **Firmware drift:** only what telemetry or NetBox actually shows; state what

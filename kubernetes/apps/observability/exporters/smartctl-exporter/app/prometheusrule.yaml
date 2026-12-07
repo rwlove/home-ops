@@ -89,3 +89,17 @@ spec:
           for: 1h
           labels:
             severity: warning
+        # The built-in TargetDown is a percentage rule (> 10% of a job down),
+        # and this job has 12+ targets (the DaemonSet plus the off-cluster
+        # hosts in kube-prometheus-stack addons/scrapeconfigs), so one host
+        # going dark never trips it and its disks go unwatched silently.
+        # Same pattern as NodeExporterTargetDown.
+        - alert: SmartctlExporterTargetDown
+          annotations:
+            summary:
+              smartctl-exporter on {{ $labels.instance }} has been unreachable
+              for 15m+; disk SMART on that host is not being watched.
+          expr: up{job="smartctl-exporter"} == 0
+          for: 15m
+          labels:
+            severity: warning

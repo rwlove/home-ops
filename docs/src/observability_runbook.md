@@ -149,8 +149,14 @@ spec:
 ```
 
 See `kubernetes/apps/observability/kube-prometheus-stack/addons/scrapeconfigs/`
-for live examples (bare-metal node-exporter on hosts outside the
-kubelet's reach, an SMTP relay, Home Assistant).
+for live examples (bare-metal node-exporter and smartctl-exporter on hosts
+outside the kubelet's reach, an SMTP relay, Home Assistant). The
+bare-metal exporters are installed by the `hw-exporters` role in the
+ansible repo. Each static job is relabeled to its in-cluster job name, so
+the existing rules (`NodeExporterTargetDown`, `SmartDevice*`,
+`SmartctlExporterTargetDown`) cover those hosts too. A new off-cluster
+port also needs an egress entry in
+`kube-prometheus-stack/app/cnp-allow.yaml`.
 
 ### Why isn't my target being scraped?
 

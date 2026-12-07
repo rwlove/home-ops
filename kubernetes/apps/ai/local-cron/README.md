@@ -62,7 +62,12 @@ persona):
   clock skew is dropped when every named UPS's date is on or before today. An
   "N days/months past" or "overdue by N" figure on the battery replace date is
   rewritten to the real day count when it is clearly off (a "N+" figure is a
-  lower bound). Tests: `cd resources && PYTHONPATH=. python3 -m unittest
+  lower bound). `security-storage` has no BMC by design (a desktop board; its
+  hardware telemetry is node-exporter CPU temperatures plus off-cluster
+  smartctl_exporter disk SMART), so a sentence reporting its missing BMC or
+  proposing a BMC export is dropped, unless it also carries a real disk signal.
+  A SMART (disk) self-test claim is never checked against the UPS self-test
+  series. Tests: `cd resources && PYTHONPATH=. python3 -m unittest
   test_infra_verify`.
 - `cypher-posture-digest` — weekly (Mon 07:30 ET) problems-only security
   posture digest from the read-only `cypher` agent: certificates expiring in

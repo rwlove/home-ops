@@ -80,13 +80,62 @@ spec:
         # end-of-life; percentage_used warns while there's still runway
         # to plan a replacement. warning -> Pushover only, which is
         # right for a "schedule a swap" signal, not an incident.
+        # percentage_used is NVMe-only; SATA SSDs report wear as a
+        # normalized life-remaining attribute (100 -> 0), converted here
+        # to percent used so both share the 80% bar.
         - alert: SmartDeviceEnduranceHigh
           annotations:
             summary:
               Device {{ $labels.device }} on instance {{ $labels.instance }}
               has used {{ $value }}% of its rated write endurance.
-          expr: smartctl_device_percentage_used >= 80
+          expr: |
+            max by (instance, device) (smartctl_device_percentage_used) >= 80
+            or
+            max by (instance, device) (
+              100 - smartctl_device_attribute{attribute_value_type="value",attribute_name=~"Wear_Leveling_Count|Media_Wearout_Indicator"}
+            ) >= 80
           for: 1h
+          labels:
+            severity: warning
+        # ATA drives (the off-cluster hosts' SATA/SAS disks) don't report
+        # media_errors / available_spare, so a degrading disk is invisible
+        # until SMART's overall status flips to FAILED, often too late. A
+        # standing count is not the signal (an old disk can sit at a fixed
+        # number for years); growth is. Two or more new bad blocks in 24h
+        # means the disk is still degrading. max by() drops pod/attribute
+        # flag labels so a DaemonSet pod restart doesn't break the offset
+        # match.
+        - alert: SmartDeviceBadSectorsGrowing
+          annotations:
+            summary:
+              Drive {{ $labels.device }} on {{ $labels.instance }} gained
+              {{ $value }} {{ $labels.attribute_name }} in the last 24h; the
+              disk is still degrading. Plan a replacement.
+          expr: |
+            max by (instance, device, attribute_name) (
+              smartctl_device_attribute{attribute_value_type="raw",attribute_name=~"Reallocated_Sector_Ct|Reallocated_Event_Count|Reported_Uncorrect|Uncorrectable_Error_Cnt|Offline_Uncorrectable|Runtime_Bad_Block"}
+            )
+            -
+            max by (instance, device, attribute_name) (
+              smartctl_device_attribute{attribute_value_type="raw",attribute_name=~"Reallocated_Sector_Ct|Reallocated_Event_Count|Reported_Uncorrect|Uncorrectable_Error_Cnt|Offline_Uncorrectable|Runtime_Bad_Block"} offset 1d
+            )
+            >= 2
+          for: 1h
+          labels:
+            severity: warning
+        # Pending sectors are unreadable blocks the drive hasn't remapped
+        # yet. They can clear on their own when the block is rewritten, so
+        # only a count that holds for a full day is a problem.
+        - alert: SmartDevicePendingSectors
+          annotations:
+            summary:
+              Drive {{ $labels.device }} on {{ $labels.instance }} has had
+              {{ $value }} unreadable pending sector(s) for 24h.
+          expr: |
+            max by (instance, device) (
+              smartctl_device_attribute{attribute_value_type="raw",attribute_name="Current_Pending_Sector"}
+            ) > 0
+          for: 24h
           labels:
             severity: warning
         # The built-in TargetDown is a percentage rule (> 10% of a job down),

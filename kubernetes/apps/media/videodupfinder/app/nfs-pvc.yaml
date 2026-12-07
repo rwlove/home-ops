@@ -1,12 +1,20 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolume-v1.json
+# Priority share. Renamed from videodupfinder-scan-pv when the old export was
+# split in two: a PV's NFS source is immutable, so the new export needs a new
+# object. Retain is explicit because Flux prunes the old object on rename and
+# that must never touch the data on the export.
 apiVersion: v1
 kind: PersistentVolume
 metadata:
-  name: videodupfinder-scan-pv
+  name: videodupfinder-scan1-pv
   labels:
     type: nfs
 spec:
+  persistentVolumeReclaimPolicy: Retain
+  claimRef:
+    namespace: media
+    name: videodupfinder-scan1-pvc
   storageClassName: videodupfinder-scan-storage-class
   capacity:
     storage: 20Ti
@@ -21,7 +29,7 @@ spec:
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: videodupfinder-scan-pvc
+  name: videodupfinder-scan1-pvc
 spec:
   accessModes:
     - ReadWriteOnce
@@ -29,7 +37,7 @@ spec:
   resources:
     requests:
       storage: 20Ti
-  volumeName: videodupfinder-scan-pv
+  volumeName: videodupfinder-scan1-pv
   storageClassName: videodupfinder-scan-storage-class
 
 ---
@@ -43,6 +51,10 @@ metadata:
   labels:
     type: nfs
 spec:
+  persistentVolumeReclaimPolicy: Retain
+  claimRef:
+    namespace: media
+    name: videodupfinder-scan2-pvc
   storageClassName: videodupfinder-scan-storage-class
   capacity:
     storage: 20Ti

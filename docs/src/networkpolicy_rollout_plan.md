@@ -611,6 +611,27 @@ managers' API calls) keeps working. Sustained outages page via
 `DownloadVpnSidecarNotReady` / `DownloadVpnSidecarRestartLoop`
 (Prometheus).
 
+**Continuous exit-IP canary.** Those alerts prove the tunnel is up, not where
+traffic exits. Each downloads pod also runs a `vpn-canary` native sidecar (a
+stock blackbox-exporter in the pod's netns, scraped every 2m by PodMonitor
+`download-vpn-exit-canary`) that asks Mullvad's checker whether the pod's own
+request left via a Mullvad exit: `probe_success{pod=...}` is 1 only when the
+checker returns `mullvad_exit_ip: true`. `DownloadVpnExitNotRelay` (critical,
+15m) fires when the checker answers 200 but says the exit is not a Mullvad
+relay (a leak signal); `DownloadVpnExitCanaryUnavailable` (warning, 15m) fires
+when the check cannot complete or a Ready gluetun sidecar has no canary series
+at all. The sidecar adds port 9115 to gluetun's `FIREWALL_INPUT_PORTS` so
+Prometheus can scrape it (the baseline CNP already admits the scrape). It
+tests the pod's default egress path, not each app process.
+
+**Guards for the log rule.** `DownloadVpnTunnelRestartLoop` is a LogQL match,
+so a log-pipeline gap or a format change would zero it silently.
+`DownloadVpnLogsMissing` (no namespace logs for an hour) and
+`DownloadVpnLogParseBroken` (gluetun lines arrive but no longer parse as
+`container_name="gluetun"`) cover those two. A reworded restart line is not
+assertable without triggering it; the exit canary above is the independent
+check, and the wording should be re-verified when gluetun is bumped.
+
 **Relay failover:** pick a relay that is in gluetun's baked server list
 *and* `active` on `api.mullvad.net/www/relays/wireguard/` (and 1:1-NAT
 DataPacket for an IP-capped upstream), then (1) PR the relay's

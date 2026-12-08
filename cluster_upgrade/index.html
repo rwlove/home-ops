@@ -3222,7 +3222,7 @@ operator's instruction.</p>
 <li><code>master2</code> → <code>master3</code> — full node upgrade, one at a time, verify etcd
    quorum between (never concurrent — 2 down = lost quorum; master2 was a
    VM on beast at the time of this run, now bare metal).</li>
-<li>Workers — <code>worker7 → worker3 → worker2 → worker6 → worker5 → worker4
+<li>Workers — <code>worker7 → worker3 → worker2 → worker6 → worker5 → worker1
    → worker8</code> (hardware-pinned last).</li>
 <li><code>spark</code> — k8s-only (driver/kernel held), per the note above.</li>
 <li><code>master1</code> — full node drain <strong>last</strong> (8 CNPG failovers + mon-k +
@@ -3287,7 +3287,7 @@ The per-node critical path dropped from ~40 min to ~7–10 min once these were i
    Instead, <strong>delete</strong> each replica that has a healthy copy on another node
    (instant) and only evict a replica that is its volume's <em>last</em> healthy copy.
    Longhorn re-replenishes the deleted replicas in the background afterward.
-   Trades temporary redundancy for speed — get operator sign-off. worker4
+   Trades temporary redundancy for speed — get operator sign-off. worker1
    cleared in ~43 s this way vs. ~12–25 min by eviction.</li>
 <li><strong>Faulted-only health gate.</strong> Don't gate drains on full Longhorn health
    (that waits for rebuild-back churn). Block only if a volume is <em>faulted</em>
@@ -3424,7 +3424,7 @@ then the deferred Longhorn engine upgrade + old-IM GC.</p>
 </tr>
 <tr>
 <td>Special hardware</td>
-<td>worker8 = NVIDIA GPU; worker4 = Frigate Coral USB + Intel GPU + vlan-security</td>
+<td>worker8 = NVIDIA GPU; worker1 = Frigate Coral USB + Intel GPU + vlan-security</td>
 </tr>
 <tr>
 <td>k8s</td>
@@ -3479,7 +3479,7 @@ inside the same drain window per node, so we drain once per node.</p>
    here, drain only when worker3 is the active mon target</strong> (see
    "mon nodeSelector trap" below)</li>
 <li><code>worker2</code></li>
-<li><code>worker4</code> — Frigate node. <strong>Pre-suspend frigate, zigbee2mqtt,
+<li><code>worker1</code> — Frigate node. <strong>Pre-suspend frigate, zigbee2mqtt,
    zwave-js-ui</strong> via the <code>disable-&lt;app&gt;</code> GitOps pattern; expect brief
    recording / automation gap.</li>
 <li><code>worker8</code> — NVIDIA. <strong>Pre-suspend ollama, comfyui.</strong> Carefully
@@ -3591,7 +3591,7 @@ them caused real damage on the first attempt at this phase.</p>
 <p>Then poll <code>kubectl get pod -n databases -l 'cnpg.io/instanceRole=primary' --field-selector spec.nodeName=&lt;node&gt;...</code>
    until empty.</p>
 <ol>
-<li><strong>Hardware-pinned pod suspension</strong> (worker4: frigate +
+<li><strong>Hardware-pinned pod suspension</strong> (worker1: frigate +
    zigbee2mqtt + zwave-js-ui; worker8: ollama + comfyui). Use the
    <code>disable-&lt;app&gt;</code> GitOps commit pattern, not <code>kubectl scale</code> —
    Flux will revert imperative scales. Wait for Flux reconciliation
@@ -3942,7 +3942,7 @@ node instead (see
 </span><span id="__span-16-53"><a id="__codelineno-16-53" name="__codelineno-16-53" href="#__codelineno-16-53"></a><span class="c1"># the StatefulSet/Deployment back to 1.</span>
 </span></code></pre></div>
 <h3 id="phase-3-worker-order-used-2026-05-03">Phase 3 worker order (used 2026-05-03)<a class="headerlink" href="#phase-3-worker-order-used-2026-05-03" title="Permanent link">&para;</a></h3>
-<p><code>worker7 → worker3 → worker2 → worker6 → worker5 → worker4 → worker8</code>.</p>
+<p><code>worker7 → worker3 → worker2 → worker6 → worker5 → worker1 → worker8</code>.</p>
 <p>The hardware-pinned ones go last so we don't suspend their workloads
 longer than necessary.</p>
 <h2 id="phase-5--verify-and-clean-up">Phase 5 — verify and clean up<a class="headerlink" href="#phase-5--verify-and-clean-up" title="Permanent link">&para;</a></h2>

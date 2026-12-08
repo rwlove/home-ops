@@ -2666,12 +2666,12 @@
 
 
 <h1 id="coral-edge-tpu">Coral Edge TPU<a class="headerlink" href="#coral-edge-tpu" title="Permanent link">&para;</a></h1>
-<p>Frigate offloads object detection to a Coral USB Edge TPU attached to <code>worker4</code>. The Coral lets Frigate run real-time inference on multiple camera streams at sub-watt power without leaning on the P40 (which is reserved for heavier ML — see <a href="../p40/"><code>p40.md</code></a>).</p>
+<p>Frigate offloads object detection to a Coral USB Edge TPU attached to <code>worker1</code>. The Coral lets Frigate run real-time inference on multiple camera streams at sub-watt power without leaning on the P40 (which is reserved for heavier ML — see <a href="../p40/"><code>p40.md</code></a>).</p>
 <h2 id="coral-usb-active">Coral USB (active)<a class="headerlink" href="#coral-usb-active" title="Permanent link">&para;</a></h2>
-<p>The Coral USB on <code>worker4</code> is the live unit. Node selection is label-driven:</p>
+<p>The Coral USB on <code>worker1</code> is the live unit. Node selection is label-driven:</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>nodes<span class="w"> </span>-L<span class="w"> </span>google.feature.node.kubernetes.io/coral-usb
 </span></code></pre></div>
-<p><code>worker4</code> carries <code>google.feature.node.kubernetes.io/coral-usb=true</code>; Frigate's <code>nodeSelector</code> pins it there.</p>
+<p><code>worker1</code> carries <code>google.feature.node.kubernetes.io/coral-usb=true</code>; Frigate's <code>nodeSelector</code> pins it there.</p>
 <p>The same NodeFeatureRule (<code>node-feature-discovery/rules/coral-device.yaml</code>) also taints the Coral node <code>feature.node.kubernetes.io/dedicated=frigate:PreferNoSchedule</code>, so the scheduler steers generic pods to other workers and Frigate keeps room. Frigate tolerates it. It is a soft taint: nothing running is evicted and DaemonSets still land. NFD only manages taints with <code>master.config.enableTaints: true</code>, and it rejects unprefixed keys (a bare <code>dedicated</code> is ignored), which is why the key carries the <code>feature.node.kubernetes.io/</code> prefix.</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>nodes<span class="w"> </span>-l<span class="w"> </span>google.feature.node.kubernetes.io/coral-usb<span class="o">=</span><span class="nb">true</span><span class="w"> </span>-o<span class="w"> </span>custom-columns<span class="o">=</span>NAME:.metadata.name,TAINTS:.spec.taints
 </span></code></pre></div>

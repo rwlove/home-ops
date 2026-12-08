@@ -64,7 +64,7 @@ Storage tiers are picked deliberately per workload — see [`storage-class.instr
 
 | Layer            | Tool                                | Role                                                  |
 |------------------|-------------------------------------|-------------------------------------------------------|
-| **OS**           | CentOS Stream 9 / 10 (+ Ubuntu 24.04 on Spark) | Node operating system                      |
+| **OS**           | CentOS Stream 10 (+ Ubuntu 24.04 on Spark) | Node operating system                          |
 | **Runtime**      | cri-o + crun (containerd on Spark)  | CRI + OCI runtime; Spark is the lone containerd node  |
 | **Kubernetes**   | v1.36.4                             | Control-plane and node version                        |
 | **GPU**          | NVIDIA GPU Operator + Container Toolkit | P40 on worker8 (Pascal, 24 GB); GB10 on Spark (Grace-Blackwell, 128 GB unified) |
@@ -95,9 +95,9 @@ Storage tiers are picked deliberately per workload — see [`storage-class.instr
 | 🧠   | master1   | bare-metal          | 4   | 32 GB | CentOS 10  | NVMe (Longhorn)              | Intel iGPU · RTL-SDR · control plane  |
 | 🧠   | master2   | Minisforum MS-01    | 16  | 32 GB | CentOS 10  | NVMe (etcd on PM983)         | bare-metal control plane              |
 | 🧠   | master3   | VM on **beast**     | 3   | 10.5 GB | CentOS 10  |                              | virtualized control plane             |
-| 💪   | worker1   | ThinkCentre M910x   | 8   | 32 GB | CentOS 9   | NVMe (Longhorn + Ceph OSD)   | Coral USB TPU                         |
-| 💪   | worker2   | ThinkCentre M910x   | 8   | 32 GB | CentOS 9   | NVMe (Longhorn + Ceph OSD)   | ZWA-2 Z-Wave dongle                   |
-| 💪   | worker3   | ThinkCentre M910x   | 8   | 64 GB | CentOS 9   | NVMe (Longhorn + Ceph OSD)   | Sonoff Zigbee dongle                  |
+| 💪   | worker1   | ThinkCentre M910x   | 8   | 32 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   | Coral USB TPU                         |
+| 💪   | worker2   | ThinkCentre M910x   | 8   | 32 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   | ZWA-2 Z-Wave dongle                   |
+| 💪   | worker3   | ThinkCentre M910x   | 8   | 64 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   | Sonoff Zigbee dongle                  |
 | 💪   | worker5   | VM on **beast**     | 10  | 21.5 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   |                                       |
 | 💪   | worker6   | VM on **beast**     | 10  | 26.5 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   |                                       |
 | 💪   | worker7   | VM on **beast**     | 10  | 26.5 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   |                                       |
@@ -108,7 +108,7 @@ Storage tiers are picked deliberately per workload — see [`storage-class.instr
 
 | Host    | Role                                                                                          |
 |---------|-----------------------------------------------------------------------------------------------|
-| `beast` | Dell R730xd · iDRAC 8 · RAID6 bulk storage · primary NFS · Longhorn backup target · Garage substrate · VM host |
+| `beast` | Dell R730xd · iDRAC 8 · CentOS Stream 10 (headless) · RAID6 bulk storage · primary NFS · Longhorn backup target · Garage substrate · VM host (master3, worker5-8) · RPM cache · [maintenance runbook](https://github.com/rwlove/home-ops/blob/main/docs/src/beast_maintenance.md) |
 | `brain` | Router/gateway · RAID6 mass_storage · NFS for downloads & TV · OOB SSH on `:3231`              |
 
 ---

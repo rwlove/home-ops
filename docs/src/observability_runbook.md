@@ -802,6 +802,10 @@ annotations only ever quote `hostname`, the match count and the kernel PCIe/NVMe
 line patterns. Residual risk: a process name inside a kernel OOM or segfault
 line is not redacted.
 
+**Known noise left to fix at the source.** NetworkManager's "IPv6 is disabled
+on this device" retries are dropped in the agent, not fixed: the real fix is in
+the node NetworkManager config. Drop the agent rule once that lands.
+
 **Testing a config change.** `tools/test-vector-config.sh` runs `vector
 validate` and the unit tests (`agent/vector.test.yaml`,
 `aggregator/vector.test.yaml`) in the pinned image. Add a test for any new

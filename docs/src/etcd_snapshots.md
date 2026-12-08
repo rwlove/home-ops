@@ -80,9 +80,14 @@ also not available in any digest-pinned image already used in this repo.
 - The **public certificate** lives in 1Password (item `etcd-snapshot`, field
   `cert`) and reaches the Job through the `etcd-snapshot` ExternalSecret. It is
   not sensitive.
-- The **private key never enters the cluster.** Keep it in your personal
-  1Password vault (not the Kubernetes vault the in-cluster Connect token can
-  read) plus an offline copy. **If the key is lost, every snapshot is
+- The **private key** is the 1Password document `etcd-snapshot-private-key`
+  in the **Kubernetes** vault (decided 2026-12-08). No ExternalSecret
+  references it, so it is never synced into a Secret, but the in-cluster
+  Connect token *can* read that vault. Trade-off accepted: the encryption
+  protects snapshots from anyone who has only the NFS files (brain disk,
+  age-move copies, a stray mount), not from someone who already holds the
+  Connect token. For stronger separation, move the document to a vault no
+  Connect token can read. **If the key is lost, every snapshot is
   unreadable.**
 - Rotating: generate a new pair, replace the `cert` field. New snapshots use
   the new certificate; keep the old private key until the last old snapshot has
@@ -97,13 +102,18 @@ also not available in any digest-pinned image already used in this repo.
      -subj "/CN=etcd-snapshot" -keyout etcd-snapshot.key -out etcd-snapshot.crt
    ```
 
-2. **1Password.** Create the private key item in your personal vault
-   (for example title `etcd-snapshot private key`, the key as a document or
-   concealed field). Create an item named exactly `etcd-snapshot` in the
-   **Kubernetes** vault with a text field named `cert` holding the full
-   contents of `etcd-snapshot.crt` (PEM, including the BEGIN/END lines). Do not
-   put the private key in this item. Then securely delete the local
-   `etcd-snapshot.key` once it is stored.
+2. **1Password** (both in the **Kubernetes** vault). Create an item named
+   exactly `etcd-snapshot` with a text field named `cert` holding the full
+   contents of `etcd-snapshot.crt` (PEM, including the BEGIN/END lines). Store
+   the private key as a separate document, never in the `etcd-snapshot` item:
+
+   ```sh
+   op document create etcd-snapshot.key --vault Kubernetes \
+     --title etcd-snapshot-private-key
+   ```
+
+   Confirm a CMS round trip with the stored copy, then `shred -u` the local
+   `etcd-snapshot.key`.
 3. **Directory on brain** (NFS server `${NFS_HOST_0}`). The export root
    squashes the Job's root to `nobody`, so the directory must be owned by it:
 
@@ -166,11 +176,17 @@ Nothing here needs the Kubernetes API.
    ```
 
 2. **Get the private key** from 1Password onto a trusted machine (tmpfs or
-   similar; do not leave it on disk).
+   similar; do not leave it on disk):
+
+   ```sh
+   op document get etcd-snapshot-private-key --vault Kubernetes \
+     --out-file /dev/shm/etcd-snapshot.key
+   ```
+
 3. **Decrypt and decompress:**
 
    ```sh
-   openssl cms -decrypt -binary -inform DER -inkey etcd-snapshot.key \
+   openssl cms -decrypt -binary -inform DER -inkey /dev/shm/etcd-snapshot.key \
      -in <file>.db.gz.cms | gunzip > etcd.db
    ```
 

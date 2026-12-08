@@ -1,0 +1,127 @@
+---
+# Unit tests for resources/vector.yaml (journald noise stage).
+#   tools/test-vector-config.sh
+# Samples are synthetic; none names a real application.
+tests:
+  - name: container scope churn from PID 1 is dropped
+    inputs:
+      - insert_at: journald_noise
+        type: log
+        log_fields:
+          _SYSTEMD_UNIT: init.scope
+          SYSLOG_IDENTIFIER: systemd
+          message: "Started crio-0123456789abcdef0123.scope - libcrun container."
+    no_outputs_from:
+      - journald_noise
+
+  - name: PID 1 failure for a container scope is kept
+    inputs:
+      - insert_at: journald_noise
+        type: log
+        log_fields:
+          _SYSTEMD_UNIT: init.scope
+          SYSLOG_IDENTIFIER: systemd
+          message: "crio-0123456789abcdef0123.scope: Failed with result 'oom-kill'."
+    outputs:
+      - extract_from: journald_noise
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.message, "crio-0123456789abcdef0123.scope: Failed with result 'oom-kill'.")
+
+  - name: crio info and kubelet info are dropped
+    inputs:
+      - insert_at: journald_noise
+        type: log
+        log_fields:
+          _SYSTEMD_UNIT: crio.service
+          message: 'time="2026-12-08T10:00:00Z" level=info msg="Created container"'
+      - insert_at: journald_noise
+        type: log
+        log_fields:
+          _SYSTEMD_UNIT: kubelet.service
+          message: 'I1208 10:00:00.000000    1234 scope.go:117] "RemoveContainer"'
+    no_outputs_from:
+      - journald_noise
+
+  - name: crio warning and kubelet error are kept
+    inputs:
+      - insert_at: journald_noise
+        type: log
+        log_fields:
+          _SYSTEMD_UNIT: crio.service
+          message: 'time="2026-12-08T10:00:00Z" level=warning msg="stat failed"'
+      - insert_at: journald_noise
+        type: log
+        log_fields:
+          _SYSTEMD_UNIT: kubelet.service
+          message: 'E1208 10:00:00.000000    1234 kubelet.go:100] "sync failed"'
+    outputs:
+      - extract_from: journald_noise
+        conditions:
+          - type: vrl
+            source: |
+              assert!(contains(string!(.message), "warning") || starts_with(string!(.message), "E1208"))
+
+  - name: NetworkManager IPv6 retry noise is dropped, other NetworkManager lines kept
+    inputs:
+      - insert_at: journald_noise
+        type: log
+        log_fields:
+          _SYSTEMD_UNIT: NetworkManager.service
+          message: "<warn>  [1.2] platform-linux: do-add-ip6-address[12: fe80::1]: failure 13 (Permission denied - ipv6: IPv6 is disabled on this device)"
+      - insert_at: journald_noise
+        type: log
+        log_fields:
+          _SYSTEMD_UNIT: NetworkManager.service
+          message: "<info>  [1.2] device (eno1): link disconnected"
+    outputs:
+      - extract_from: journald_noise
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.message, "<info>  [1.2] device (eno1): link disconnected")
+
+  - name: kernel line passes with only the whitelisted fields
+    inputs:
+      - insert_at: journald_noise
+        type: log
+        log_fields:
+          host: worker5.example.invalid
+          _SYSTEMD_UNIT: ""
+          SYSLOG_IDENTIFIER: kernel
+          _TRANSPORT: kernel
+          PRIORITY: "3"
+          _CMDLINE: "/usr/bin/tool --password hunter2"
+          _EXE: /usr/bin/tool
+          _BOOT_ID: 0123456789abcdef
+          _SYSTEMD_CGROUP: /system.slice/x
+          message: "pcieport 0000:00:01.1: AER: Uncorrected (Fatal) error received: 0000:01:00.0"
+    outputs:
+      - extract_from: journald_noise
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.message, "pcieport 0000:00:01.1: AER: Uncorrected (Fatal) error received: 0000:01:00.0")
+              assert_eq!(.SYSLOG_IDENTIFIER, "kernel")
+              assert_eq!(.host, "worker5.example.invalid")
+              assert!(!exists(._CMDLINE))
+              assert!(!exists(._EXE))
+              assert!(!exists(._BOOT_ID))
+              assert!(!exists(._SYSTEMD_CGROUP))
+              assert_eq!(._throttle_key, "|kernel")
+
+  - name: throttle key is removed before the sink
+    inputs:
+      - insert_at: journald_strip_key
+        type: log
+        log_fields:
+          message: x
+          _throttle_key: "a|b"
+    outputs:
+      - extract_from: journald_strip_key
+        conditions:
+          - type: vrl
+            source: |
+              assert!(!exists(._throttle_key))
+              assert_eq!(.message, "x")

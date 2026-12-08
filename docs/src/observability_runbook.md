@@ -506,11 +506,11 @@ Longhorn volume raised nothing. What watches what:
 
 | Failure | Alert | Source | Route |
 |---|---|---|---|
-| Uncorrectable PCIe error (AER, DPC) on beast | `HostPcieUncorrectableError` | Loki ruler, kernel journal | critical, Pushover |
+| Uncorrectable PCIe error (AER, DPC) on any host | `HostPcieUncorrectableError` | Loki ruler, kernel journal | critical, Pushover |
 | Burst of correctable PCIe errors | `HostPcieCorrectableErrorBurst` | Loki ruler | warning, Pushover |
 | CPU machine check / fatal hardware error record | `HostMachineCheckException` | Loki ruler (kernel, mcelog) | critical, Pushover |
 | Host NVMe controller reset, timeout, removal | `HostNvmeControllerError` | Loki ruler | warning, Pushover |
-| Beast journal stopped reaching Loki (the rules above go blind) | `BeastJournalNotShipped` | Loki ruler, `absent_over_time` | warning, Pushover |
+| A host's journal stopped reaching Loki (the rules above go blind for it) | `HostJournalNotShipped` | Loki ruler, per-host static list, 1h window | warning, Pushover |
 | NVMe controller fault inside a worker VM (worker5-8 passthrough drives) | `NodeNvmeControllerFault` | node-problem-detector condition | warning, email (latched) |
 | Uncorrectable ECC memory error | `HostEdacUncorrectableErrors` | node-exporter EDAC | critical, Pushover |
 | iDRAC component critical or nonCritical, redundancy lost | `DellIdracComponentCritical`, `DellIdracComponentNonCritical`, `DellIdracRedundancyLost` | snmp-exporter | critical or warning |
@@ -535,10 +535,12 @@ Things that are easy to get wrong:
   PCIe-device table. Whether a fatal PCIe error moves any health rollup is
   unproven (the 2023-2024 events predate the exporter). The kernel log alerts
   are the primary signal.
-- **Loki sees only beast, brain and security-storage journals.** The worker
-  VMs' journals are not shipped, which is why worker-side NVMe faults use the
-  node-problem-detector condition. It latches until the NPD pod restarts or the
-  node reboots, so it routes to email like `NodeXfsShutdown`. Clear it with
+- **Loki sees every host's journal.** The k8s nodes ship through the
+  vector-agent DaemonSet, the three non-k8s hosts through their own host
+  Vector ([Journal shipping](#journal-shipping-to-loki)). `NodeNvmeControllerFault`
+  (a node-problem-detector condition for the worker5-8 passthrough drives) is
+  still useful: it latches until the NPD pod restarts or the node reboots, so it
+  routes to email like `NodeXfsShutdown`. Clear it with
   `kubectl -n kube-system rollout restart ds/node-problem-detector` after
   triage. `CperHardwareErrorFatal` is a latched condition too and still has no alert.
 - **Longhorn v1.13 volume metrics are one-hot.** `longhorn_volume_robustness`
@@ -551,7 +553,7 @@ Things that are easy to get wrong:
   and `instance=~"(...|beast)(\..*)?(:port)?"` for four hours
   ([beast maintenance](beast_maintenance.md)). A new alert for something beast
   shuts down must carry a matching `node` or `instance` label, or a planned
-  window pages. The Loki rules derive `node` from `hostname`, the iDRAC rules
+  window pages. The Loki rules derive `node` from `hostname` (`HostJournalNotShipped` sets it per host), the iDRAC rules
   set `node: beast`, and the disk rules carry Longhorn's `node`. Longhorn
   **volume** rules cannot match a silence (the `node` label is where the volume
   is attached, `instance` is a pod IP), so `LonghornVolumeDegraded`
@@ -742,3 +744,70 @@ What to do:
   routing correctness, successor/predecessor, maintenance vs.
   permanent silence) for how alerting *changes* should be evaluated
   before they're made.
+
+## Journal shipping to Loki
+
+Every host's systemd journal (kernel included) is in Loki under the label
+`hostname`, which is what the `host-hardware-errors` rules and
+`HostJournalNotShipped` read. Query it with `{hostname="worker5"} | json`.
+
+| Hosts | Path |
+|---|---|
+| master1-3, worker1-3, worker5-8, spark | vector-agent `journald_source`, then `journald_noise`, `journald_throttle`, the `journald` sink to the aggregator `:6002` (in-cluster Service) |
+| beast, brain, security-storage | host Vector (not in this repo's Flux) to the aggregator's external LoadBalancer `:6002` |
+
+Both paths meet at the aggregator's `journald_source`, then
+`journald_classify`, then the `loki_journal` sink.
+
+**Where the agent reads the journal.** The nodes keep a volatile journal in
+`/run/log/journal` (no `/var/log/journal`), so the DaemonSet mounts that path
+read-only; `/var/log` was already mounted and covers a persistent journal if one
+is ever enabled. Mounting is the whole change: no node edit, no ordering against
+ansible. The agent reads with `journalctl` from the image (systemd 257, newer
+than the nodes', which is the safe direction).
+
+**Restarts and gaps.** The agent checkpoints the journal cursor under
+`/var/lib/vector-agent` (the same hostPath as the pod-log checkpoints), so a pod
+restart resumes where it stopped and does not replay. `since_now: true` applies
+only to a node with no checkpoint yet. A node reboot starts a new boot ID and,
+with a volatile journal, the previous boot is gone; the agent reads the new boot
+from its start. Lines written while the agent is down are read when it returns
+(the volatile journal is the buffer, bounded by `RuntimeMaxUse`). Rolling the
+DaemonSet restarts one node's pod at a time (`maxUnavailable: 1`); the
+aggregator change restarts its two replicas one at a time (PDB `minAvailable: 1`),
+and the host Vectors buffer on disk meanwhile.
+
+**Noise and volume.** Dropped at the agent, before the wire: container scope
+start/stop churn from PID 1, CRI-O and kubelet info lines, and three known
+repeaters (NetworkManager IPv6-disabled retries, lldpd veth send errors,
+iscsid and nfsrahead status lines). Each unit is capped at 6000 events/min
+(`journald_throttle`, visible as
+`vector_component_discarded_events_total{component_id="journald_throttle"}`),
+and the `journald` sink is limited to 5 requests/s so a catch-up cannot saturate
+the 1G trunk (the 2026-11-29 stall). Measured by replaying worker3's retained journal (9.4h, 119k lines) through the
+agent and aggregator configs locally: 3.3k events survived (about 350/h, 0.1/s),
+1.2 MB of JSON, 0.1 MB gzipped, so roughly 3 MB/day per node raw and 35 MB/day
+for the 11 nodes. That is under 0.1% of the ~57 GB/day Loki already receives,
+inside the 30d retention and S3 backend with no sizing change.
+
+**Data classification.** Only these journal fields reach Loki: `message`,
+`host`, `timestamp`, `_SYSTEMD_UNIT`, `SYSLOG_IDENTIFIER`, `PRIORITY`,
+`_TRANSPORT`, `_COMM`, `_PID`. Command lines, executable paths and cgroups are
+dropped at the agent and again at the aggregator (so the host Vectors are
+covered too). The aggregator also redacts, structurally, the places a kubelet,
+CRI-O or iSCSI line names a workload: `pod="ns/<name>"`, `podName`, `volumes=[...]`,
+`<name>_<ns>(<uid>)`, image repository paths, Longhorn IQNs, NFS volume names and
+CRI-O container names. The namespace is kept, the workload name is not. Alert
+annotations only ever quote `hostname`, the match count and the kernel PCIe/NVMe
+line patterns. Residual risk: a process name inside a kernel OOM or segfault
+line is not redacted.
+
+**Testing a config change.** `tools/test-vector-config.sh` runs `vector
+validate` and the unit tests (`agent/vector.test.yaml`,
+`aggregator/vector.test.yaml`) in the pinned image. Add a test for any new
+drop or redaction.
+
+**Adding a node.** Add its short hostname to the list in
+`HostJournalNotShipped` (`loki/app/configmap.yaml`). A host missing from the list
+is silently unchecked. The agent needs no change: it tolerates the control-plane
+and arm64 taints.

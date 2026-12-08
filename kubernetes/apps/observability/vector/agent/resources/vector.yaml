@@ -7,14 +7,25 @@ sources:
   internal_metrics_source:
     type: internal_metrics
 
-  # journald source disabled: these CRI-O/CentOS nodes keep only a volatile
-  # journal (/run/log/journal), not the persistent /var/log/journal this
-  # source (and the agent's /var/log hostPath mount) expect — so it failed
-  # every read and flooded WARN ("Failed to open /var/log/journal";
-  # "Journalctl process stopped"). We were collecting zero journald data,
-  # so disabling loses nothing. Re-enable with journal_directory:
-  # /run/log/journal + a /run/log hostPath mount if node journald
-  # persistence is standardized later.
+  # Host journal (kernel included). The CRI-O/CentOS nodes keep only a
+  # volatile journal in /run/log/journal (no /var/log/journal); spark
+  # (Ubuntu) has both. The agent mounts /run/log/journal (and /var/log,
+  # which already carries /var/log/journal), and journalctl with no
+  # --directory reads both default directories, so no journal_directory is
+  # set. The image's journalctl is systemd 257, the same major as the
+  # CentOS Stream 10 nodes that write the files, and it has zstd support.
+  #
+  # since_now only applies to a node with no checkpoint (new node, wiped
+  # /var/lib/vector-agent): it skips the boot's backlog so a first start
+  # never replays days of journal (master1 holds ~840k entries). With a
+  # checkpoint (hostPath, survives pod restarts AND reboots) vector resumes
+  # `--after-cursor`. After a reboot the volatile journal is new, so the old
+  # cursor matches no entry and journalctl falls back to its realtime: the
+  # new boot is read in full, including early-boot kernel messages.
+  # Verified against a copy of a worker's CS10 volatile journal.
+  journald_source:
+    type: journald
+    since_now: true
 
   kubernetes_source:
     type: kubernetes_logs
@@ -54,10 +65,112 @@ sources:
     fingerprint:
       strategy: device_and_inode
 
+# Transformations
+transforms:
+  # Per-node noise and field pruning. The restricted-content redaction runs in
+  # the aggregator (journald_classify), where it also covers the three
+  # non-cluster hosts' journals; this stage keeps the node's bulk and its
+  # command lines (_CMDLINE, _EXE can carry secrets) off the wire.
+  journald_noise:
+    type: remap
+    inputs: ["journald_source"]
+    drop_on_abort: true
+    source: |
+      unit = string(._SYSTEMD_UNIT) ?? ""
+      ident = string(.SYSLOG_IDENTIFIER) ?? ""
+      msg = string(.message) ?? ""
+
+      # systemd (PID 1) per-container churn: every pod start/stop logs a
+      # scope and a mount line. ~20% of a worker's journal, no signal
+      # (pod lifecycle is in the Kubernetes events and the pod logs).
+      # Failures ("Failed to ...") do not match and are kept.
+      if unit == "init.scope" && match(msg, r'(crio-|libpod-|cri-containerd-|kubepods|var-lib-containers-storage|run-containers-storage|run-netns|var-lib-kubelet-pods)') && match(msg, r'(Started|Stopped|Starting|Stopping|Deactivated successfully|Consumed |Created slice|Removed slice|Mounted|Unmounted|Mounting|Unmounting)') {
+        abort
+      }
+      # CRI-O and kubelet info chatter (klog "I" lines, level=info). Warnings,
+      # errors and fatals are kept.
+      if unit == "crio.service" && (contains(msg, "level=info") || match(msg, r'^I\d{4} ')) {
+        abort
+      }
+      if unit == "kubelet.service" && match(msg, r'^I\d{4} ') {
+        abort
+      }
+      # NetworkManager retries an IPv6 address on every Cilium lxc veth about
+      # once a second ("IPv6 is disabled on this device"): ~24k lines per 6h
+      # on a worker, benign, and it drowns the real NetworkManager lines.
+      if unit == "NetworkManager.service" && match(msg, r'do-add-ip6-address.*IPv6 is disabled on this device') {
+        abort
+      }
+      # lldpd listening on every Cilium lxc veth ("No buffer space
+      # available"), ~14k lines per 6h on spark.
+      if unit == "lldpd.service" && match(msg, r'unable to send packet on real device for lxc') {
+        abort
+      }
+      # Informational readahead and iSCSI session up/down lines (the iSCSI
+      # ones name the Longhorn volume); errors are kept.
+      if ident == "nfsrahead" && contains(msg, "readahead to") {
+        abort
+      }
+      if ident == "iscsid" && match(msg, r'is (operational now|shutdown)\.?$') {
+        abort
+      }
+
+      # Field whitelist (what the Loki rules and triage queries read). The
+      # rest of a journal entry is ~5x the message in boot ids, cgroup paths,
+      # capabilities and the full command line.
+      keep = ["message", "host", "timestamp", "source_type", "_SYSTEMD_UNIT", "SYSLOG_IDENTIFIER", "PRIORITY", "_TRANSPORT", "_COMM", "_PID"]
+      . = filter(.) -> |key, _value| { includes(keep, key) }
+
+      # Throttle bucket: one per unit / syslog identifier (the kernel has no
+      # unit). Stripped again in journald_strip_key.
+      ._throttle_key = unit + "|" + ident
+
+  # Runaway cap per unit: 6000 events/min (100/s sustained, ~20x the busiest
+  # steady unit seen on a worker, and below journald's own per-unit
+  # RateLimitBurst ceiling of 10000 per 30s). This only bites a unit that is
+  # spamming; a boot-time or restart catch-up (a few thousand kernel lines
+  # read at once) passes. Burst shaping on the wire is the sink's rate limit
+  # (`journald` sink below), which delays instead of dropping. Drops show in
+  # vector_component_discarded_events_total{component_id="journald_throttle"}.
+  journald_throttle:
+    type: throttle
+    inputs: ["journald_noise"]
+    threshold: 6000
+    window_secs: 60
+    key_field: "{{ _throttle_key }}"
+
+  journald_strip_key:
+    type: remap
+    inputs: ["journald_throttle"]
+    source: |
+      del(._throttle_key)
+
 # Sinks
 sinks:
-  # journald sink removed with journald_source above (nothing to forward).
-  # The aggregator's :6002 journald listener is now unused but harmless.
+  # Journal -> aggregator :6002 (the vector source that already feeds
+  # loki_journal for brain, beast and security-storage). End-to-end
+  # acknowledgements: the journal cursor advances only once the aggregator
+  # accepted the batch, so an aggregator restart delays the journal instead
+  # of dropping it.
+  journald:
+    type: vector
+    compression: gzip
+    version: "2"
+    address: http://vector-aggregator-app.observability.svc.cluster.local:6002
+    inputs: ["journald_strip_key"]
+    acknowledgements:
+      enabled: true
+    # Same backpressure caps as the kubernetes sink below, plus a request
+    # rate limit: at most 5 batches/s (each <= 1 MiB before gzip) per node.
+    # Beyond that the sink applies backpressure to the journal read (the
+    # source pauses and the cursor holds), nothing is dropped. The trunk
+    # stalled on 2026-11-29 under an unbounded burst; this bounds a replay.
+    batch:
+      max_bytes: 1048576
+    request:
+      concurrency: 4
+      rate_limit_duration_secs: 1
+      rate_limit_num: 5
 
   kubernetes:
     type: vector

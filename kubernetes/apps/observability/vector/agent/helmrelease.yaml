@@ -28,6 +28,10 @@ spec:
           tolerations:
             - key: node-role.kubernetes.io/master
               effect: NoSchedule
+            # kubeadm masters carry the control-plane key (master3 has only
+            # this one), so the master toleration above does not cover them.
+            - key: node-role.kubernetes.io/control-plane
+              effect: NoSchedule
             - key: kubernetes.io/arch
               operator: Equal
               value: arm64
@@ -136,6 +140,17 @@ spec:
         hostPathType: Directory
         globalMounts:
           - path: /var/lib
+            readOnly: true
+
+      # Volatile journal (Storage=auto without /var/log/journal). The nodes
+      # keep the journal only here, so /var/log alone shows nothing. journalctl
+      # in the image reads /run/log/journal and /var/log/journal by default.
+      run-log-journal:
+        type: hostPath
+        hostPath: /run/log/journal
+        hostPathType: DirectoryOrCreate
+        globalMounts:
+          - path: /run/log/journal
             readOnly: true
 
       var-log:

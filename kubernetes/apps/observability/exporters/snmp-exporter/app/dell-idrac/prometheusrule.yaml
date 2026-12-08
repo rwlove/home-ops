@@ -28,3 +28,91 @@ spec:
           for: 15m
           labels:
             severity: warning
+    # Health rollups. Until 2026-12-08 only target-down and absent were
+    # alerted, so iDRAC could report a critical PSU, DIMM, CPU or disk and
+    # nothing would fire (the exporter scrapes ~27 component statuses).
+    #
+    # Enums, decoded from the exporter's own snmp.yaml (generated from the Dell
+    # MIB) and checked against live values on 2026-12-08, where all 27 series
+    # read 3:
+    #   ObjectStatusEnum: 1 other, 2 unknown, 3 ok, 4 nonCritical,
+    #                     5 critical, 6 nonRecoverable.
+    # So ok is 3, NOT 0 or 1, and `== 0` would never fire. "other" and
+    # "unknown" (1, 2) are not alerted: iDRAC reports them while it restarts
+    # or a component is not yet probed, and a dead poll is SnmpExporterDellIdracTargetDown.
+    # temperatureProbeStatus uses a different 10-value enum and is left out;
+    # systemStateTemperatureStatusCombined covers temperature with the shared enum.
+    # The Redundancy metrics use RedundancyStatusEnum (3 full, 4 degraded,
+    # 5 lost, 6 notRedundant, 7 offline).
+    #
+    # The `node` label is static on purpose. The beast maintenance tooling
+    # (ansible beastgate) silences on `node=~"(...|beast)(\..*)?"` or on
+    # `instance=~"(...|beast)(\..*)?(:port)?"`, and these series carry only the
+    # iDRAC IP as `instance`, so without it a planned beast power cycle would
+    # page. Whatever is still unhealthy when the silence expires fires again.
+    #
+    # Honest limit: this watches the iDRAC health rollups. The slot-4 NVMe
+    # carrier is a passive card that iDRAC has no inventory entry for, and the
+    # exporter walks no SEL or PCIe-device table. Whether a fatal PCIe bus
+    # error flips any of these to critical is UNPROVEN: the 2023-2024 events
+    # predate this exporter, so there is no recorded history to check. Treat
+    # these as the backstop; the kernel AER/MCE log alerts (Loki, host-hardware-errors
+    # group) are the primary detector for that card.
+    - name: snmp-exporter-dell-idrac.health
+      rules:
+        - alert: DellIdracComponentCritical
+          annotations:
+            description: >-
+              beast's iDRAC reports {{ $labels.component }} as
+              {{ if eq (printf "%.0f" $value) "6" }}nonRecoverable{{ else }}critical{{ end }}
+              (ObjectStatusEnum {{ $value | printf "%.0f" }}) for 10m. Find the component in
+              the iDRAC web UI (Overview, Hardware) or the SEL
+              (`racadm getsel`); a rollup name (globalSystemStatus,
+              systemStateGlobalSystemStatus) means one of the per-component
+              rows is also unhealthy. A critical PCIe or CPU event can sit in the
+              SEL without moving a component row, so also check
+              `journalctl -k | grep -E 'AER|Machine Check'` on beast.
+            summary: beast iDRAC {{ $labels.component }} is critical.
+          expr: |
+            label_replace(
+              {__name__=~"globalSystemStatus|globalStorageStatus|processorDeviceStatus|physicalDiskComponentStatus|powerSupplyStatus|systemBIOSStatus|systemStateGlobalSystemStatus|systemStateChassisStatus|systemState(Memory|PowerSupply|ProcessorDevice|Temperature|Voltage|CoolingDevice|Amperage|Battery|ChassisIntrusion|CoolingUnit|PowerUnit)StatusCombined", job=~".*snmp-exporter-dell-idrac.*"} >= 5,
+              "component", "$1", "__name__", "(.+)")
+          for: 10m
+          labels:
+            node: beast
+            severity: critical
+        - alert: DellIdracComponentNonCritical
+          annotations:
+            description: >-
+              beast's iDRAC reports {{ $labels.component }} as nonCritical
+              (ObjectStatusEnum 4) for 30m: a degraded or predictive-failure
+              condition, not yet a failure. Typical causes are a PSU or fan
+              running without redundancy, a disk with a predictive failure,
+              a correctable-error threshold, or the chassis being open.
+              Check the iDRAC web UI (Overview, Hardware) or `racadm getsel`.
+            summary: beast iDRAC {{ $labels.component }} is nonCritical.
+          expr: |
+            label_replace(
+              {__name__=~"globalSystemStatus|globalStorageStatus|processorDeviceStatus|physicalDiskComponentStatus|powerSupplyStatus|systemBIOSStatus|systemStateGlobalSystemStatus|systemStateChassisStatus|systemState(Memory|PowerSupply|ProcessorDevice|Temperature|Voltage|CoolingDevice|Amperage|Battery|ChassisIntrusion|CoolingUnit|PowerUnit)StatusCombined", job=~".*snmp-exporter-dell-idrac.*"} == 4,
+              "component", "$1", "__name__", "(.+)")
+          for: 30m
+          labels:
+            node: beast
+            severity: warning
+        - alert: DellIdracRedundancyLost
+          annotations:
+            description: >-
+              beast's iDRAC reports {{ $labels.component }} degraded or lost
+              (RedundancyStatusEnum {{ $value | printf "%.0f" }}; 4 degraded,
+              5 lost) for 15m. One PSU or fan has failed or lost input and the
+              chassis is running without redundancy. Check powerSupplyStatus and
+              the rack UPS/PDU feed for the PSU in question.
+            summary: beast iDRAC {{ $labels.component }} lost redundancy.
+          expr: |
+            label_replace(
+              {__name__=~"systemState(PowerUnit|CoolingUnit)StatusRedundancy", job=~".*snmp-exporter-dell-idrac.*"} > 3 < 6,
+              "component", "$1", "__name__", "(.+)")
+          for: 15m
+          labels:
+            node: beast
+            severity: warning

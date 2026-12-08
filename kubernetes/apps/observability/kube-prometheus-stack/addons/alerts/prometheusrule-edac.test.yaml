@@ -1,0 +1,43 @@
+---
+# promtool unit test for prometheusrule-edac.yaml (HostEdacUncorrectableErrors).
+# Not a Kubernetes manifest: deliberately absent from kustomization.yaml.
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # a: counter 0 then +1 at 20m -> fires once the 5m `for` elapses, clears
+  #    6h after the increment (increase() window).
+  # b: flat 0 -> silent.
+  # c: flat 3 (old uncorrectable errors before the window) -> silent: raw
+  #    counter > 0 must not page forever.
+  # d: counter resets to 0 at reboot after an increment -> still fires on the
+  #    increase before the reset, no negative/false alert after.
+  - interval: 1m
+    input_series:
+      - series: 'node_edac_uncorrectable_errors_total{instance="beast:9100",controller="0"}'
+        values: "0x20 1x500"
+      - series: 'node_edac_uncorrectable_errors_total{instance="beast:9100",controller="1"}'
+        values: "0x520"
+      - series: 'node_edac_uncorrectable_errors_total{instance="master2:9100",controller="0"}'
+        values: "3x520"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HostEdacUncorrectableErrors
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: HostEdacUncorrectableErrors
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: "beast:9100"
+              controller: "0"
+            exp_annotations:
+              summary: "Uncorrectable ECC memory error on beast:9100 (memory controller 0)"
+              description: "1 uncorrectable memory error(s) on memory controller 0 in the last 6h. A DIMM is failing. On the host run `journalctl -k | grep -iE 'EDAC|mce|Hardware Error'` and `edac-util -v` (or read /sys/devices/system/edac/mc/mc0/) to find the DIMM, then check the iDRAC SEL. Do not wait for the next reboot to clear it."
+      - eval_time: 8h
+        alertname: HostEdacUncorrectableErrors
+        exp_alerts: []

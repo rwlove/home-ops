@@ -306,3 +306,143 @@ data:
                 source: a narrower query in the cron PROMPT, runner-computed facts
                 in place of a cluster-wide list, or a smaller persona footprint.
                   kubectl -n ai logs -l app.kubernetes.io/name=local-cron --tail=400 | grep -E "TRIAGE_RESULT=overflow|context window exceeded"
+
+      # Host hardware faults from the kernel journal (PCIe AER, machine checks,
+      # NVMe controller resets). Added 2026-12-08 ahead of commissioning the
+      # 4th socket of beast's slot-4 quad-NVMe carrier, whose earlier PCIe fatal
+      # errors took the host down. Loki sees only beast, brain and
+      # security-storage journald (the worker VMs' journals are not shipped), so
+      # worker-side NVMe faults are covered by the NodeNvmeControllerFault
+      # node-problem-detector alert instead. Baseline (30d of beast logs):
+      # zero matches for every pattern below, so these are silent today.
+      #
+      # `node` is derived from `hostname` so the beast maintenance silence
+      # (node=~"(...|beast)(\..*)?") matches; the alerts that read the beast
+      # journal during a window (reboots log AER/NVMe noise) are therefore
+      # muted by the same silence as everything else beast-side.
+      - name: host-hardware-errors
+        rules:
+          # Uncorrected PCIe errors: the failure class that killed beast.
+          # Matches "AER: Uncorrected (Fatal|Non-Fatal) error", "PCIe Bus Error:
+          # severity=Uncorrected", "AER: ... recovery failed" and the DPC
+          # containment event. Does NOT match "AER: enabled with IRQ" or
+          # "unlocked secondary bus reset".
+          - alert: HostPcieUncorrectableError
+            expr: |
+              label_replace(
+                sum by (hostname) (count_over_time(
+                  {hostname=~".+"} |~ "(?i)Uncorrect|recovery failed|DPC: containment" | json
+                  | SYSLOG_IDENTIFIER = "kernel"
+                  | message =~ "(?i)((AER|PCIe Bus Error).*Uncorrect(ed|able))|(AER:.*recovery failed)|(DPC: containment)" [5m]
+                )) > 0,
+                "node", "$1", "hostname", "([^.]+)(\\..*)?"
+              )
+            for: 0m
+            labels:
+              severity: critical
+              category: logs
+            annotations:
+              summary: "Uncorrectable PCIe error (AER/DPC) on {{ $labels.hostname }}"
+              description: >-
+                The kernel on {{ $labels.hostname }} logged an uncorrectable PCIe
+                error. On beast this is the signature of the slot-4 NVMe carrier
+                failure. Find the device:
+                  ssh root@{{ $labels.hostname }} journalctl -k -b | grep -iE 'AER|DPC|pcieport|nvme'
+                Fires immediately (no `for`): one uncorrectable error is already a
+                fault, and the host may be about to hang.
+
+          # A sustained burst of correctable PCIe errors is a marginal link
+          # (riser, slot, card) before it becomes uncorrectable. A handful on
+          # boot is normal, hence >= 5 in 30m held for 10m.
+          - alert: HostPcieCorrectableErrorBurst
+            expr: |
+              label_replace(
+                sum by (hostname) (count_over_time(
+                  {hostname=~".+"} |~ "Correct" | json
+                  | SYSLOG_IDENTIFIER = "kernel"
+                  | message =~ "(AER|PCIe Bus Error).*\\bCorrect(ed|able)" [30m]
+                )) >= 5,
+                "node", "$1", "hostname", "([^.]+)(\\..*)?"
+              )
+            for: 10m
+            labels:
+              severity: warning
+              category: logs
+            annotations:
+              summary: "Burst of correctable PCIe errors on {{ $labels.hostname }}"
+              description: >-
+                {{ $value | humanize }} correctable PCIe (AER) errors on
+                {{ $labels.hostname }} in 30m. A marginal link (slot, riser, card)
+                that is retraining. Identify the device with
+                  ssh root@{{ $labels.hostname }} journalctl -k --since -1h | grep -iE 'AER|pcieport'
+
+          # CPU machine-check exceptions and fatal/recoverable hardware error
+          # records. mcelog's own start-up line ("Machine Check Exception Logging
+          # Daemon") is excluded by requiring the kernel/mcelog identifier and
+          # event wording.
+          - alert: HostMachineCheckException
+            expr: |
+              label_replace(
+                sum by (hostname) (count_over_time(
+                  {hostname=~".+"} |~ "(?i)machine check|Hardware Error" | json
+                  | SYSLOG_IDENTIFIER =~ "kernel|mcelog"
+                  | message =~ "(?i)(mce: \\[Hardware Error\\])|(Machine Check Exception:)|(Fatal (local )?machine check)|(\\[Hardware Error\\]: event severity: (recoverable|fatal))|(Hardware event\\. This is not a software error)" [5m]
+                )) > 0,
+                "node", "$1", "hostname", "([^.]+)(\\..*)?"
+              )
+            for: 0m
+            labels:
+              severity: critical
+              category: logs
+            annotations:
+              summary: "Machine check exception on {{ $labels.hostname }}"
+              description: >-
+                {{ $labels.hostname }} logged a CPU/memory machine check. Read the
+                record: ssh root@{{ $labels.hostname }} journalctl -k -b | grep -iE 'mce|machine check|Hardware Error',
+                then the iDRAC SEL and node_edac_* (HostEdacUncorrectableErrors).
+
+          # Host-side NVMe controller trouble (reset, timeout, dropped off the
+          # bus). The WD SN570 passthrough drives belong to the worker VMs, so
+          # this fires for the drives the HOST owns (beast boot/NFS NVMe) and for
+          # any host-driver probe failure on the slot-4 card.
+          - alert: HostNvmeControllerError
+            expr: |
+              label_replace(
+                sum by (hostname) (count_over_time(
+                  {hostname=~".+"} |~ "nvme" | json
+                  | SYSLOG_IDENTIFIER = "kernel"
+                  | message =~ "nvme nvme[0-9]+: (controller is down|Device not ready|Disabling device after reset failure|Removing after probe failure|I/O [0-9]+ .*timeout)" [10m]
+                )) > 0,
+                "node", "$1", "hostname", "([^.]+)(\\..*)?"
+              )
+            for: 0m
+            labels:
+              severity: warning
+              category: logs
+            annotations:
+              summary: "NVMe controller error on {{ $labels.hostname }}"
+              description: >-
+                {{ $labels.hostname }} logged an NVMe reset, timeout or removal.
+                Check which controller: ssh root@{{ $labels.hostname }} journalctl -k -b | grep -i nvme
+                and the SMART alerts (SmartDeviceDisappeared, smartctl_*) for the same host.
+
+          # The three rules above only work while beast's journal reaches Loki.
+          # If shipping stops they go silent, so alert on the silence itself.
+          # absent_over_time with the exact selector yields a series only when
+          # nothing matched; `node` is set statically so the beast window silence
+          # (which reboots beast and stops shipping) covers it.
+          - alert: BeastJournalNotShipped
+            expr: |
+              absent_over_time({hostname=~"beast.*"}[30m])
+            for: 15m
+            labels:
+              severity: warning
+              category: logs
+              node: beast
+            annotations:
+              summary: "No journal lines from beast reaching Loki for 30m"
+              description: >-
+                The Loki hardware-error rules for beast (PCIe AER, machine check,
+                NVMe) cannot fire while its journal is not shipped. Check the vector
+                journald aggregator and `systemctl status vector` on beast. Expected
+                during a beast maintenance window (silenced by the window).

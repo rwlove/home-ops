@@ -56,7 +56,9 @@ Updated 2026-12-08.
 4. Alertmanager silences for the whole window, and the Longhorn
    replica-replenishment wait raised past the window so Longhorn does not
    rebuild ~45 replicas over the 1 GbE trunk ten minutes in. Both are set and
-   reverted by the ansible tooling.
+   reverted by the ansible tooling. Which alerts that silence covers, and the
+   ones that suppress themselves instead, are listed in the
+   [observability runbook](observability_runbook.md#hardware-and-storage-health-alerts).
 5. Anything that mounts `beast` NFS and is not a Deployment/StatefulSet is
    caught too: CronJobs (for example the nightly media-library scan) are
    suspended along with their Flux owner.

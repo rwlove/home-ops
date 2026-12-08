@@ -129,7 +129,8 @@ def main():
         return 0
 
     log("----- %s (state=%s) -----" % (TITLE, state))
-    log(text)
+    # Weight corrections are Restricted (health); log a fingerprint, never the text.
+    log("reply %s" % a2a_client.fingerprint(text))
 
     m = SENTINEL_RE.search(text)
     if not m:
@@ -142,7 +143,7 @@ def main():
         body = text
         if is_non_english(text):
             body = ("Agent reply was non-English (CJK) and has been withheld; the sync "
-                    "outcome could not be parsed. See the Job logs for the raw reply.")
+                    "outcome could not be parsed. See the agent session for the raw reply.")
             log("non-English reply (CJK detected) — body withheld from unparsed-result email")
         try:
             notify_email("%s — unparsed result %s" % (TITLE, day), body)
@@ -173,7 +174,7 @@ def main():
         if rm:
             # Adopt the retry as authoritative — it supersedes the blipped run.
             log("----- %s retry (state=%s) -----" % (TITLE, rstate))
-            log(rtext)
+            log("reply %s" % a2a_client.fingerprint(rtext))
             text = rtext
             dry_run = rm.group(1)
             creates, updates, skips, errors = (int(rm.group(i)) for i in (2, 3, 4, 5))
@@ -199,7 +200,7 @@ def main():
         if is_non_english(text):
             body = ("Agent reply was non-English (CJK) and has been withheld. Parsed "
                     "outcome: dry_run=%s creates=%d updates=%d skips=%d errors=%d. "
-                    "See the Job logs for the raw reply."
+                    "See the agent session for the raw reply."
                     % (dry_run, creates, updates, skips, errors))
             log("non-English reply (CJK detected) — body replaced with ASCII summary")
         try:

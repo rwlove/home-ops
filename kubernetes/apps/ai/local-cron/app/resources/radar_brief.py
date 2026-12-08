@@ -580,7 +580,7 @@ def main():
     # "brief".
     if state != "completed":
         log("invoke did not complete (state=%s) — suppressing email, failing the Job" % state)
-        log("reply text (NOT emailed): %s" % text)
+        log("reply text (NOT emailed, withheld from log): %s" % a2a_client.fingerprint(text))
         log("RADAR_BRIEF_RESULT=invoke-failed agent=%s state=%s" % (AGENT_NAME, state))
         return 1
 
@@ -627,7 +627,7 @@ def main():
         text = text.rstrip() + "\n\n" + review
 
     log("----- %s (state=%s) -----" % (TITLE, state))
-    log(text)
+    log("brief %s" % a2a_client.fingerprint(text))
     try:
         code = notify_email("%s — %s" % (TITLE, day), text)
         log("brief emailed via notify-mcp (HTTP %s)" % code)

@@ -211,13 +211,14 @@ def main():
         return 0
 
     log("----- %s (state=%s) -----" % (TITLE, state))
-    log(text)
+    # Digest is Restricted (health); never to stdout/Loki. It is emailed + written to memory.
+    log("reply %s" % a2a_client.fingerprint(text))
     try:
         code = notify_email("%s — %s" % (TITLE, day), text)
         log("digest emailed via notify-mcp (HTTP %s)" % code)
         log("CRUSHER_REVIEW_RESULT=sent agent=%s" % AGENT_NAME)
     except Exception as e:
-        # Delivery failed but we HAVE the analysis in the log — surface it as a
+        # Delivery failed (the digest is NOT in the log by design; the agent session retains it) — surface it as a
         # non-fatal signal; do not hard-fail (next week retries).
         log("WARN: notify-mcp delivery failed: %r" % e)
         log("CRUSHER_REVIEW_RESULT=delivery-failed agent=%s" % AGENT_NAME)

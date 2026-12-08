@@ -134,11 +134,11 @@ fails mid-change.
 ### Phase 3 — CRUSH buckets
 
 ```sh
-for c in master1 worker2 worker3 worker4 beast; do
+for c in master1 worker1 worker2 worker3 beast; do
   ceph osd crush add-bucket $c chassis
   ceph osd crush move $c root=default
 done
-for h in master1 worker2 worker3 worker4; do
+for h in master1 worker1 worker2 worker3; do
   ceph osd crush move $h-<domain-dashed> chassis=$h
 done
 for h in worker5 worker6 worker7 worker8; do

@@ -1,16 +1,16 @@
 # Coral Edge TPU
 
-Frigate offloads object detection to a Coral USB Edge TPU attached to `worker4`. The Coral lets Frigate run real-time inference on multiple camera streams at sub-watt power without leaning on the P40 (which is reserved for heavier ML — see [`p40.md`](p40.md)).
+Frigate offloads object detection to a Coral USB Edge TPU attached to `worker1`. The Coral lets Frigate run real-time inference on multiple camera streams at sub-watt power without leaning on the P40 (which is reserved for heavier ML — see [`p40.md`](p40.md)).
 
 ## Coral USB (active)
 
-The Coral USB on `worker4` is the live unit. Node selection is label-driven:
+The Coral USB on `worker1` is the live unit. Node selection is label-driven:
 
 ```sh
 kubectl get nodes -L google.feature.node.kubernetes.io/coral-usb
 ```
 
-`worker4` carries `google.feature.node.kubernetes.io/coral-usb=true`; Frigate's `nodeSelector` pins it there.
+`worker1` carries `google.feature.node.kubernetes.io/coral-usb=true`; Frigate's `nodeSelector` pins it there.
 
 The same NodeFeatureRule (`node-feature-discovery/rules/coral-device.yaml`) also taints the Coral node `feature.node.kubernetes.io/dedicated=frigate:PreferNoSchedule`, so the scheduler steers generic pods to other workers and Frigate keeps room. Frigate tolerates it. It is a soft taint: nothing running is evicted and DaemonSets still land. NFD only manages taints with `master.config.enableTaints: true`, and it rejects unprefixed keys (a bare `dedicated` is ignored), which is why the key carries the `feature.node.kubernetes.io/` prefix.
 

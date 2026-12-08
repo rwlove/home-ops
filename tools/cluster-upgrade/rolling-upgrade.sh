@@ -275,7 +275,7 @@ upgrade_worker worker3
 upgrade_worker worker2
 upgrade_worker worker6
 upgrade_worker worker5
-upgrade_worker worker4
+upgrade_worker worker1
 upgrade_worker worker8 "--exclude=*nvidia*,cuda*"   # hold the WHOLE GPU stack (xorg-x11-nvidia etc. or you hit dep conflicts)
 # GPU/containerd node (spark) handled separately — see README.
 # Heaviest control plane LAST (its `apply` was done up front; here only the node bits):

@@ -12,8 +12,8 @@ exposed to pods as `gpu.intel.com/i915` resources, each GPU shared 3 ways
 (`sharedDevNum: 3`), and consumed for hardware transcode by **Jellyfin** and
 **Frigate**.
 
-Dedicated transcode nodes are the bare-metal workers (`worker2`, `worker3`,
-`worker4`). `master1` is a schedulable control-plane node that carries the same
+Dedicated transcode nodes are the bare-metal workers (`worker1`, `worker2`,
+`worker3`). `master1` is a schedulable control-plane node that carries the same
 iGPU; it advertises `i915` but is not a preferred transcode target (keep heavy
 QSV load off the etcd/apiserver node).
 
@@ -133,6 +133,6 @@ transcode shows `-hwaccel vaapi` (with `-init_hw_device qsv=…`) and the
 `h264_qsv` encoder. The `libx264` encoder means it fell back to software.
 Direct play and direct stream never invoke ffmpeg, so no log appears for them.
 
-**Placement:** the four Intel nodes (`worker2`, `worker3`, `worker4`, `master1`)
+**Placement:** the four Intel nodes (`worker1`, `worker2`, `worker3`, `master1`)
 carry the same iGPU and are identical for this purpose, so Jellyfin can run on
 any of them. Prefer a worker over `master1` (see [Overview](#overview)).

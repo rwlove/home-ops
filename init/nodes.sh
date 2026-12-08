@@ -30,13 +30,13 @@ sync_kubelet_patches() {
 }
 
 # Worker nodes joined to the cluster.
-WORKERS=(worker2 worker3 worker4 worker5 worker6 worker7 worker8)
+WORKERS=(worker1 worker2 worker3 worker5 worker6 worker7 worker8)
 
 # Nodes labelled for a default Longhorn disk. worker8 is intentionally
 # excluded — it is the P40 GPU node and is kept diskless in Longhorn to
 # protect GPU I/O (see .agents/instructions/gpu-routing.md and memory
 # reference_worker8_diskless_longhorn_datalocality).
-LONGHORN_NODES=(master1 worker2 worker3 worker4 worker5 worker6 worker7)
+LONGHORN_NODES=(master1 worker1 worker2 worker3 worker5 worker6 worker7)
 
 # Ceph CRUSH chassis per OSD node: the physical machine it runs on. worker5-8
 # are KVM guests on beast, so they share one chassis; with the pools'
@@ -48,9 +48,9 @@ LONGHORN_NODES=(master1 worker2 worker3 worker4 worker5 worker6 worker7)
 # (<host>-<domain-with-dashes>), so the short machine name is safe.
 declare -A CEPH_CHASSIS=(
     [master1]=master1
+    [worker1]=worker1
     [worker2]=worker2
     [worker3]=worker3
-    [worker4]=worker4
     [worker5]=beast
     [worker6]=beast
     [worker7]=beast

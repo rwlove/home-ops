@@ -223,7 +223,16 @@ needs `activeDeadlineSeconds` raised by the delay plus one re-check call
   Vikunja on `collab` :3456 with its own token). Live on merge (Robert approved
   shipping directly, 2026-11-16).
 - `vila-warranty-digest` — property warranty/expiry surfacing
-- `warren-plan-refresh` — finance plan refresh
+- `warren-plan-refresh` — finance plan refresh. The runner, not the agent, owns
+  the memory entity name (`Owl Retirement Plan Solve YYYY-MM-01`, first of the
+  run month, America/New_York) and passes it in the prompt, so a same-month
+  retry updates one entity instead of creating another. A `REFRESHED ok` reply is
+  only a claim: the runner reads the entity back from memory-mcp and exits
+  non-zero unless at least one new `OWL_SOLVE_OUTPUT` observation landed during
+  the run and no new `OWL_SOLVE_FAILED` one did (result tokens `no-outputs`,
+  `solve-failed`, `unverified`, `memory-unreadable`). Logs carry counts and
+  `a2a_client.fingerprint` only. Tests: `cd resources && PYTHONPATH=. python3
+  -m unittest test_warren_plan_refresh`.
 
 **Infra** — cluster-wide housekeeping:
 

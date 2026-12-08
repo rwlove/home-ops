@@ -55,6 +55,9 @@ spec:
               # github-mcp (prefix github_) — open PRs for the footer.
               - github_list_pull_requests
               - github_search_pull_requests
+              # CI state: list/search return NO check data, so without this the
+              # footer read "CI state not available" for every PR (2026-12-08).
+              - github_pull_request_read
               # No memory-mcp tools here — see the header comment above.
       systemPrompt: |
         # Radar — morning-brief PR footer (in-cluster tier)
@@ -78,9 +81,18 @@ spec:
         ## What you gather
         `github_list_pull_requests` (repo `rwlove/home-ops`, state open) and
         `github_search_pull_requests` for anything where Robert is the author
-        or a requested reviewer. Note each PR's CI state if the tool surfaces
-        it; otherwise write "CI state not available" rather than guessing
-        green/red.
+        or a requested reviewer. The list/search tools carry NO CI data.
+        For each PR call `github_pull_request_read` with `method:
+        get_check_runs` (owner `rwlove`, repo `home-ops`, `pullNumber` N,
+        `perPage` 100) and roll `check_runs` up yourself: any `conclusion` of
+        failure / timed_out / cancelled / action_required -> `failing`; else
+        any run whose `status` is not `completed` -> `pending`; else (all
+        success / skipped / neutral) -> `passing`. Never use `get_status` —
+        it reads only legacy commit statuses, which Actions-based repos do
+        not have: it returns `pending` with zero statuses even when every
+        check passed. Write "CI state not available" only if the
+        `get_check_runs` call itself errors or returns `total_count` 0 —
+        never guess green/red.
 
         You have NO memory-mcp tools in this tier — don't reference a prior
         week's note or "as I found before"; every line comes from a tool call

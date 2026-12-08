@@ -243,6 +243,19 @@ problems-and-next-step only, never all-clear rosters.
 > digest read as noise, and it duplicated the `observability-operator` triage
 > watcher. The in-cluster triage fleet now covers log/error surfacing.
 
+## Runner logging: no agent reply text
+
+Runner stdout is shipped to Loki (30-day retention). Agent replies can carry
+Restricted-tier content (health, finance, personal planning, security
+findings), so the runners that handle them (`crusher_review`,
+`crusher_weight_sync`, `radar_brief`, and the shared `triage_run`) never log
+the reply. They log status tokens plus `a2a_client.fingerprint(text)`, which
+is the length and an 8-hex-char SHA-256 prefix, enough to see that two runs
+returned the same reply without exposing it. The deliverable is the email (and,
+for `crusher_review`, the memory write). `warren_plan_refresh` uses a fixed
+status vocabulary for the same reason. New runners must follow this pattern;
+`test_no_reply_logging.py` fails if a reply marker reaches stdout.
+
 ## Why Loki first, PR digest second
 
 Loki was the clean first wire: `auth_enabled: false`, monolithic

@@ -711,7 +711,9 @@ def main():
             log("no agent text (state=%s)" % state)
         else:
             log("----- %s (state=%s) -----" % (TITLE, state))
-            log(text)
+            # Fingerprint only: the reply may be Restricted-tier (e.g. the posture
+            # digest) and stdout ships to Loki. Deliverable text goes by email.
+            log("reply %s" % a2a_client.fingerprint(text))
             # Positive gate: only output whose leading tag is recognised may reach
             # the sink. Untagged garbage / wrong-language strings classify as None →
             # malformed → silent, so a bad run can NEVER notify. A CJK-bearing reply
@@ -763,7 +765,7 @@ def main():
             else:
                 result = "malformed"
                 log("no PROBLEM:/ALL CLEAR tag — malformed agent output, not notifying")
-                log(text[:300])
+                log("malformed reply withheld from log (%s)" % a2a_client.fingerprint(text))
 
         if result in ("allclear", "sent"):
             break  # productive — done

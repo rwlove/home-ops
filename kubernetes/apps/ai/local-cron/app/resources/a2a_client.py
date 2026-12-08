@@ -35,6 +35,7 @@ likely clock skew on the NMCs" (2026-12-05..07). Putting the date in the prompt
 here covers every caller at once.
 """
 import datetime
+import hashlib
 import json
 import urllib.request
 import uuid
@@ -327,3 +328,15 @@ def is_backend_unavailable(text, state):
         if any(m in low for m in _BACKEND_MARKERS):
             return True
     return False
+
+
+def fingerprint(text):
+    """Log-safe stand-in for an agent reply: length plus a short SHA-256 prefix.
+
+    Runner stdout is shipped to Loki (30-day retention). Agent replies from
+    Restricted-tier personas (health, finance, personal planning) must never
+    reach it, so runners log this instead of the text. The hash lets two runs
+    be correlated ("same reply twice") without exposing a word of the content.
+    """
+    t = text or ""
+    return "len=%d sha256=%s" % (len(t), hashlib.sha256(t.encode("utf-8", "replace")).hexdigest()[:8])

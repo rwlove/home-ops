@@ -19,17 +19,18 @@ spec:
   #   rolled storage.nodes back to the old name.
   # Ceph health is still gated, without rollback, by the rook-ceph-cluster
   # Kustomization's healthCheckExprs on the CephCluster (../ks.yaml).
-  # RetryOnFailure re-applies a failed upgrade (now only an apply error) with
-  # no remediation.
+  # disableWait is the fix: with no wait there is no wait timeout, so a
+  # degraded cluster can no longer fail an upgrade. Do NOT set upgrade.strategy
+  # or upgrade.remediation here: the cluster-wide HelmRelease patch in
+  # kubernetes/flux/cluster/ks.yaml overrides both (RemediateOnFailure,
+  # remediateLastFailure: true), and a RetryOnFailure retryInterval left behind
+  # by that override fails validation.
   install:
     disableWait: true
     remediation:
       retries: 3
   upgrade:
     disableWait: true
-    strategy:
-      name: RetryOnFailure
-      retryInterval: 5m
   values:
     cephBlockPools:
       # Ceph's built-in .mgr pool, declared so its rule follows the failure

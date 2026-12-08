@@ -256,12 +256,15 @@ problems-and-next-step only, never all-clear rosters.
 
 Runner stdout is shipped to Loki (30-day retention). Agent replies can carry
 Restricted-tier content (health, finance, personal planning, security
-findings), so the runners that handle them (`crusher_review`,
-`crusher_weight_sync`, `radar_brief`, and the shared `triage_run`) never log
-the reply. They log status tokens plus `a2a_client.fingerprint(text)`, which
-is the length and an 8-hex-char SHA-256 prefix, enough to see that two runs
+findings), and nothing stops a future reply from carrying such text, so
+every runner (`crusher_review`, `crusher_weight_sync`, `radar_brief`,
+`doer_pipeline`, `homeops_hygiene`, and the shared `triage_run`) never logs
+the reply, an error body that embeds one, or tool output. They log status tokens plus
+`a2a_client.fingerprint(text)`, which is the length and an 8-hex-char SHA-256 prefix, enough to see that two runs
 returned the same reply without exposing it. The deliverable is the email (and,
-for `crusher_review`, the memory write). `warren_plan_refresh` uses a fixed
+for `crusher_review`, the memory write; for `doer_pipeline`, the PR). The
+doer logs the allowlisted action, the validated value, and PR numbers/URLs;
+the reply-derived target is fingerprinted. `warren_plan_refresh` uses a fixed
 status vocabulary for the same reason. New runners must follow this pattern;
 `test_no_reply_logging.py` fails if a reply marker reaches stdout.
 

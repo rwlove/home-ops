@@ -128,6 +128,16 @@ spec:
       # where that replacement lands (independent bare metal, not a second beast
       # VM, not worker3 which is slated for a control-plane role); it is a
       # preference, not a requirement, and can be dropped once the mons settle.
+      #
+      # Never schedule a mon on the beast chassis either (#209). worker5-8 are
+      # KVM guests on one physical host, so three mons there are one failure
+      # domain: a beast outage (the CS10 reinstall window, a power event) drops
+      # all of them and takes Ceph quorum, and every ceph-block / CephFS volume,
+      # down with it. The chassis label is the same one the pools' failureDomain
+      # uses (init/nodes.sh CEPH_CHASSIS), so "beast" means the same thing here.
+      # NotIn also matches nodes that carry no chassis label. To let a mon back
+      # onto beast later, drop this one matchExpression; existing mons stay put
+      # (see the failover note above).
       placement:
         mon:
           nodeAffinity:
@@ -144,6 +154,10 @@ spec:
                 - matchExpressions:
                     - key: node-role.kubernetes.io/control-plane
                       operator: DoesNotExist
+                    - key: topology.rook.io/chassis
+                      operator: NotIn
+                      values:
+                        - beast
         osd:
           # Rook only provisions OSDs on nodes whose every taint the OSD
           # placement tolerates, PreferNoSchedule included

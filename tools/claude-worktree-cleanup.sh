@@ -39,7 +39,7 @@ fi
 if [ "$force" -eq 0 ]; then
   # Refuse if the working tree is dirty.
   if ! git -C "$WT" diff --quiet HEAD 2>/dev/null; then
-    printf 'ERROR: worktree has uncommitted changes. Commit, stash, or use --force.\n' >&2
+    printf 'ERROR: worktree has uncommitted changes. Commit your changes or use --force.\n' >&2
     exit 1
   fi
 

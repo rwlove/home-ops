@@ -101,3 +101,25 @@ the tier before you emit. Per HOMELAB-SPEC Layer 5.
 - This is about **narrative artifacts** — descriptions, summaries,
   prose — that humans or LLMs produce *about* the cluster. The cluster
   manifests themselves follow their own (separate) rules.
+
+## CI enforcement
+
+`.github/workflows/data-classification-scrub.yaml` is the merge-time gate
+(`tools/lint-data-classification.py`; the weekly audit is only a backstop):
+
+- **Tracked files** — every tracked text file, except manifests
+  (`kubernetes/**` that is not Markdown) and machine config that names
+  images (`.github/renovate/**`, the image allowlist). Discuss an app in a
+  manifest comment, not in prose. The match is delimited by any non-alphanumeric,
+  so an embedded identifier (`SVC_<APP>_ADDR`) or `<app>-bridge` is a hit,
+  and so are the download-protocol words that stand in for the apps.
+- **PR title, body and commit messages** — checked from the event payload on
+  open, push and **edit**. A squash merge copies the title and the commit
+  list into `main`, so a leak here is permanent history. Reword the
+  offending commit (or the PR) and push; the job names the artifact and line,
+  never the matched text. Renovate PRs are exempt (accepted exception above).
+- **Personal identifiers** — `RESTRICTED_PII_REGEX` is scanned against every
+  tracked file and the PR text. If the secret is unset the job **fails**
+  rather than skipping.
+
+Run locally: `tools/lint-data-classification.py files --show`.

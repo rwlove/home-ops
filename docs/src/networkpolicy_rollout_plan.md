@@ -600,7 +600,7 @@ layered and fails closed:
    in-cluster dependencies. CoreDNS is denied via `egressDeny` (all DNS is
    gluetun DoT through the tunnel); an app that needs cluster names pins
    them with `hostAliases`.
-3. App-level binding where the app supports it (the torrent client is
+3. App-level binding where the app supports it (the download client is
    pinned to `wg0` by an init container on every start).
 
 A tunnel outage drops all internet egress (verified: tunnel down, gluetun

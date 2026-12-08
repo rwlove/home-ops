@@ -1,0 +1,202 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/cronjob-batch-v1.json
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: etcd-snapshot
+spec:
+  # Every 6h, offset 15 minutes from etcd-defrag (0 */6) so the two never
+  # overlap. On demand: kubectl -n kube-system create job --from=cronjob/etcd-snapshot <name>
+  # (docs/src/etcd_snapshots.md).
+  schedule: "15 */6 * * *"
+  concurrencyPolicy: Forbid
+  # Keep a few failed Jobs so the cause is readable; KubeJobFailed also fires
+  # while one is retained.
+  failedJobsHistoryLimit: 3
+  successfulJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 1200
+      backoffLimit: 2
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: etcd-snapshot
+        spec:
+          restartPolicy: Never
+          # hostNetwork: reach the LOCAL etcd member at 127.0.0.1:2379 (same as
+          # etcd-defrag). The Job schedules onto whichever control-plane node
+          # the scheduler picks: no node name is hardcoded, so it follows
+          # control-plane membership changes. A snapshot of any one healthy
+          # member is a full copy of the keyspace.
+          hostNetwork: true
+          dnsPolicy: ClusterFirstWithHostNet
+          automountServiceAccountToken: false
+          securityContext:
+            seccompProfile:
+              type: RuntimeDefault
+          tolerations:
+            - effect: NoSchedule
+              key: node-role.kubernetes.io/control-plane
+            - effect: NoExecute
+              operator: Exists
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: node-role.kubernetes.io/control-plane
+                        operator: Exists
+          initContainers:
+            # 1. Save a snapshot from the local member. Root is required to read
+            #    the etcd client key (0600 root on the host); the key is
+            #    mounted read-only into THIS container only.
+            - name: snapshot
+              image: registry.k8s.io/etcd:3.6.8-0@sha256:397189418d1a00e500c0605ad18d1baf3b541a1004d768448c367e48071622e5
+              command:
+                - etcdctl
+                - --endpoints=https://127.0.0.1:2379
+                - --cacert=/pki/ca.crt
+                - --cert=/pki/client.crt
+                - --key=/pki/client.key
+                - --command-timeout=600s
+                - snapshot
+                - save
+                - /work/etcd.db
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+                runAsUser: 0
+              volumeMounts:
+                - mountPath: /work
+                  name: work
+                - mountPath: /pki/ca.crt
+                  name: ca-crt
+                  readOnly: true
+                - mountPath: /pki/client.crt
+                  name: client-crt
+                  readOnly: true
+                - mountPath: /pki/client.key
+                  name: client-key
+                  readOnly: true
+            # 2. Verify. `snapshot status` prints hash/revision/key-count/size
+            #    (no key material) and fails on a truncated file. It does NOT
+            #    catch in-place corruption, so step 3 also does a full offline
+            #    restore into scratch space: restore checks the sha256 trailer
+            #    that `snapshot save` appends and rebuilds the bbolt DB (both
+            #    behaviours tested locally against a flipped-bytes file). Either
+            #    failing exits non-zero and fails the Job before anything is
+            #    published.
+            - name: verify-status
+              image: registry.k8s.io/etcd:3.6.8-0@sha256:397189418d1a00e500c0605ad18d1baf3b541a1004d768448c367e48071622e5
+              command:
+                - etcdutl
+                - snapshot
+                - status
+                - /work/etcd.db
+                - --write-out=table
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+                runAsUser: 0
+              volumeMounts:
+                - mountPath: /work
+                  name: work
+            # 3. Offline restore into scratch (deleted by the publish step).
+            - name: verify-restore
+              image: registry.k8s.io/etcd:3.6.8-0@sha256:397189418d1a00e500c0605ad18d1baf3b541a1004d768448c367e48071622e5
+              command:
+                - etcdutl
+                - snapshot
+                - restore
+                - /work/etcd.db
+                - --data-dir=/work/restore-check
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+                runAsUser: 0
+              volumeMounts:
+                - mountPath: /work
+                  name: work
+          containers:
+            # 4. Compress, encrypt to the public recipient cert, copy to NFS,
+            #    verify the copy, prune. Runs as root only so it can read the
+            #    root-owned snapshot in the emptyDir; the NFS export is
+            #    root_squash, so writes land as nobody (65534). No host paths
+            #    and no etcd credentials are mounted here.
+            - name: publish
+              image: docker.io/alpine/openssl:3.5.10@sha256:397a274428e17bcddd5c4b3a9d8d7ae8c37fe478ccba90456c4e2354153f86b0
+              command:
+                - /bin/sh
+                - /scripts/snapshot.sh
+              env:
+                - name: KEEP_DAYS
+                  value: "14"
+                - name: MIN_KEEP
+                  value: "8"
+                - name: NODE_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: spec.nodeName
+                - name: TMPDIR
+                  value: /work
+              resources:
+                limits:
+                  memory: 512Mi
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+                runAsUser: 0
+              volumeMounts:
+                - mountPath: /work
+                  name: work
+                - mountPath: /scripts
+                  name: script
+                  readOnly: true
+                - mountPath: /recipient
+                  name: recipient
+                  readOnly: true
+                - mountPath: /snapshots
+                  name: snapshots
+          volumes:
+            # Plaintext snapshot lives only here (node-local, wiped with the pod).
+            - name: work
+              emptyDir:
+                sizeLimit: 3Gi
+            - name: script
+              configMap:
+                name: etcd-snapshot-script
+            - name: recipient
+              secret:
+                secretName: etcd-snapshot
+            - name: snapshots
+              persistentVolumeClaim:
+                claimName: etcd-snapshots-pvc
+            - name: ca-crt
+              hostPath:
+                path: /etc/kubernetes/pki/etcd/ca.crt
+                type: File
+            - name: client-crt
+              hostPath:
+                path: /etc/kubernetes/pki/apiserver-etcd-client.crt
+                type: File
+            - name: client-key
+              hostPath:
+                path: /etc/kubernetes/pki/apiserver-etcd-client.key
+                type: File

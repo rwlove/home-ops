@@ -102,7 +102,9 @@ Do not start until all of these are true:
 
 ## Etcd snapshot
 
-Take from a healthy member (typically the leader; identify with
+Preferred: run the automated off-host job on demand and confirm the file on
+brain (see [etcd snapshots](etcd_snapshots.md)). Manual alternative, taken from
+a healthy member (typically the leader; identify with
 `etcdctl endpoint status --cluster`):
 
 ```sh

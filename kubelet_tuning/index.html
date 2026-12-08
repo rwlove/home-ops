@@ -2799,7 +2799,7 @@ rebuild silently drops the tuning.</p>
 </tr>
 </tbody>
 </table>
-<p>master2 and master3 override the memory reservations (see
+<p>master3 overrides the memory reservations (see
 <a href="#control-plane-override">Control-plane override</a>).</p>
 <p>Applied fleet-wide on 2026-11-22. Before the reservations, 13 CNPG clusters
 had their memory requests lowered (#16341, #16343, #16345) so every node's
@@ -2818,8 +2818,9 @@ poweroff</code>/<code>reboot</code>, an ACPI power button, a UPS client calling
 this way are left behind as <code>Failed</code> with reason <code>Terminated</code>. Their
 controllers replace them, and the pod GC removes the leftovers.</p>
 <h3 id="control-plane-override">Control-plane override<a class="headerlink" href="#control-plane-override" title="Permanent link">&para;</a></h3>
-<p>master2 and master3 are ~10Gi VMs that run only the control plane and
-DaemonSets. With the cluster-wide reservations, their pod memory sat about
+<p>master3 is a ~10Gi VM that runs only the control plane and
+DaemonSets. master2 had the same override while it was a VM and dropped it
+when it moved to bare metal (MS-01, 192.168.4.15). With the cluster-wide reservations, their pod memory sat about
 790Mi above the 500Mi <code>allocatableMemory.available</code> threshold, and every
 kube-apiserver spike evicted kube-vip (about 100 evictions in a day on
 master3, 2026-11-23). Static pods are exempt from eviction, so the
@@ -2908,7 +2909,7 @@ for that node until it has a CA-signed one again. To roll back
    /etc/kubernetes/upgradeconfiguration.yaml</code>. Then it restarts the kubelet
    and prints the resulting reservations. Do not run <code>kubeadm upgrade node</code>
    by hand without that config file. A bare run skips the patches and
-   silently reverts master2 and master3 to the cluster-wide values.</p>
+   silently reverts master3 to the cluster-wide values.</p>
 <p>Restarting the kubelet does not touch running containers. CRI-O and
    containerd are separate daemons, and static pods (etcd, apiserver)
    keep running.

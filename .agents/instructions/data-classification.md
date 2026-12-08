@@ -13,7 +13,7 @@ the tier before you emit. Per HOMELAB-SPEC Layer 5.
   external readers see).
 - **Internal** — Cluster internals, runbooks, decisions. Vault and repo.
   Not external.
-- **Restricted** — Secrets, the arr stack and stash, anything Rob has
+- **Restricted** — Secrets, the media-pull stack and the media-library app, anything Rob has
   flagged restricted. Never summarized, never indexed for retrieval,
   never emitted to remote models.
 
@@ -22,7 +22,7 @@ the tier before you emit. Per HOMELAB-SPEC Layer 5.
 - Secrets — any 1Password reference values, key material, API tokens,
   OIDC client secrets, htpasswd content. If it's behind an
   `ExternalSecret`, the resolved value is restricted.
-- **Do not name the arr stack or stash in PR descriptions, READMEs,
+- **Do not name the media-pull stack apps, the download clients, or the media-library app in PR descriptions, READMEs,
   mdBook output, or any artifact a third party could see** (per
   HOMELAB-SPEC Layer 2 #2). They exist in `kubernetes/apps/media/`
   but narrative artifacts treat them as "the media stack."
@@ -107,6 +107,15 @@ the tier before you emit. Per HOMELAB-SPEC Layer 5.
 `.github/workflows/data-classification-scrub.yaml` is the merge-time gate
 (`tools/lint-data-classification.py`; the weekly audit is only a backstop):
 
+- **The name list is a secret.** The restricted app names are the
+  `RESTRICTED_APP_NAMES` repo secret (`|`- or newline-separated), not text in
+  this repo; the audit skill and this doc describe the category only.
+  Unset = the job **fails**. Locally the list comes from
+  `$DATACLASS_APP_NAMES` or `~/.config/home-ops/data-classification-names`
+  (one per line); with neither, the local hook warns loudly and skips. Add a
+  new restricted app to the secret, the local file, and the Windmill audit's
+  list, never to a file here. (Older git history still carries the previous
+  inline list; history is not rewritten.)
 - **Tracked files** — every tracked text file, except manifests
   (`kubernetes/**` that is not Markdown) and machine config that names
   images (`.github/renovate/**`, the image allowlist). Discuss an app in a

@@ -47,7 +47,7 @@ from weeklies once that's automated; only weekly is implemented today.
   output might be external — better to redact at write time than scrub
   later.
 - Restricted patterns from `data-classification.md` apply: never name
-  the arr stack / stash; never emit secrets.
+  the media-pull stack / media-library app; never emit secrets.
 
 ## What this is NOT
 

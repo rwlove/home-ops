@@ -6,7 +6,8 @@ name: "Docs: Data Classification Scrub"
 # — restricted-tier app names must not appear in narrative artifacts
 # that third parties can see. The logic lives in
 # `tools/lint-data-classification.py` (tests: `tools/test-lint-data-classification.py`);
-# this file owns the name list (below, once) and the wiring.
+# the restricted app-name list is the `RESTRICTED_APP_NAMES` repo secret (never
+# in the repo); this file owns the wiring and the generic protocol words.
 #
 # Jobs:
 #  - scrub: app-name scan of tracked files. Scope = every tracked text file
@@ -40,15 +41,11 @@ concurrency:
 permissions:
   contents: read
 
-# The single definition of the restricted lexicon. `|`-separated plain words,
-# matched case-insensitively and delimited by any non-alphanumeric, so
-# SVC_<APP>_ADDR and <app>-bridge hit. The script reads this block when run
-# locally without these variables.
+# Generic download-protocol words that stand in for the apps (not secret).
+# `|`-separated plain words. The restricted APP names are NOT here: they come
+# from the RESTRICTED_APP_NAMES secret, wired into each scan step below, and
+# the scan fails closed in CI when it is unset.
 env:
-  # Restricted apps per `.agents/instructions/data-classification.md`:
-  # arr stack + stash + download clients.
-  DATACLASS_APP_NAMES: sonarr|radarr|prowlarr|lidarr|recyclarr|suggestarr|soularr|qbittorrent|sabnzbd|slskd|jdownloader|autobrr|stash
-  # Protocol words that stand in for the apps.
   DATACLASS_PROTOCOL_NAMES: torrent|torrents|bittorrent|usenet|nzb|nzbs|soulseek
 
 jobs:
@@ -67,6 +64,9 @@ jobs:
         run: tools/test-lint-data-classification.py
 
       - name: Grep restricted-tier names
+        env:
+          # Secret-backed `|`/newline-separated list; unset = fail (exit 2).
+          DATACLASS_APP_NAMES: ${{ secrets.RESTRICTED_APP_NAMES }}
         run: tools/lint-data-classification.py files
 
       - name: Grep restricted personal identifiers (secret-backed)
@@ -122,6 +122,7 @@ jobs:
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
+          DATACLASS_APP_NAMES: ${{ secrets.RESTRICTED_APP_NAMES }}
           PII_REGEX: ${{ secrets.RESTRICTED_PII_REGEX }}
           COMMITS_FILE: ${{ runner.temp }}/commits.jsonl
         run: tools/lint-data-classification.py pr-text --commits "${COMMITS_FILE}"

@@ -98,8 +98,35 @@ class FilesScan(unittest.TestCase):
     def test_binary_skipped(self):
         self.assertEqual(Repo({"img.png": b"\0\x89fooarr\0"}).run("files").returncode, 0)
 
-    def test_missing_name_list_is_config_error(self):
-        r = Repo({"a.md": "x\n"}).run("files", env={"DATACLASS_APP_NAMES": None, "DATACLASS_PROTOCOL_NAMES": None})
+    def test_unset_list_fails_closed_in_ci(self):
+        r = Repo({"a.md": "x\n"}).run(
+            "files", env={"DATACLASS_APP_NAMES": "", "GITHUB_ACTIONS": "true", "XDG_CONFIG_HOME": "/nonexistent"})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("::error", r.stderr)
+
+    def test_unset_list_warns_and_skips_locally(self):
+        r = Repo({"a.md": "fooarr\n"}).run(
+            "files", env={"DATACLASS_APP_NAMES": "", "XDG_CONFIG_HOME": "/nonexistent"})
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("SKIPPED", r.stderr)
+
+    def test_local_file_source_and_newline_separated(self):
+        with tempfile.TemporaryDirectory() as xdg:
+            d = Path(xdg) / "home-ops"
+            d.mkdir()
+            (d / "data-classification-names").write_text("# c\nfooarr\nbarbox\n")
+            r = Repo({"a.md": "uses BarBox\n"}).run(
+                "files", env={"DATACLASS_APP_NAMES": "", "XDG_CONFIG_HOME": xdg})
+            self.assertEqual(r.returncode, 1)
+
+    def test_newline_separated_env(self):
+        r = Repo({"a.md": "uses barbox\n"}).run("files", env={"DATACLASS_APP_NAMES": "fooarr\nbarbox"})
+        self.assertEqual(r.returncode, 1)
+
+    def test_pr_text_unset_list_fails_closed_in_ci(self):
+        repo = Repo({"a.md": "x\n"})
+        r = repo.run("pr-text", env={"DATACLASS_APP_NAMES": "", "GITHUB_ACTIONS": "true",
+                                     "XDG_CONFIG_HOME": "/nonexistent", "PII_REGEX": "zz"})
         self.assertEqual(r.returncode, 2)
 
 

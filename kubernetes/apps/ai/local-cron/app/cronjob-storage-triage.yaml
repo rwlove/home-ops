@@ -92,6 +92,13 @@ spec:
                   value: storage triage
                 - name: LONGHORN_VERIFY_BACKUPS
                   value: "true"
+                # Runner computes Longhorn backup recency and appends a short
+                # table to the prompt (resources/longhorn_digest.py) so the
+                # agent never lists all Backup CRs (~156 KB) -- that listing
+                # plus the cluster-wide pod/API-resource dumps overflowed the
+                # model's 131072-token window (TRIAGE_RESULT=overflow).
+                - name: LONGHORN_BACKUP_DIGEST
+                  value: "true"
                 - name: BUDGET_SECONDS
                   value: "800"
                 # Internal FQDN suffix scrubbed from outgoing mail (resources/scrub.py).
@@ -111,20 +118,28 @@ spec:
                   value: >-
                     Using your read-only tools, sweep the cluster for
                     storage-durability risks: Longhorn volumes with a stale
-                    lastBackupAt vs their schedule, CNPG clusters whose Barman WAL
+                    backup (a computed recency table is appended below this
+                    prompt -- use it, do not re-derive it), CNPG clusters whose Barman WAL
                     archiving is falling behind, PVCs near capacity, and orphaned
                     volumes. Triage the notable ones: for each, say whether it is
                     a real gap or a schedule/timezone artifact, the likely cause,
                     and the single next step you would propose (name the backup
                     precondition for any destructive fix).
+                    KEEP TOOL OUTPUT SMALL -- your context window is finite and
+                    a sweep that overflows it is dropped entirely. Never list
+                    all pods, all Backup CRs, all Volumes, or the API resource
+                    catalogue cluster-wide. Query narrowly: a named resource,
+                    one namespace, or a label/field selector (for example
+                    pods with a status.phase!=Running field selector, PVCs of
+                    one namespace, one CNPG cluster's ScheduledBackup).
                     A detached Longhorn volume with no pod owner is NOT
                     automatically a zombie, and a missing PV/PVC is NOT
                     automatically an orphan. For ANY detached or unbound
                     Longhorn volume, check backup recency FIRST -- before
-                    reasoning about its PV/PVC at all: read the Volume's own
-                    status.lastBackupAt (or its most recent completed Backup
-                    CR) against roughly 1.5x its owning RecurringJob's cron
-                    interval. Longhorn's recurring jobs attach/run/detach a
+                    reasoning about its PV/PVC at all: look it up in the
+                    appended recency table (the Volume's own lastBackupAt
+                    against roughly 1.5x its owning RecurringJob's cron
+                    interval). Longhorn's recurring jobs attach/run/detach a
                     volume by its OWN Volume CR and recurring-job-group
                     label -- they need no bound PVC or surviving PV object
                     to run, so "no PVC to auto-attach" is not evidence by

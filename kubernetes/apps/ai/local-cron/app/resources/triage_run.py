@@ -67,6 +67,7 @@ import a2a_client
 import cilium_verify
 import ha_verify
 import infra_verify
+import longhorn_digest
 import longhorn_verify
 import memory_mcp_client
 import observability_verify
@@ -628,6 +629,10 @@ def notify_email(subject, body):
 
 def main():
     base = (os.environ.get("PROMPT_OVERRIDE") or os.environ["PROMPT"]).strip()
+    # Opt-in (storage-triage): hand the agent a runner-computed Longhorn backup
+    # recency table instead of letting it list every Backup CR into its context.
+    if os.environ.get("LONGHORN_BACKUP_DIGEST") == "true":
+        base += "\n\n" + longhorn_digest.digest_text(log=log)
     day = datetime.date.today().isoformat()
     # Transient recheck (resources/recheck.py) is opt-in per cron. Off, the
     # contract and the gate are exactly as before.

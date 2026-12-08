@@ -486,23 +486,60 @@ data:
                 Check which controller: ssh root@{{ $labels.hostname }} journalctl -k -b | grep -i nvme
                 and the SMART alerts (SmartDeviceDisappeared, smartctl_*) for the same host.
 
-          # The three rules above only work while beast's journal reaches Loki.
-          # If shipping stops they go silent, so alert on the silence itself.
-          # absent_over_time with the exact selector yields a series only when
-          # nothing matched; `node` is set statically so the beast window silence
-          # (which reboots beast and stops shipping) covers it.
-          - alert: BeastJournalNotShipped
+          # The four rules above only work while a host's journal reaches Loki.
+          # If shipping stops they go silent, so alert on the silence itself,
+          # per host. The left side is the static fleet list (every k8s node via
+          # the vector-agent journald source, plus beast, brain and
+          # security-storage via their host vector); the right side is the hosts
+          # that logged anything in the last hour (FQDN folded to the short
+          # name). `unless` leaves exactly the hosts with no lines. 1h window +
+          # `for: 15m` rides out a vector restart or a quiet node (the quietest
+          # host, master1, still logs >= 20 lines/h). `node` is set from the
+          # hostname so a node maintenance silence (node=~"(...)(\..*)?")
+          # covers the reboot that stops shipping.
+          #
+          # Keep the list in step with the cluster: a new or renamed node is
+          # invisible to this rule until it is added here (docs/src/observability_runbook.md).
+          - alert: HostJournalNotShipped
             expr: |
-              absent_over_time({hostname=~"beast.*"}[30m])
+              label_replace(
+                (
+                  label_replace(vector(1), "hostname", "master1", "", "")
+                  or label_replace(vector(1), "hostname", "master2", "", "")
+                  or label_replace(vector(1), "hostname", "master3", "", "")
+                  or label_replace(vector(1), "hostname", "worker1", "", "")
+                  or label_replace(vector(1), "hostname", "worker2", "", "")
+                  or label_replace(vector(1), "hostname", "worker3", "", "")
+                  or label_replace(vector(1), "hostname", "worker5", "", "")
+                  or label_replace(vector(1), "hostname", "worker6", "", "")
+                  or label_replace(vector(1), "hostname", "worker7", "", "")
+                  or label_replace(vector(1), "hostname", "worker8", "", "")
+                  or label_replace(vector(1), "hostname", "spark", "", "")
+                  or label_replace(vector(1), "hostname", "beast", "", "")
+                  or label_replace(vector(1), "hostname", "brain", "", "")
+                  or label_replace(vector(1), "hostname", "security-storage", "", "")
+                )
+                unless on (hostname)
+                label_replace(
+                  sum by (hostname) (count_over_time({hostname=~".+"}[1h])),
+                  "hostname", "$1", "hostname", "([^.]+)(\\..*)?"
+                ),
+                "node", "$1", "hostname", "(.*)"
+              )
             for: 15m
             labels:
               severity: warning
               category: logs
-              node: beast
             annotations:
-              summary: "No journal lines from beast reaching Loki for 30m"
+              summary: "No journal lines from {{ $labels.hostname }} reaching Loki for 1h"
               description: >-
-                The Loki hardware-error rules for beast (PCIe AER, machine check,
-                NVMe) cannot fire while its journal is not shipped. Check the vector
-                journald aggregator and `systemctl status vector` on beast. Expected
-                during a beast maintenance window (silenced by the window).
+                The Loki hardware-error rules (PCIe AER, machine check, NVMe)
+                cannot fire for {{ $labels.hostname }} while its journal is not
+                shipped. k8s node: check the vector-agent pod on it
+                (`kubectl -n observability get pod -l app.kubernetes.io/name=vector-agent -o wide`)
+                and the vector_component_errors_total / discarded counters for
+                component_id journald_source|journald_throttle|journald. Non-k8s
+                host (beast, brain, security-storage): `systemctl status vector`
+                on the host and the vector-aggregator journald listener (:6002).
+                Expected during that host's maintenance window (silenced by the
+                node label).

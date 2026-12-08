@@ -68,6 +68,16 @@ git diff origin/main...HEAD \
   || echo "OK: no obvious credentials in diff"
 ```
 
+## Check 5 — The CI scan, locally
+
+```bash
+tools/lint-data-classification.py files --show
+```
+
+Same logic and name list as the `Docs: Data Classification Scrub` workflow
+(whole tree minus manifests; also catches `SVC_<APP>_ADDR`-style identifiers
+and protocol words). The PR title/body/commit gate runs in CI only.
+
 ## Interpreting results
 
 | Output | Action |

@@ -4,23 +4,34 @@ name: "Docs: Data Classification Scrub"
 
 # Per `.agents/instructions/data-classification.md` (HOMELAB-SPEC Inv 2)
 # — restricted-tier app names must not appear in narrative artifacts
-# that third parties can see. This job greps for them and fails the PR
-# if any leak through.
+# that third parties can see. The logic lives in
+# `tools/lint-data-classification.py` (tests: `tools/test-lint-data-classification.py`);
+# this file owns the name list (below, once) and the wiring.
 #
-# Exceptions:
-#  - `.agents/instructions/data-classification.md` — defines the
-#    convention by naming the categories.
-#  - `.agents/skills/historian.md` — cites the convention by name.
-#  - `.agents/skills/data-classification-audit.md` — implements the
-#    audit skill; contains the restricted names as grep patterns.
-#  - `docs/src/audit/**` — historical audit artifacts, frozen
-#    (replaced going forward by the convention).
+# Jobs:
+#  - scrub: app-name scan of tracked files. Scope = every tracked text file
+#    except manifests (`kubernetes/**` that is not Markdown) and machine
+#    config naming images (`.github/renovate/**`, the image allowlist).
+#    Manifest paths are exempt by convention; narrative belongs in a manifest
+#    comment. Also scans tracked files for the personal identifiers in the
+#    `RESTRICTED_PII_REGEX` secret, and FAILS if that secret is unset.
+#  - scrub-pr-text: the merge-time gate. Scans the PR title, body and every
+#    commit message (a squash merge copies the title and the commit list into
+#    main). Runs on `edited` so a fixed body re-checks. The weekly audit is
+#    only a backstop for what slips past this.
+#
+# Exceptions (files): see EXEMPT_FILES in the script. Unchanged from before:
+#  `.agents/instructions/data-classification.md`, `.agents/skills/historian.md`,
+#  `.agents/skills/data-classification-audit.md`, `docs/src/audit/**` (frozen).
 
 on:
   workflow_dispatch:
   pull_request:
     branches:
       - main
+    # `edited` re-runs the PR-text gate after a title/body fix; the default
+    # types (opened, synchronize, reopened) cover pushes.
+    types: [opened, synchronize, reopened, edited]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.number || github.ref }}
@@ -28,6 +39,17 @@ concurrency:
 
 permissions:
   contents: read
+
+# The single definition of the restricted lexicon. `|`-separated plain words,
+# matched case-insensitively and delimited by any non-alphanumeric, so
+# SVC_<APP>_ADDR and <app>-bridge hit. The script reads this block when run
+# locally without these variables.
+env:
+  # Restricted apps per `.agents/instructions/data-classification.md`:
+  # arr stack + stash + download clients.
+  DATACLASS_APP_NAMES: sonarr|radarr|prowlarr|lidarr|recyclarr|suggestarr|soularr|qbittorrent|sabnzbd|slskd|jdownloader|autobrr|stash
+  # Protocol words that stand in for the apps.
+  DATACLASS_PROTOCOL_NAMES: torrent|torrents|bittorrent|usenet|nzb|nzbs|soulseek
 
 jobs:
   scrub:
@@ -41,69 +63,69 @@ jobs:
           persist-credentials: false
           fetch-depth: 1
 
-      - name: Grep restricted-tier names
-        run: |
-          set -euo pipefail
-          # Restricted apps per `.agents/instructions/data-classification.md`:
-          # arr stack + stash + download clients.
-          PATTERN='\bsonarr\b|\bradarr\b|\bprowlarr\b|\blidarr\b|\brecyclarr\b|\bsuggestarr\b|\bsoularr\b|\bqbittorrent\b|\bsabnzbd\b|\bslskd\b|\bjdownloader\b|\bautobrr\b|\bstash\b'
+      - name: Test the scan logic
+        run: tools/test-lint-data-classification.py
 
-          # Scope: every .md file in the repo, with exceptions.
-          # `git grep` respects .gitignore + ls-files semantics. The
-          # exception list lives below.
-          if git grep -nEi "${PATTERN}" -- '*.md' \
-              ':!.agents/instructions/data-classification.md' \
-              ':!.agents/skills/historian.md' \
-              ':!.agents/skills/data-classification-audit.md' \
-              ':!docs/src/audit/**'; then
-            echo
-            echo "❌ Restricted-tier names found in narrative artifacts."
-            echo "Per HOMELAB-SPEC Inv 2 +"
-            echo "  .agents/instructions/data-classification.md,"
-            echo "rewrite using the neutral category descriptors:"
-            echo "  - media-pull-stack (apps + download clients)"
-            echo "  - media-library-app"
-            echo
-            echo "If the match is in a manifest path (kubernetes/apps/..."
-            echo "directory or filename), this scrub does not apply — the"
-            echo "manifests themselves are exempt by the convention. Move"
-            echo "narrative content out of the .md and into a comment in"
-            echo "the manifest if you need to discuss the app."
-            exit 1
-          fi
-          echo "✅ No restricted-tier names found in narrative artifacts."
+      - name: Grep restricted-tier names
+        run: tools/lint-data-classification.py files
 
       - name: Grep restricted personal identifiers (secret-backed)
         env:
+          # Personal identifiers (home street address, household names) are
+          # Restricted and must not appear in ANY tracked file: no manifest
+          # exemption. The pattern lives in this repo secret (a
+          # case-insensitive ERE), never in the repo. UNSET = FAIL: a silent
+          # skip made the gate invisible when the secret went missing. Cost:
+          # runs that GitHub withholds secrets from (fork PRs) cannot pass;
+          # this repo takes no fork PRs, and re-pushing the branch to the
+          # repo is the fix.
           PII_REGEX: ${{ secrets.RESTRICTED_PII_REGEX }}
+        run: tools/lint-data-classification.py pii-files
+
+  scrub-pr-text:
+    name: Scan PR title, body and commit messages
+    if: github.event_name == 'pull_request'
+    # Renovate PR titles/bodies are machine-generated dependency metadata; the
+    # accepted exception in `.agents/instructions/data-classification.md`.
+    # `user.login` of a GitHub App is not claimable by a human account.
+    # The guard is per step, not per job, so the job always reports and a
+    # skipped scan is visible in the log.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout
+        if: github.event.pull_request.user.login != 'lovenet-renovate-operator[bot]'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      # The event payload is attacker-controlled text. It reaches the script
+      # only through `env:` (never interpolated into `run:`), so it is data.
+      - name: Fetch commit messages
+        if: github.event.pull_request.user.login != 'lovenet-renovate-operator[bot]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          # Personal identifiers — the home street address and household
-          # member names — are Restricted (HOMELAB-SPEC Layer 2 #1 / Layer 5)
-          # and must not appear in ANY tracked file in this PUBLIC repo:
-          # manifest, agent prompt, doc, comment, or path. Unlike the
-          # app-name scan above there is NO manifest exemption — there is no
-          # legitimate reason for this PII to be in the tree at all.
-          #
-          # The match pattern lives in the `RESTRICTED_PII_REGEX` repo secret
-          # (a case-insensitive ERE, e.g. the address + first names), so the
-          # values are NEVER committed to this public repo. Set/extend it at
-          # Settings → Secrets and variables → Actions. If unset, this scan
-          # is skipped (so the job can't be weaponised by an empty secret).
-          if [ -z "${PII_REGEX:-}" ]; then
-            echo "⚠️  RESTRICTED_PII_REGEX secret not set — PII scan skipped."
-            echo "    Set it to enforce the home-address / household-name check."
-            exit 0
-          fi
-          # Scan every tracked file in HEAD (no path filter). git grep exits
-          # 1 on no-match (the good case), 0 on a match (the leak → fail).
-          if git grep -nEi "${PII_REGEX}"; then
-            echo
-            echo "❌ Restricted personal identifier found in a tracked file."
-            echo "Home address / household names are Restricted and must not"
-            echo "appear anywhere in this public repo. Use a generic"
-            echo "descriptor ('his home', 'the household user') and fetch the"
-            echo "specifics at runtime via tools — never inline."
-            exit 1
-          fi
-          echo "✅ No restricted personal identifiers found."
+          # One JSON-encoded message per line; --paginate walks >30 commits.
+          gh api "repos/${REPO}/pulls/${PR_NUMBER}/commits" --paginate \
+            --jq '.[].commit.message | @json' > "${RUNNER_TEMP}/commits.jsonl"
+
+      - name: Scan PR text
+        if: github.event.pull_request.user.login != 'lovenet-renovate-operator[bot]'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PII_REGEX: ${{ secrets.RESTRICTED_PII_REGEX }}
+          COMMITS_FILE: ${{ runner.temp }}/commits.jsonl
+        run: tools/lint-data-classification.py pr-text --commits "${COMMITS_FILE}"
+
+      - name: Skipped (dependency-bot PR)
+        if: github.event.pull_request.user.login == 'lovenet-renovate-operator[bot]'
+        run: echo "Renovate PR text is machine-generated dependency metadata (accepted exception); not scanned."

@@ -1,0 +1,38 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  labels:
+    prometheus: k8s
+    role: alert-rules
+  name: node-hardware-errors-rules
+spec:
+  groups:
+    - name: node-hardware-errors.rules
+      rules:
+        # ECC memory errors the memory controller could NOT correct. The
+        # kernel EDAC driver bumps node_edac_uncorrectable_errors_total per
+        # memory controller (beast and master2 expose it; every controller
+        # reads 0 as of 2026-12-08). Any increment means a failing DIMM.
+        # Correctable counts are deliberately not alerted: a trickle of
+        # those is normal ECC working, and there is no baseline to set a rate
+        # from yet.
+        #
+        # `increase()` over 6h, not `> 0` on the raw counter: the counter
+        # only resets on reboot, so a raw `> 0` would page every 6h until the
+        # host is rebooted. This fires for the 6h after an event (one or two
+        # pages) and then clears, while the node log (EDAC / MCE lines) keeps
+        # the detail. `increase()` also survives a reboot reset. The `instance`
+        # label (`beast.<domain>:9100`) matches the beast maintenance silence.
+        - alert: HostEdacUncorrectableErrors
+          expr: |
+            max by (instance, controller) (
+              increase(node_edac_uncorrectable_errors_total[6h])
+            ) > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: Uncorrectable ECC memory error on {{ $labels.instance }} (memory controller {{ $labels.controller }})
+            description: "{{ $value | humanize }} uncorrectable memory error(s) on memory controller {{ $labels.controller }} in the last 6h. A DIMM is failing. On the host run `journalctl -k | grep -iE 'EDAC|mce|Hardware Error'` and `edac-util -v` (or read /sys/devices/system/edac/mc/mc{{ $labels.controller }}/) to find the DIMM, then check the iDRAC SEL. Do not wait for the next reboot to clear it."

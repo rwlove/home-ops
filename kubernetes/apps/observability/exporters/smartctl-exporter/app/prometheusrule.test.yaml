@@ -86,8 +86,10 @@ tests:
             exp_annotations:
               summary: "Device sda on instance brain has used 85% of its rated write endurance."
   # Disappeared: h1 sda vanishes with its exporter up and fires. sdb -> sdc
-  # rename (same serial), h2 going down with its exporter, and a detached
-  # virtual disk all stay silent.
+  # rename (same serial), h2 going down with its exporter, a detached
+  # virtual disk, and a drive that moved from host h3 to worker w8 (same
+  # serial, different instance) all stay silent. h3's nvme2 never reappears
+  # anywhere and fires.
   - interval: 1m
     input_series:
       - series: 'up{job="smartctl-exporter",instance="h1"}'
@@ -104,6 +106,17 @@ tests:
         values: "1x60 _x200"
       - series: 'smartctl_device{job="smartctl-exporter",instance="h1",device="sdg",model_name="IET VIRTUAL-DISK",serial_number="V1"}'
         values: "1x60 _x200"
+      # Moved between hosts: nv1 leaves host h3 (exporter stays up) and appears
+      # under worker w8 with the same serial -> silent. nv2 leaves h3 and is
+      # never seen again -> fires.
+      - series: 'up{job="smartctl-exporter",instance="h3"}'
+        values: "1x260"
+      - series: 'smartctl_device{job="smartctl-exporter",instance="h3",device="nvme3",model_name="WD Blue SN570 1TB",serial_number="N1"}'
+        values: "1x60 _x200"
+      - series: 'smartctl_device{job="smartctl-exporter",instance="w8",device="nvme0",model_name="WD Blue SN570 1TB",serial_number="N1"}'
+        values: "_x70 1x190"
+      - series: 'smartctl_device{job="smartctl-exporter",instance="h3",device="nvme2",model_name="WD Blue SN570 1TB",serial_number="N2"}'
+        values: "1x60 _x200"
     alert_rule_test:
       - eval_time: 130m
         alertname: SmartDeviceDisappeared
@@ -119,6 +132,14 @@ tests:
               serial_number: S1
             exp_annotations:
               summary: "Drive sda (Samsung SSD 870 EVO 1TB) on h1 stopped reporting SMART data 1h+ ago while its exporter is up. It may have failed or dropped off the bus."
+          - exp_labels:
+              severity: warning
+              instance: h3
+              device: nvme2
+              model_name: WD Blue SN570 1TB
+              serial_number: N2
+            exp_annotations:
+              summary: "Drive nvme2 (WD Blue SN570 1TB) on h3 stopped reporting SMART data 1h+ ago while its exporter is up. It may have failed or dropped off the bus."
   # NVMe temperature. Limits: A WCTEMP 86 (warn 78 / crit 84), B WCTEMP 80
   # (warn 72 / crit 78), C no op limit but CCTEMP 87 (limit 86), D no limits
   # at all (fallback 80). Hourly samples: pending on the first hot eval, fires

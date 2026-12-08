@@ -201,6 +201,14 @@ spec:
         # Fires when a drive seen in the last 3d is gone for 1h while its
         # host's exporter is up. Keyed on serial so a reboot that renames
         # sdX doesn't fire; a dead host is TargetDown's job, not this one.
+        # The `unless on (serial_number)` carries no `instance`, so a serial
+        # that reappears on ANY instance also stays quiet: a drive moved
+        # between hosts is not an incident. Case in point, a beast NVMe handed
+        # from the host (its off-cluster exporter) to a worker VM (the
+        # DaemonSet pod inside the guest) drops off the host's scrape while
+        # the host is up, and reappears under the worker's instance label.
+        # If the guest never sees it, the 1h `for` runs out and this fires,
+        # which is the failed-passthrough case worth knowing about.
         # Virtual (iSCSI) disks attach and detach as volumes move, so they
         # are excluded. A drive removed on purpose fires for up to 3d;
         # silence it.

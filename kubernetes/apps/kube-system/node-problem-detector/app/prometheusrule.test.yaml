@@ -1,0 +1,37 @@
+---
+# promtool unit test for prometheusrule.yaml (NodeNvmeControllerFault).
+# Not a Kubernetes manifest: deliberately absent from kustomization.yaml.
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # worker5: condition latches true at 2m -> fires after the 5m for.
+  # worker6: condition false -> silent.
+  # worker7: true for only 3m (NPD restart clears it) -> silent.
+  - interval: 1m
+    input_series:
+      - series: 'kube_node_status_condition{condition="NvmeControllerFault",status="true",node="worker5"}'
+        values: "0x2 1x30"
+      - series: 'kube_node_status_condition{condition="NvmeControllerFault",status="true",node="worker6"}'
+        values: "0x30"
+      - series: 'kube_node_status_condition{condition="NvmeControllerFault",status="true",node="worker7"}'
+        values: "0x2 1x3 0x25"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: NodeNvmeControllerFault
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: NodeNvmeControllerFault
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: worker5
+              condition: NvmeControllerFault
+              status: "true"
+            exp_annotations:
+              summary: Node worker5 logged an NVMe controller fault
+              description: "Node worker5 has the NvmeControllerFault condition\nlatched True (NPD reason: NvmeControllerFault): the kernel logged an\nNVMe controller that is down, not ready, disabled after a failed\nreset, or removed after a probe failure. For a passthrough drive this\nusually means it dropped off the PCIe bus. Check `dmesg | grep -i nvme`\non the node, the Ceph OSD or Longhorn disk on it, and the host\n(beast) kernel log for AER/DPC. The condition clears when the NPD pod\nrestarts or the node reboots."

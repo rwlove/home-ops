@@ -1,0 +1,194 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: longhorn-health-rules
+spec:
+  groups:
+    # Longhorn's only alert before 2026-12-08 was LonghornVolumeBackupStale
+    # (prometheus-rule.yaml), so a degraded or faulted volume, a lost disk or a
+    # dead node were invisible until an app broke. Shapes follow Longhorn's own
+    # example rules, "Longhorn Alert Rule Examples"
+    # (https://longhorn.io/docs/1.10.0/monitoring/alert-rules-example/), with
+    # three deliberate departures, each measured on the live cluster
+    # (Longhorn v1.13.0, 2026-12-08):
+    #
+    # 1. Volume metrics are one-hot, not numeric. The upstream example
+    #    (`longhorn_volume_robustness == 3` / `== 2`) assumes the older
+    #    encoding (0 unknown, 1 healthy, 2 degraded, 3 faulted). In v1.13 the
+    #    metric carries a `state` label and is 1 only for the current state
+    #    (longhorn-manager metrics_collector/volume_collector.go,
+    #    collectVolumeRobustness), so the upstream expressions would never
+    #    fire. Verified: sum by (state) is 42 healthy, 4 unknown, 0 degraded,
+    #    0 faulted.
+    # 2. Upstream LonghornNodeDown (`node_count_total - count(ready == 1) > 0`)
+    #    fires permanently here: node_count_total is 10 but only 9 managers
+    #    report, because spark is a Longhorn Node (scheduling disabled) that
+    #    runs no manager. LonghornNodeDown below counts against the manager
+    #    DaemonSet's desired count instead.
+    # 3. Beast maintenance. A beast window shuts down worker5-8 and master3
+    #    for hours (docs/src/beast_maintenance.md). The ansible tooling
+    #    silences `node=~"(...)(\..*)?"` or `instance=~"(...)(\..*)?(:port)?"`
+    #    and sets the replica-replenishment wait past the window, so volumes
+    #    stay degraded rather than rebuild. Longhorn's `instance` label is the
+    #    manager pod IP, so only the `node` label can match a silence: the
+    #    disk rules carry it (the node the disk is on) and are silenced. The
+    #    volume rules' `node` is the node the volume is ATTACHED to, usually
+    #    not a beast VM, so they are NOT silenced and instead suppress
+    #    themselves while any k8s node is, or in the last 8h was, NotReady
+    #    (the 8h tail covers the rebuild after the node returns). The k8s
+    #    node-down alerts (KubeNodeNotReady) own "a node is gone"; these own
+    #    "storage is unhealthy with every node up". A degraded volume
+    #    that is still degraded after 24h pages regardless
+    #    (LonghornVolumeDegradedPersistent), so suppression can never mute a
+    #    stuck replica for longer than a day.
+    #
+    # All severities fall through to the default Pushover route; criticals
+    # also go to the agent-bridge enrichment (alertmanagerconfig.yaml).
+    - name: longhorn-health.rules
+      rules:
+        # Faulted = no healthy replica: the volume is down and I/O fails.
+        # 15m `for` rides out the attach/detach churn of a node drain: during
+        # the 2026-12-08 beast window one volume flipped to faulted ~20 times,
+        # the longest run 10m, and another flipped for 5m in the 2026-12-06
+        # network outage (14d replay, nothing else faulted).
+        - alert: LonghornVolumeFaulted
+          annotations:
+            description: >-
+              Longhorn volume {{ $labels.volume }} (pvc {{ $labels.pvc_namespace }}/{{ $labels.pvc }})
+              has been faulted for 15m: it has no healthy replica, so the workload
+              using it cannot read or write. Check the replicas
+              (`kubectl -n longhorn-system get replicas.longhorn.io -l longhornvolume={{ $labels.volume }}`),
+              the disks and nodes hosting them (LonghornDiskNotReady, LonghornNodeDown),
+              and salvage from a replica before deleting anything.
+            summary: Longhorn volume {{ $labels.volume }} is faulted.
+          expr: |
+            longhorn_volume_robustness{state="faulted"} == 1
+          for: 15m
+          labels:
+            severity: critical
+        # Degraded = fewer healthy replicas than configured; data is still
+        # served. Self-heals by rebuild in minutes on a healthy cluster, so
+        # 1h of degraded with every node up means a rebuild is stuck.
+        - alert: LonghornVolumeDegraded
+          annotations:
+            description: >-
+              Longhorn volume {{ $labels.volume }} (pvc {{ $labels.pvc_namespace }}/{{ $labels.pvc }})
+              has been degraded for 1h with every Kubernetes node Ready, so a replica
+              rebuild is stuck or has no node/disk to land on. Check
+              `kubectl -n longhorn-system get replicas.longhorn.io -l longhornvolume={{ $labels.volume }}`,
+              free space on the disks (LonghornDiskUnschedulable) and the
+              replica-replenishment settings. Suppressed while any node is, or in the
+              last 8h was, NotReady (planned maintenance); the 24h rule below still fires.
+            summary: Longhorn volume {{ $labels.volume }} is degraded.
+          expr: |
+            longhorn_volume_robustness{state="degraded"} == 1
+            unless on ()
+            (count(min_over_time(kube_node_status_condition{condition="Ready",status="true"}[8h]) == 0) > 0)
+          for: 1h
+          labels:
+            severity: warning
+        # The un-suppressed backstop for the rule above: nothing is
+        # allowed to stay degraded for a day, maintenance or not.
+        - alert: LonghornVolumeDegradedPersistent
+          annotations:
+            description: >-
+              Longhorn volume {{ $labels.volume }} (pvc {{ $labels.pvc_namespace }}/{{ $labels.pvc }})
+              has been degraded for 24h. Unlike LonghornVolumeDegraded this is not
+              suppressed during node outages: either a node has been down for a day
+              or a rebuild is stuck. Check the replicas and the disks hosting them.
+            summary: Longhorn volume {{ $labels.volume }} has been degraded for 24h.
+          expr: |
+            longhorn_volume_robustness{state="degraded"} == 1
+          for: 24h
+          labels:
+            severity: warning
+        # Longhorn's own view of its nodes. Reports only from a live manager,
+        # so a node that is gone shows up as LonghornNodeDown, not here.
+        - alert: LonghornNodeNotReady
+          annotations:
+            description: >-
+              Longhorn reports node {{ $labels.node }} as not Ready (reason
+              {{ $labels.condition_reason }}) for 10m while its manager is still up. Replicas on
+              the node are unavailable. See `kubectl -n longhorn-system get nodes.longhorn.io {{ $labels.node }} -o yaml`.
+            summary: Longhorn node {{ $labels.node }} is not ready.
+          expr: |
+            longhorn_node_status{condition="ready"} == 0
+          for: 10m
+          labels:
+            severity: critical
+        # A Longhorn manager that stopped reporting while Kubernetes still
+        # thinks its node is Ready. Counts against the manager DaemonSet's
+        # desired number (9), not Longhorn's node count (10, because the
+        # scheduling-disabled spark node runs no manager). `or on() vector(0)`
+        # keeps the rule alive if EVERY manager stops reporting. Self-suppresses
+        # while any k8s node is or recently was NotReady, because a drained or
+        # shut-down node takes its manager with it and KubeNodeNotReady owns that.
+        - alert: LonghornNodeDown
+          annotations:
+            description: >-
+              {{ $value | printf "%.0f" }} Longhorn manager(s) are not reporting a Ready node for
+              15m, although every Kubernetes node is Ready. Replicas on those nodes are
+              unreachable. Compare `kubectl -n longhorn-system get pods -l app=longhorn-manager -o wide`
+              with `kubectl -n longhorn-system get nodes.longhorn.io`.
+            summary: A Longhorn manager is down on a Ready node.
+          expr: |
+            (
+              max(kube_daemonset_status_desired_number_scheduled{namespace="longhorn-system",daemonset="longhorn-manager"})
+              - on () (count(longhorn_node_status{condition="ready"} == 1) or on () vector(0))
+            ) > 0
+            unless on ()
+            (count(min_over_time(kube_node_status_condition{condition="Ready",status="true"}[8h]) == 0) > 0)
+          for: 15m
+          labels:
+            severity: critical
+        # A disk that is gone or unmountable (for example an NVMe that fell
+        # off the PCIe bus). `node` is the node it sits on, so the beast
+        # window silence matches. 10m covers the manager's disk re-check after
+        # a VM boot.
+        - alert: LonghornDiskNotReady
+          annotations:
+            description: >-
+              Longhorn disk {{ $labels.disk }} on {{ $labels.node }} has not been ready for 10m
+              (reason {{ $labels.condition_reason }}). Its replicas are unavailable and no new ones
+              can land there. Check the device in the node's kernel log and
+              `kubectl -n longhorn-system get nodes.longhorn.io {{ $labels.node }} -o yaml`.
+            summary: Longhorn disk {{ $labels.disk }} on {{ $labels.node }} is not ready.
+          expr: |
+            longhorn_disk_status{condition="ready"} == 0
+          for: 10m
+          labels:
+            severity: critical
+        # Ready but refusing new replicas: out of schedulable space (below
+        # the minimal-available-percentage) or over its over-provisioning limit.
+        - alert: LonghornDiskUnschedulable
+          annotations:
+            description: >-
+              Longhorn disk {{ $labels.disk }} on {{ $labels.node }} has been unschedulable for 30m
+              (reason {{ $labels.condition_reason }}): Longhorn will not place new replicas on it,
+              so a degraded volume may be unable to rebuild. Usually the disk is nearly full;
+              check `kubectl -n longhorn-system get nodes.longhorn.io {{ $labels.node }} -o yaml`.
+            summary: Longhorn disk {{ $labels.disk }} on {{ $labels.node }} is unschedulable.
+          expr: |
+            longhorn_disk_status{condition="schedulable"} == 0
+          for: 30m
+          labels:
+            severity: warning
+        # Longhorn's own SMART-derived verdict for the disk (1 = healthy,
+        # 0 = unhealthy; longhorn-manager disk_collector.go). The
+        # smartctl-exporter rules watch the drive directly; this is the
+        # same signal from the storage layer's side, for disks the
+        # exporter does not reach.
+        - alert: LonghornDiskUnhealthy
+          annotations:
+            description: >-
+              Longhorn reports disk {{ $labels.disk }} on {{ $labels.node }} as unhealthy (SMART
+              health check not passed) for 30m. Cross-check the smartctl-exporter alerts for
+              the same node and plan to move its replicas off.
+            summary: Longhorn disk {{ $labels.disk }} on {{ $labels.node }} is unhealthy.
+          expr: |
+            longhorn_disk_health == 0
+          for: 30m
+          labels:
+            severity: warning

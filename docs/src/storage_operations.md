@@ -134,6 +134,10 @@ A healthy volume reports `state: attached` and `robustness: healthy`.
 an outage by itself, but a SPOF until it clears. `faulted` needs
 investigation before it becomes data loss.
 
+These states are alerted (`LonghornVolumeFaulted`, `LonghornVolumeDegraded`,
+`LonghornVolumeDegradedPersistent`, plus node and disk alerts); see
+[hardware and storage health alerts](observability_runbook.md#hardware-and-storage-health-alerts).
+
 ```bash
 # Backup target reachability
 kubectl -n longhorn-system get backuptarget default

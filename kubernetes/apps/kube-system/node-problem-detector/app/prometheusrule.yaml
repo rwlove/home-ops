@@ -91,3 +91,39 @@ spec:
           for: 15m
           labels:
             severity: critical
+    - name: node-problem-detector.nvme
+      rules:
+        # NvmeControllerFault is an NPD *permanent* condition (helmrelease.yaml,
+        # kernel-monitor-local.json): it latches on a controller that is down,
+        # not ready, disabled after a failed reset, or removed after a probe
+        # failure, and stays True until the NPD pod restarts or the node
+        # reboots. Added 2026-12-08 for the worker VMs that own the slot-4
+        # passthrough NVMe drives (worker5-8). Their journals are not in Loki,
+        # so this is the only worker-side signal for a drive that fell off the
+        # bus; the host side is HostNvmeControllerError / HostPcieUncorrectableError
+        # in the Loki ruler. Individual I/O timeouts only emit a NvmeIoTimeout
+        # event (temporary) and do not latch.
+        #
+        # Routed to the non-paging `email` receiver (alertmanagerconfig.yaml),
+        # same as NodeXfsShutdown, because a latch can sit True for days: a
+        # repeating page for an already-triaged latch is the flood half of the
+        # tradeoff. Drive loss that matters will also fire the paging
+        # SmartDeviceDisappeared and the Ceph/Longhorn alerts. The beast window
+        # silence matches the `node` label.
+        - alert: NodeNvmeControllerFault
+          annotations:
+            description: |-
+              Node {{ $labels.node }} has the NvmeControllerFault condition
+              latched True (NPD reason: NvmeControllerFault): the kernel logged an
+              NVMe controller that is down, not ready, disabled after a failed
+              reset, or removed after a probe failure. For a passthrough drive this
+              usually means it dropped off the PCIe bus. Check `dmesg | grep -i nvme`
+              on the node, the Ceph OSD or Longhorn disk on it, and the host
+              (beast) kernel log for AER/DPC. The condition clears when the NPD pod
+              restarts or the node reboots.
+            summary: Node {{ $labels.node }} logged an NVMe controller fault
+          expr: |-
+            kube_node_status_condition{condition="NvmeControllerFault", status="true"} == 1
+          for: 5m
+          labels:
+            severity: warning

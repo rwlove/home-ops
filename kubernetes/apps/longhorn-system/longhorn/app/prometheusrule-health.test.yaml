@@ -1,0 +1,232 @@
+---
+# promtool unit test for prometheusrule-health.yaml.
+# Not a Kubernetes manifest: deliberately absent from kustomization.yaml.
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+#
+# Longhorn v1.13 volume robustness is one-hot with a `state` label (value 1 on
+# the current state), not the numeric 0-3 the upstream example assumes.
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # --- faulted: 20m run fires after the 15m for; a 10m flip is silent.
+  - interval: 1m
+    input_series:
+      - series: 'longhorn_volume_robustness{state="faulted",volume="v1",pvc="p1",pvc_namespace="n1",node="worker1"}'
+        values: "0x2 1x20 0x20"
+      - series: 'longhorn_volume_robustness{state="faulted",volume="v2",pvc="p2",pvc_namespace="n2",node="worker1"}'
+        values: "0x2 1x10 0x30"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LonghornVolumeFaulted
+        exp_alerts: []
+      - eval_time: 19m
+        alertname: LonghornVolumeFaulted
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              state: faulted
+              volume: v1
+              pvc: p1
+              pvc_namespace: n1
+              node: worker1
+            exp_annotations:
+              summary: Longhorn volume v1 is faulted.
+              description: "Longhorn volume v1 (pvc n1/p1) has been faulted for 15m: it has no healthy replica, so the workload using it cannot read or write. Check the replicas (`kubectl -n longhorn-system get replicas.longhorn.io -l longhornvolume=v1`), the disks and nodes hosting them (LonghornDiskNotReady, LonghornNodeDown), and salvage from a replica before deleting anything."
+      - eval_time: 30m
+        alertname: LonghornVolumeFaulted
+        exp_alerts: []
+
+  # --- degraded: every node Ready for the whole run -> fires at 1h.
+  - interval: 1m
+    input_series:
+      - series: 'longhorn_volume_robustness{state="degraded",volume="v3",pvc="p3",pvc_namespace="n3",node="worker2"}'
+        values: "1x120"
+      - series: 'kube_node_status_condition{condition="Ready",status="true",node="worker1"}'
+        values: "1x600"
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: LonghornVolumeDegraded
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LonghornVolumeDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              state: degraded
+              volume: v3
+              pvc: p3
+              pvc_namespace: n3
+              node: worker2
+            exp_annotations:
+              summary: Longhorn volume v3 is degraded.
+              description: "Longhorn volume v3 (pvc n3/p3) has been degraded for 1h with every Kubernetes node Ready, so a replica rebuild is stuck or has no node/disk to land on. Check `kubectl -n longhorn-system get replicas.longhorn.io -l longhornvolume=v3`, free space on the disks (LonghornDiskUnschedulable) and the replica-replenishment settings. Suppressed while any node is, or in the last 8h was, NotReady (planned maintenance); the 24h rule below still fires."
+
+  # --- degraded during a node outage (beast window): one node Ready=0 for the
+  # first 3h, volume degraded throughout -> LonghornVolumeDegraded suppressed
+  # (outage + 8h tail), LonghornVolumeDegradedPersistent still fires at 24h.
+  # 1m interval: a longer one exceeds Prometheus's 5m lookback and the series
+  # go stale between samples.
+  - interval: 1m
+    input_series:
+      - series: 'longhorn_volume_robustness{state="degraded",volume="v4",pvc="p4",pvc_namespace="n4",node="worker2"}'
+        values: "1x1700"
+      - series: 'kube_node_status_condition{condition="Ready",status="true",node="worker5"}'
+        values: "0x180 1x1520"
+      - series: 'kube_node_status_condition{condition="Ready",status="true",node="worker1"}'
+        values: "1x1700"
+    alert_rule_test:
+      - eval_time: 6h
+        alertname: LonghornVolumeDegraded
+        exp_alerts: []
+      - eval_time: 10h
+        alertname: LonghornVolumeDegraded
+        exp_alerts: []
+      # Node back at 3h, 8h tail ends at 11h, +1h for: fires from 12h.
+      - eval_time: 13h
+        alertname: LonghornVolumeDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              state: degraded
+              volume: v4
+              pvc: p4
+              pvc_namespace: n4
+              node: worker2
+            exp_annotations:
+              summary: Longhorn volume v4 is degraded.
+              description: "Longhorn volume v4 (pvc n4/p4) has been degraded for 1h with every Kubernetes node Ready, so a replica rebuild is stuck or has no node/disk to land on. Check `kubectl -n longhorn-system get replicas.longhorn.io -l longhornvolume=v4`, free space on the disks (LonghornDiskUnschedulable) and the replica-replenishment settings. Suppressed while any node is, or in the last 8h was, NotReady (planned maintenance); the 24h rule below still fires."
+      - eval_time: 25h
+        alertname: LonghornVolumeDegradedPersistent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              state: degraded
+              volume: v4
+              pvc: p4
+              pvc_namespace: n4
+              node: worker2
+            exp_annotations:
+              summary: Longhorn volume v4 has been degraded for 24h.
+              description: "Longhorn volume v4 (pvc n4/p4) has been degraded for 24h. Unlike LonghornVolumeDegraded this is not suppressed during node outages: either a node has been down for a day or a rebuild is stuck. Check the replicas and the disks hosting them."
+
+  # --- NodeDown: 9 managers desired, 8 reporting, all k8s nodes Ready -> fires
+  # after 15m. Second scenario (separate test, separate series): same shortfall
+  # but a k8s node is NotReady -> suppressed. Third: steady state 9/9 -> silent.
+  - interval: 1m
+    input_series:
+      - series: 'kube_daemonset_status_desired_number_scheduled{namespace="longhorn-system",daemonset="longhorn-manager"}'
+        values: "9x60"
+      - series: 'longhorn_node_status{condition="ready",node="n1"}'
+        values: "1x60"
+      - series: 'longhorn_node_status{condition="ready",node="n2"}'
+        values: "1x60"
+      - series: 'longhorn_node_status{condition="ready",node="n3"}'
+        values: "1x60"
+      - series: 'longhorn_node_status{condition="ready",node="n4"}'
+        values: "1x60"
+      - series: 'longhorn_node_status{condition="ready",node="n5"}'
+        values: "1x60"
+      - series: 'longhorn_node_status{condition="ready",node="n6"}'
+        values: "1x60"
+      - series: 'longhorn_node_status{condition="ready",node="n7"}'
+        values: "1x60"
+      - series: 'longhorn_node_status{condition="ready",node="n8"}'
+        values: "1x60"
+      - series: 'longhorn_node_status{condition="ready",node="n9"}'
+        values: "1x5 _x55"
+      - series: 'kube_node_status_condition{condition="Ready",status="true",node="n1"}'
+        values: "1x60"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LonghornNodeDown
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LonghornNodeDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: A Longhorn manager is down on a Ready node.
+              description: "1 Longhorn manager(s) are not reporting a Ready node for 15m, although every Kubernetes node is Ready. Replicas on those nodes are unreachable. Compare `kubectl -n longhorn-system get pods -l app=longhorn-manager -o wide` with `kubectl -n longhorn-system get nodes.longhorn.io`."
+
+  - interval: 1m
+    input_series:
+      - series: 'kube_daemonset_status_desired_number_scheduled{namespace="longhorn-system",daemonset="longhorn-manager"}'
+        values: "9x60"
+      - series: 'longhorn_node_status{condition="ready",node="n1"}'
+        values: "1x60"
+      - series: 'kube_node_status_condition{condition="Ready",status="true",node="n1"}'
+        values: "1x60"
+      - series: 'kube_node_status_condition{condition="Ready",status="true",node="n9"}'
+        values: "0x60"
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: LonghornNodeDown
+        exp_alerts: []
+
+  # --- node / disk conditions.
+  - interval: 1m
+    input_series:
+      - series: 'longhorn_node_status{condition="ready",node="n1",condition_reason="KubernetesNodeNotReady"}'
+        values: "0x30"
+      - series: 'longhorn_disk_status{condition="ready",node="n1",disk="d1",condition_reason="DiskFilesystemChanged"}'
+        values: "0x30"
+      - series: 'longhorn_disk_status{condition="schedulable",node="n1",disk="d2",condition_reason="DiskPressure"}'
+        values: "0x60"
+      - series: 'longhorn_disk_health{node="n1",disk="d3"}'
+        values: "0x60"
+      - series: 'longhorn_disk_health{node="n1",disk="d4"}'
+        values: "1x60"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LonghornNodeNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              condition: ready
+              node: n1
+              condition_reason: KubernetesNodeNotReady
+            exp_annotations:
+              summary: Longhorn node n1 is not ready.
+              description: "Longhorn reports node n1 as not Ready (reason KubernetesNodeNotReady) for 10m while its manager is still up. Replicas on the node are unavailable. See `kubectl -n longhorn-system get nodes.longhorn.io n1 -o yaml`."
+      - eval_time: 20m
+        alertname: LonghornDiskNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              condition: ready
+              node: n1
+              disk: d1
+              condition_reason: DiskFilesystemChanged
+            exp_annotations:
+              summary: Longhorn disk d1 on n1 is not ready.
+              description: "Longhorn disk d1 on n1 has not been ready for 10m (reason DiskFilesystemChanged). Its replicas are unavailable and no new ones can land there. Check the device in the node's kernel log and `kubectl -n longhorn-system get nodes.longhorn.io n1 -o yaml`."
+      - eval_time: 20m
+        alertname: LonghornDiskUnschedulable
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LonghornDiskUnschedulable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              condition: schedulable
+              node: n1
+              disk: d2
+              condition_reason: DiskPressure
+            exp_annotations:
+              summary: Longhorn disk d2 on n1 is unschedulable.
+              description: "Longhorn disk d2 on n1 has been unschedulable for 30m (reason DiskPressure): Longhorn will not place new replicas on it, so a degraded volume may be unable to rebuild. Usually the disk is nearly full; check `kubectl -n longhorn-system get nodes.longhorn.io n1 -o yaml`."
+      - eval_time: 40m
+        alertname: LonghornDiskUnhealthy
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: n1
+              disk: d3
+            exp_annotations:
+              summary: Longhorn disk d3 on n1 is unhealthy.
+              description: "Longhorn reports disk d3 on n1 as unhealthy (SMART health check not passed) for 30m. Cross-check the smartctl-exporter alerts for the same node and plan to move its replicas off."

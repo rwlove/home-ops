@@ -1,0 +1,72 @@
+---
+# promtool unit test for prometheusrule.yaml, health group
+# (DellIdracComponentCritical / NonCritical / RedundancyLost).
+# Not a Kubernetes manifest: deliberately absent from kustomization.yaml.
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # powerSupplyStatus: 3 ok -> 5 critical at 5m (fires after 10m for, at 15m).
+  # processorDeviceStatus: 4 nonCritical for 40m (fires at 30m for).
+  # systemStateMemoryStatusCombined: flat 3 -> silent.
+  # globalSystemStatus: 1 "other" blip -> silent (not alerted).
+  # systemStatePowerUnitStatusRedundancy: 3 full -> 4 degraded at 5m (15m for).
+  - interval: 1m
+    input_series:
+      - series: 'powerSupplyStatus{job="snmp-exporter-dell-idrac",instance="192.168.1.22"}'
+        values: "3x5 5x60"
+      - series: 'processorDeviceStatus{job="snmp-exporter-dell-idrac",instance="192.168.1.22"}'
+        values: "4x60"
+      - series: 'systemStateMemoryStatusCombined{job="snmp-exporter-dell-idrac",instance="192.168.1.22"}'
+        values: "3x60"
+      - series: 'globalSystemStatus{job="snmp-exporter-dell-idrac",instance="192.168.1.22"}'
+        values: "3x5 1x10 3x45"
+      - series: 'systemStatePowerUnitStatusRedundancy{job="snmp-exporter-dell-idrac",instance="192.168.1.22"}'
+        values: "3x5 4x60"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: DellIdracComponentCritical
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: DellIdracComponentCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              node: beast
+              component: powerSupplyStatus
+              job: snmp-exporter-dell-idrac
+              instance: "192.168.1.22"
+            exp_annotations:
+              summary: beast iDRAC powerSupplyStatus is critical.
+              description: "beast's iDRAC reports powerSupplyStatus as critical (ObjectStatusEnum 5) for 10m. Find the component in the iDRAC web UI (Overview, Hardware) or the SEL (`racadm getsel`); a rollup name (globalSystemStatus, systemStateGlobalSystemStatus) means one of the per-component rows is also unhealthy. A critical PCIe or CPU event can sit in the SEL without moving a component row, so also check `journalctl -k | grep -E 'AER|Machine Check'` on beast."
+      - eval_time: 20m
+        alertname: DellIdracComponentNonCritical
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: DellIdracComponentNonCritical
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: beast
+              component: processorDeviceStatus
+              job: snmp-exporter-dell-idrac
+              instance: "192.168.1.22"
+            exp_annotations:
+              summary: beast iDRAC processorDeviceStatus is nonCritical.
+              description: "beast's iDRAC reports processorDeviceStatus as nonCritical (ObjectStatusEnum 4) for 30m: a degraded or predictive-failure condition, not yet a failure. Typical causes are a PSU or fan running without redundancy, a disk with a predictive failure, a correctable-error threshold, or the chassis being open. Check the iDRAC web UI (Overview, Hardware) or `racadm getsel`."
+      - eval_time: 25m
+        alertname: DellIdracRedundancyLost
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: beast
+              component: systemStatePowerUnitStatusRedundancy
+              job: snmp-exporter-dell-idrac
+              instance: "192.168.1.22"
+            exp_annotations:
+              summary: beast iDRAC systemStatePowerUnitStatusRedundancy lost redundancy.
+              description: "beast's iDRAC reports systemStatePowerUnitStatusRedundancy degraded or lost (RedundancyStatusEnum 4; 4 degraded, 5 lost) for 15m. One PSU or fan has failed or lost input and the chassis is running without redundancy. Check powerSupplyStatus and the rack UPS/PDU feed for the PSU in question."

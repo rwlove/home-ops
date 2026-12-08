@@ -2327,6 +2327,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#hardware-and-storage-health-alerts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Hardware and storage health alerts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#tempo-traces" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2969,6 +2980,17 @@
         
       </ul>
     </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#hardware-and-storage-health-alerts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Hardware and storage health alerts
+      
+    </span>
+  </a>
   
 </li>
       
@@ -3660,6 +3682,135 @@ every pod log for 15+ days with no alert (#16134). Three rules in
    and any query touching non-cached chunks. See the storage operator's
    Garage runbook coverage for that side.</li>
 </ol>
+<h2 id="hardware-and-storage-health-alerts">Hardware and storage health alerts<a class="headerlink" href="#hardware-and-storage-health-alerts" title="Permanent link">&para;</a></h2>
+<p>Added 2026-12-08 ahead of commissioning the fourth socket of beast's slot-4
+quad-NVMe carrier (the slot whose earlier PCIe fatal errors took the host
+down). Before this, a failing drive, a dropped PCIe link or a degraded
+Longhorn volume raised nothing. What watches what:</p>
+<table>
+<thead>
+<tr>
+<th>Failure</th>
+<th>Alert</th>
+<th>Source</th>
+<th>Route</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Uncorrectable PCIe error (AER, DPC) on beast</td>
+<td><code>HostPcieUncorrectableError</code></td>
+<td>Loki ruler, kernel journal</td>
+<td>critical, Pushover</td>
+</tr>
+<tr>
+<td>Burst of correctable PCIe errors</td>
+<td><code>HostPcieCorrectableErrorBurst</code></td>
+<td>Loki ruler</td>
+<td>warning, Pushover</td>
+</tr>
+<tr>
+<td>CPU machine check / fatal hardware error record</td>
+<td><code>HostMachineCheckException</code></td>
+<td>Loki ruler (kernel, mcelog)</td>
+<td>critical, Pushover</td>
+</tr>
+<tr>
+<td>Host NVMe controller reset, timeout, removal</td>
+<td><code>HostNvmeControllerError</code></td>
+<td>Loki ruler</td>
+<td>warning, Pushover</td>
+</tr>
+<tr>
+<td>Beast journal stopped reaching Loki (the rules above go blind)</td>
+<td><code>BeastJournalNotShipped</code></td>
+<td>Loki ruler, <code>absent_over_time</code></td>
+<td>warning, Pushover</td>
+</tr>
+<tr>
+<td>NVMe controller fault inside a worker VM (worker5-8 passthrough drives)</td>
+<td><code>NodeNvmeControllerFault</code></td>
+<td>node-problem-detector condition</td>
+<td>warning, email (latched)</td>
+</tr>
+<tr>
+<td>Uncorrectable ECC memory error</td>
+<td><code>HostEdacUncorrectableErrors</code></td>
+<td>node-exporter EDAC</td>
+<td>critical, Pushover</td>
+</tr>
+<tr>
+<td>iDRAC component critical or nonCritical, redundancy lost</td>
+<td><code>DellIdracComponentCritical</code>, <code>DellIdracComponentNonCritical</code>, <code>DellIdracRedundancyLost</code></td>
+<td>snmp-exporter</td>
+<td>critical or warning</td>
+</tr>
+<tr>
+<td>NVMe SMART disappears (drive off the bus)</td>
+<td><code>SmartDeviceDisappeared</code></td>
+<td>smartctl-exporter, serial-aware</td>
+<td>warning</td>
+</tr>
+<tr>
+<td>Longhorn volume faulted, degraded, or degraded for 24h</td>
+<td><code>LonghornVolumeFaulted</code>, <code>LonghornVolumeDegraded</code>, <code>LonghornVolumeDegradedPersistent</code></td>
+<td>Longhorn manager metrics</td>
+<td>critical, warning</td>
+</tr>
+<tr>
+<td>Longhorn node or manager down, disk not ready, unschedulable, unhealthy</td>
+<td><code>LonghornNodeNotReady</code>, <code>LonghornNodeDown</code>, <code>LonghornDiskNotReady</code>, <code>LonghornDiskUnschedulable</code>, <code>LonghornDiskUnhealthy</code></td>
+<td>Longhorn manager metrics</td>
+<td>critical, warning</td>
+</tr>
+</tbody>
+</table>
+<p>Rule files: <code>kubernetes/apps/observability/loki/app/configmap.yaml</code> (group
+<code>host-hardware-errors</code>), <code>kubernetes/apps/kube-system/node-problem-detector/app/</code>,
+<code>kubernetes/apps/observability/kube-prometheus-stack/addons/alerts/prometheusrule-edac.yaml</code>,
+<code>kubernetes/apps/observability/exporters/snmp-exporter/app/dell-idrac/prometheusrule.yaml</code>,
+<code>kubernetes/apps/observability/exporters/smartctl-exporter/app/prometheusrule.yaml</code>,
+<code>kubernetes/apps/longhorn-system/longhorn/app/prometheusrule-health.yaml</code>.</p>
+<p>Things that are easy to get wrong:</p>
+<ul>
+<li><strong>The iDRAC enum is not 0/1.</strong> Dell's <code>ObjectStatusEnum</code> is 3 ok, 4
+  nonCritical, 5 critical, 6 nonRecoverable (1 other, 2 unknown).
+  Redundancy is 3 full, 4 degraded, 5 lost. <code>== 0</code> never fires.</li>
+<li><strong>iDRAC is a backstop for the slot-4 card, not the detector.</strong> The card is
+  passive, has no iDRAC inventory entry, and the exporter walks no SEL or
+  PCIe-device table. Whether a fatal PCIe error moves any health rollup is
+  unproven (the 2023-2024 events predate the exporter). The kernel log alerts
+  are the primary signal.</li>
+<li><strong>Loki sees only beast, brain and security-storage journals.</strong> The worker
+  VMs' journals are not shipped, which is why worker-side NVMe faults use the
+  node-problem-detector condition. It latches until the NPD pod restarts or the
+  node reboots, so it routes to email like <code>NodeXfsShutdown</code>. Clear it with
+  <code>kubectl -n kube-system rollout restart ds/node-problem-detector</code> after
+  triage. <code>CperHardwareErrorFatal</code> is a latched condition too and still has no alert.</li>
+<li><strong>Longhorn v1.13 volume metrics are one-hot.</strong> <code>longhorn_volume_robustness</code>
+  carries a <code>state</code> label and is 1 for the current state. Longhorn's own
+  <a href="https://longhorn.io/docs/1.10.0/monitoring/alert-rules-example/">example rules</a>
+  compare it to 2 or 3 and would never fire here. Their <code>NodeDown</code> also fires
+  permanently, because spark is a Longhorn node that runs no manager. The rules
+  here count against the manager DaemonSet's desired number instead.</li>
+<li><strong>Beast windows.</strong> The ansible tooling silences <code>node=~"(...|beast)(\..*)?"</code>
+  and <code>instance=~"(...|beast)(\..*)?(:port)?"</code> for four hours
+  (<a href="../beast_maintenance/">beast maintenance</a>). A new alert for something beast
+  shuts down must carry a matching <code>node</code> or <code>instance</code> label, or a planned
+  window pages. The Loki rules derive <code>node</code> from <code>hostname</code>, the iDRAC rules
+  set <code>node: beast</code>, and the disk rules carry Longhorn's <code>node</code>. Longhorn
+  <strong>volume</strong> rules cannot match a silence (the <code>node</code> label is where the volume
+  is attached, <code>instance</code> is a pod IP), so <code>LonghornVolumeDegraded</code>
+  and <code>LonghornNodeDown</code> suppress themselves while any Kubernetes node is, or in
+  the last 8 hours was, NotReady. <code>LonghornVolumeDegradedPersistent</code> has no
+  suppression and fires after 24 hours, so a stuck rebuild cannot hide behind a
+  maintenance window.</li>
+</ul>
+<p>Verifying a new rule of this kind: run the expression against live data
+before merging (<code>kubectl get --raw</code> through the Prometheus or Loki service
+proxy), replay it over the retained range and compare the longest true run to
+its <code>for:</code>, and add a promtool test. <code>tools/test-prometheusrules.sh kubernetes</code>
+runs them all.</p>
 <h2 id="tempo-traces">Tempo (traces)<a class="headerlink" href="#tempo-traces" title="Permanent link">&para;</a></h2>
 <p>Single-binary Tempo, local <code>ceph-block</code> storage (deliberately not
 Garage — avoids Garage's own traces depending on Garage, a circular

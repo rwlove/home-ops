@@ -30,16 +30,16 @@ sync_kubelet_patches() {
 }
 
 # Worker nodes joined to the cluster.
-WORKERS=(worker1 worker2 worker3 worker5 worker6 worker7 worker8)
+WORKERS=(worker1 worker2 worker3 worker4 worker5 worker6 worker8)
 
 # Nodes labelled for a default Longhorn disk. worker8 is intentionally
 # excluded — it is the P40 GPU node and is kept diskless in Longhorn to
 # protect GPU I/O (see .agents/instructions/gpu-routing.md and memory
 # reference_worker8_diskless_longhorn_datalocality).
-LONGHORN_NODES=(master1 worker1 worker2 worker3 worker5 worker6 worker7)
+LONGHORN_NODES=(master1 worker1 worker2 worker3 worker4 worker5 worker6)
 
-# Ceph CRUSH chassis per OSD node: the physical machine it runs on. worker5-8
-# are KVM guests on beast, so they share one chassis; with the pools'
+# Ceph CRUSH chassis per OSD node: the physical machine it runs on. worker4-6
+# and worker8 are KVM guests on beast (worker4 was worker7 until 2026-12), so they share one chassis; with the pools'
 # failureDomain set to chassis, no PG keeps more than one replica on beast
 # and taking beast offline leaves every PG active. Rook reads
 # topology.rook.io/chassis only when it first creates a node's OSDs, so a
@@ -51,9 +51,9 @@ declare -A CEPH_CHASSIS=(
     [worker1]=worker1
     [worker2]=worker2
     [worker3]=worker3
+    [worker4]=beast
     [worker5]=beast
     [worker6]=beast
-    [worker7]=beast
     [worker8]=beast
 )
 

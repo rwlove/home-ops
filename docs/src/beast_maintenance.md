@@ -13,7 +13,7 @@ after, and what stalled the first full window.
 
 | Dependency | Effect while beast is down |
 | --- | --- |
-| VMs `master3`, `worker5`, `worker6`, `worker7`, `worker8` | One etcd member and four Ceph/Longhorn workers vanish; the P40 (worker8) is unavailable |
+| VMs `master3`, `worker4`, `worker5`, `worker6`, `worker8` | One etcd member and four Ceph/Longhorn workers vanish; the P40 (worker8) is unavailable |
 | Ceph | `beast` is one CRUSH chassis; see [Ceph chassis failure domain](ceph_chassis_failure_domain.md). Set `noout` first |
 | NFS (`/mnt/mass_storage`) | Direct-NFS consumers stall; the Longhorn backup target (`nfs://beast:/mnt/mass_storage/longhorn-backups`) is unreachable |
 | Pi-hole on the host | One DNS resolver gone; the in-cluster Pi-hole ([Cluster Pi-hole](cluster_pihole.md)) and brain keep answering |

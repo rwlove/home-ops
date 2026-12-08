@@ -32,6 +32,12 @@ spec:
   # Owl + memory-write path were already proven end-to-end this session, so it
   # goes live directly. Next scheduled run: the 1st at 09:00 ET.
   #
+  # Entity name + success evidence: the runner computes the entity name
+  # (`Owl Retirement Plan Solve YYYY-MM-01`, America/New_York) and appends it to
+  # this prompt as RUN PARAMETERS; it then reads the entity back from memory-mcp
+  # and only reports success if new solve-output observations landed (see the
+  # runner docstring). A same-month retry reuses the entity.
+  #
   # Mechanics: the A2A call + the figure-free status gate live in the shared,
   # tested resources/warren_plan_refresh.py (over resources/a2a_client.py); this
   # cron supplies only the domain prompt. Migrated 2026-11-16 off the dead
@@ -106,7 +112,7 @@ spec:
                   value: "1500"
                 - name: PROMPT
                   value: >-
-                    You are invoked by an unattended MONTHLY cron to refresh Robert every retirement plan. Do the full refresh yourself with your tools, following your persist-first rule strictly: (1) FIRST create-or-update the plan result entity in the finance memory namespace with today date and the inputs you already know; (2) pull current portfolio state from Ghostfolio and the finance model plus prior plan from memory; (3) re-solve the retirement plan with Owl; (4) append the solved outputs (retire age, solvent-to age, spend, Roth-conversion schedule, flagged assumptions) as observations on that same entity. ALL figures stay in memory (finance namespace) — that is the Restricted store. This is a one-way unattended run: never ask a question. Your REPLY to THIS message is written to an in-cluster log, so it must contain NO figures, balances, or dollar amounts. Reply with EXACTLY one line: REFRESHED ok on success, or ERROR: followed by a short non-numeric reason if you could not complete and persist the plan.
+                    You are invoked by an unattended MONTHLY cron to refresh Robert every retirement plan. Do the full refresh yourself with your tools, following your persist-first rule strictly: (1) FIRST create-or-update the plan result entity (the exact name is given in RUN PARAMETERS below) in the finance memory namespace with the inputs you already know; (2) pull current portfolio state from Ghostfolio and the finance model plus prior plan from memory; (3) re-solve the retirement plan with Owl; (4) append the solved outputs (retire age, solvent-to age, spend, Roth-conversion schedule, flagged assumptions) as observations on that same entity, each prefixed as RUN PARAMETERS specifies. ALL figures stay in memory (finance namespace) — that is the Restricted store. This is a one-way unattended run: never ask a question. Your REPLY to THIS message is written to an in-cluster log, so it must contain NO figures, balances, or dollar amounts. Reply with EXACTLY one line: REFRESHED ok on success, or ERROR: followed by a short non-numeric reason if you could not complete and persist the plan.
               # No secretRef: this job sends NO Pushover and NO email. warren
               # holds its own tool credentials in-cluster; the cron only pokes it.
               resources:

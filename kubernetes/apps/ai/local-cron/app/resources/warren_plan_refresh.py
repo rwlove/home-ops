@@ -28,12 +28,26 @@ assuming data loss from this job's exit code. A non-"REFRESHED ok" exit is the
 correct, VISIBLE last-run signal (KubeJobFailed) -- this job deliberately does
 NOT degrade failures to a silent skip the way the digest-style crons do.
 
+Entity naming + success evidence (2026-12-08): the RUNNER owns the entity name
+(`Owl Retirement Plan Solve YYYY-MM-01`: the first of the run month in
+America/New_York, matching the existing monthly entities) and passes it
+to the agent as the exact name to use. The agent used to invent the name and
+hallucinated the date, so every run/retry created a NEW entity; now a retry in
+the same month targets the same entity. A "REFRESHED ok" reply alone is no longer
+success: the runner reads the entity back (memory-mcp) and requires at least one
+NEW `OWL_SOLVE_OUTPUT` observation since before the call and no new
+`OWL_SOLVE_FAILED` one (an Owl validation failure returned "ok" in ~3s on
+2026-12-05). Only observation COUNTS are logged, never contents.
+
 Env: AGENT_URL AGENT AGENT_NAME PROMPT [BUDGET_SECONDS=1500]
 """
+import datetime
 import os
 import sys
+from zoneinfo import ZoneInfo
 
 import a2a_client
+import memory_mcp_client
 
 AGENT_URL = os.environ["AGENT_URL"]
 # The real kagent Agent CR name (namespace `ai`) to invoke via AGENT_URL's MCP
@@ -46,12 +60,48 @@ AGENT_NAME = os.environ.get("AGENT_NAME", "warren")
 BUDGET = int(os.environ.get("BUDGET_SECONDS", "1500"))
 
 
+OUTPUT_MARK = "OWL_SOLVE_OUTPUT"
+FAILED_MARK = "OWL_SOLVE_FAILED"
+
+
 def log(m):
     print(m, flush=True)
 
 
+def entity_name(now=None):
+    """Runner-owned entity name: one per month, so a same-month retry updates it."""
+    now = now or datetime.datetime.now(ZoneInfo("America/New_York"))
+    return "Owl Retirement Plan Solve %s-01" % now.strftime("%Y-%m")
+
+
+def build_prompt(base, name):
+    return ("%s\n\nRUN PARAMETERS (set by the runner, do not change): the plan result "
+            "entity is named EXACTLY \"%s\" in the finance memory namespace. Use that "
+            "exact name; never invent or alter an entity name or date. If it already "
+            "exists (an earlier attempt this month), add observations to it instead of "
+            "creating another entity. Prefix each observation holding solved outputs "
+            "with \"%s:\". If Owl errors or fails validation, add one observation "
+            "starting \"%s:\" (no figures) and reply ERROR:."
+            % (base, name, OUTPUT_MARK, FAILED_MARK))
+
+
+def mark_counts(obs):
+    obs = obs or []
+    return (sum(1 for o in obs if str(o).lstrip().startswith(OUTPUT_MARK)),
+            sum(1 for o in obs if str(o).lstrip().startswith(FAILED_MARK)))
+
+
 def main():
-    prompt = os.environ["PROMPT"].strip()
+    name = entity_name()
+    prompt = build_prompt(os.environ["PROMPT"].strip(), name)
+
+    before = memory_mcp_client.get_observations(name)
+    if before is None:
+        log("warren-plan-refresh: cannot read finance memory before the call -- "
+            "not invoking")
+        log("WARREN_REFRESH_RESULT=memory-unreadable agent=%s" % AGENT_NAME)
+        return 1
+    out_before, fail_before = mark_counts(before)
 
     # Write a line BEFORE the long blocking call. Vector's kubernetes_logs source
     # ignores a log file "too small to fingerprint" (empty) and only re-globs every
@@ -69,7 +119,26 @@ def main():
     # allowlisted status vocabulary is ever echoed to the log, so a
     # misbehaving reply can never leak a balance/figure into Loki.
     if "REFRESHED ok" in t:
-        log("warren-plan-refresh: REFRESHED ok (state=%s)" % state)
+        # The token is a claim, not evidence: confirm the solve's outputs landed.
+        after = memory_mcp_client.get_observations(name)
+        if after is None:
+            log("warren-plan-refresh: REFRESHED ok claimed but memory unreadable "
+                "(state=%s) -- unverified" % state)
+            log("WARREN_REFRESH_RESULT=unverified agent=%s" % AGENT_NAME)
+            return 1
+        out_after, fail_after = mark_counts(after)
+        if fail_after > fail_before:
+            log("warren-plan-refresh: REFRESHED ok claimed but agent recorded a "
+                "solve failure (state=%s, reply %s)" % (state, a2a_client.fingerprint(t)))
+            log("WARREN_REFRESH_RESULT=solve-failed agent=%s" % AGENT_NAME)
+            return 1
+        if out_after <= out_before:
+            log("warren-plan-refresh: REFRESHED ok claimed but no new solve outputs "
+                "in memory (state=%s, reply %s)" % (state, a2a_client.fingerprint(t)))
+            log("WARREN_REFRESH_RESULT=no-outputs agent=%s" % AGENT_NAME)
+            return 1
+        log("warren-plan-refresh: REFRESHED ok verified (state=%s, new_output_obs=%d)"
+            % (state, out_after - out_before))
         log("WARREN_REFRESH_RESULT=ok agent=%s" % AGENT_NAME)
         return 0
 

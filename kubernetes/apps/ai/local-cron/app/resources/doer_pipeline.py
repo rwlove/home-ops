@@ -130,7 +130,7 @@ def validate(p):
         return "not a JSON object"
     action = p.get("action")
     if action not in ALLOWED_ACTIONS:
-        return "action %r not in allowlist %s" % (action, sorted(ALLOWED_ACTIONS))
+        return "action not in allowlist"
     if not p.get("target"):
         return "missing target"
     nv = p.get("new_value")
@@ -138,19 +138,19 @@ def validate(p):
         return "missing/blank new_value"
     nv = str(nv).strip()
     if action == "set_cron" and not CRON_RE.match(nv):
-        return "new_value %r is not a 5-field cron" % nv
+        return "new_value is not a 5-field cron"
     if action == "set_retain" and not RETAIN_RE.match(nv):
-        return "new_value %r is not a non-negative integer (retain)" % nv
+        return "new_value is not a non-negative integer (retain)"
     if action == "set_for" and not FOR_RE.match(nv):
-        return "new_value %r is not a Prometheus duration like 5m/1h (for)" % nv
+        return "new_value is not a Prometheus duration (for)"
     if action == "set_mem_limit" and not MEM_RE.match(nv):
-        return "new_value %r is not a memory quantity like 2Gi/512Mi" % nv
+        return "new_value is not a memory quantity"
     if action == "set_cpu_limit" and not CPU_RE.match(nv):
-        return "new_value %r is not a cpu quantity like 500m/2/1.5" % nv
+        return "new_value is not a cpu quantity"
     f = p.get("file")
     if f is not None:
         if ".." in f or f.startswith("/") or not f.startswith(PATH_PREFIX) or not f.endswith((".yaml", ".yml")):
-            return "file %r outside allowlist %r" % (f, PATH_PREFIX)
+            return "file outside allowlist"
     return None
 
 
@@ -462,7 +462,8 @@ def main():
         "output nothing at all.")
     text, state = ask_agent(prompt)
     log("agent state=%s" % state)
-    log("----- triage -----\n%s\n------------------" % text)
+    # Agent reply text never reaches stdout (Loki): fingerprint only.
+    log("agent reply %s" % a2a_client.fingerprint(text))
 
     # A doer pages ONLY when it opens a PR (you need to review it) or hard-fails.
     # Everything else — no proposal, invalid proposal, rejected, no-op — is logged and
@@ -474,14 +475,17 @@ def main():
 
     err = validate(proposal)
     if err:
-        log("proposal REJECTED (validation), silent: %s :: %r" % (err, proposal))
+        log("proposal REJECTED (validation), silent: %s (proposal %s)"
+            % (err, a2a_client.fingerprint(json.dumps(proposal, sort_keys=True, default=str))))
         return
 
     action = proposal["action"]
     target = proposal["target"]
     new_value = str(proposal["new_value"]).strip()
     rationale = re.sub(r"[^\x20-\x7e]", " ", str(proposal.get("rationale", "")))[:300]
-    log("proposal ACCEPTED: %s %s -> %r" % (action, target, new_value))
+    # action is allowlisted and new_value regex-validated; target is free text from the reply.
+    log("proposal ACCEPTED: action=%s target %s new_value=%s"
+        % (action, a2a_client.fingerprint(target), new_value))
 
     # Capacity gate (deterministic, live-queried) for anything that raises a resource
     # ceiling — never propose a cpu/memory limit the cluster can't actually hold.
@@ -493,7 +497,8 @@ def main():
             return
 
     if not TOKEN:
-        log("INERT (no token) — would open PR: %s %s -> %s" % (action, target, new_value))
+        log("INERT (no token) — would open PR: action=%s target %s new_value=%s"
+            % (action, a2a_client.fingerprint(target), new_value))
         return
 
     subprocess.run(["git", "clone", "--depth", "1",
@@ -544,11 +549,13 @@ if __name__ == "__main__":
     try:
         main()
     except urllib.error.HTTPError as e:
-        log("HTTP ERROR %s: %s" % (e.code, e.read().decode()[:300]))
+        # The response body can echo the PR body (agent rationale): fingerprint only.
+        log("HTTP ERROR %s (body %s)" % (e.code, a2a_client.fingerprint(e.read().decode())))
         notify("%s doer: FAILED" % AGENT_NAME, "HTTP %s" % e.code)
         sys.exit(1)
     except Exception as e:
         # _redact: a clone failure's repr carries the token-bearing URL.
-        log("FATAL: %s" % _redact(repr(e)))
+        # repr(e) can embed reply-derived values (target/file text): type + fingerprint only.
+        log("FATAL: %s (detail %s)" % (type(e).__name__, a2a_client.fingerprint(_redact(repr(e)))))
         notify("%s doer: FAILED" % AGENT_NAME, _redact(repr(e))[:300])
         sys.exit(1)

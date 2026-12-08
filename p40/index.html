@@ -980,6 +980,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1200,6 +1204,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../etcd_snapshots/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    etcd snapshots
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../control_plane_flags/" class="md-nav__link">
         
   
@@ -1264,6 +1296,34 @@
     
   
     Whole-home power outage / cold-start recovery
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../beast_maintenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Beast Host Maintenance
   
 
     
@@ -2900,7 +2960,7 @@
 <h1 id="nvidia-tesla-p40">NVIDIA Tesla P40<a class="headerlink" href="#nvidia-tesla-p40" title="Permanent link">&para;</a></h1>
 <p>24 GiB Pascal (sm_61) accelerator passed through to one Kubernetes node, time-sliced across multiple AI workloads.</p>
 <h2 id="overview">Overview<a class="headerlink" href="#overview" title="Permanent link">&para;</a></h2>
-<p>A single Tesla P40 lives in slot 6 of <a href="https://github.com/rwlove/home-ops/blob/main/README.md#-hardware"><code>beast</code></a> (a Dell R730 hypervisor, not itself a k8s node), passed through via VFIO to the <code>worker8</code> VM. <code>worker8</code> joins the cluster as a normal worker node; the P40 is exposed to pods as <code>nvidia.com/gpu</code> resources, time-sliced 8 ways by the NVIDIA GPU Operator.</p>
+<p>A single Tesla P40 lives in slot 6 of <a href="https://github.com/rwlove/home-ops/blob/main/README.md#-hardware"><code>beast</code></a> (a Dell R730xd hypervisor running CentOS Stream 10, not itself a k8s node), passed through via VFIO to the <code>worker8</code> VM. <code>worker8</code> joins the cluster as a normal worker node; the P40 is exposed to pods as <code>nvidia.com/gpu</code> resources, time-sliced 8 ways by the NVIDIA GPU Operator.</p>
 <h2 id="hardware">Hardware<a class="headerlink" href="#hardware" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -2928,11 +2988,11 @@
 </tr>
 <tr>
 <td>Consumer VM</td>
-<td><code>worker8</code> (CentOS Stream 9)</td>
+<td><code>worker8</code> (CentOS Stream 10)</td>
 </tr>
 <tr>
 <td>PCI passthrough</td>
-<td>VFIO via <code>vfio-pci.ids=10de:1b38</code></td>
+<td>VFIO via <code>vfio_pci.ids=10de:1b38</code></td>
 </tr>
 <tr>
 <td>Cluster resource</td>
@@ -2941,43 +3001,46 @@
 </tbody>
 </table>
 <h2 id="host-beast--pci-passthrough">Host (beast) — PCI passthrough<a class="headerlink" href="#host-beast--pci-passthrough" title="Permanent link">&para;</a></h2>
-<ol>
-<li>Append to <code>GRUB_CMDLINE_LINUX</code> in <code>/etc/default/grub</code>:</li>
-</ol>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>intel_iommu=on pci-stub.ids=10de:1b38
+<p><code>beast</code> runs CentOS Stream 10 (reinstalled from Stream 9 on 2026-12-08). The
+passthrough kernel arguments are laid down by the host kickstart in the
+(private) ansible repo (<code>beast_host_cs10</code> role), so a
+reinstall brings them back without hand edits. The live command line carries:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>intel_iommu=on iommu=pt vfio_pci.ids=10de:1b38
 </span></code></pre></div>
-<ol>
-<li>Register the VFIO driver for the device:</li>
-</ol>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>grubby<span class="w"> </span>--add-kernel<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>grubby<span class="w"> </span>--default-kernel<span class="k">)</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span>--copy-default<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span>--args<span class="o">=</span>vfio_pci.ids<span class="o">=</span>10de:1b38<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">  </span>--title<span class="w"> </span><span class="s2">"Default kernel with vfio_pci"</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">  </span>--make-default
-</span></code></pre></div>
-<ol>
-<li>
-<p>Reboot.</p>
-</li>
-<li>
-<p>In <code>virt-manager</code> for the <code>worker8</code> VM: <strong>Add Hardware → PCI Host Device</strong> → select the P40.</p>
-</li>
-</ol>
+<p><code>vfio_pci.ids</code> binds the P40 to <code>vfio-pci</code> at boot, before any driver can claim
+it. To change it by hand, use <code>grubby --update-kernel=ALL --args=...</code>
+(or edit <code>GRUB_CMDLINE_LINUX</code> in <code>/etc/default/grub</code> and regenerate the config),
+then reboot. <strong>A beast reboot takes the five VMs, one etcd member
+and the NFS server with it</strong> — follow
+<a href="../beast_maintenance/">Beast host maintenance</a>.</p>
+<p>Then, in <code>virt-manager</code> for the <code>worker8</code> VM: <strong>Add Hardware → PCI Host Device</strong>
+→ select the P40.</p>
 <p>Reference: <a href="https://www.ibm.com/docs/en/linux-on-systems?topic=through-pci">IBM PCI passthrough docs</a>.</p>
+<div class="admonition note">
+<p class="admonition-title">Hostdev guard (ansible, applied after the CS10 window)</p>
+<p>libvirt addresses a passthrough device by PCI address only. The ansible
+playbook <code>beast-libvirt-hook.yaml</code> installs a <code>qemu</code> hook that refuses to
+start a VM whose hostdev address no longer holds the expected device (ids,
+subsystem, NVMe controller serial), so a slot or bifurcation change cannot
+hand a Ceph worker the wrong disk. The P40 can only be checked by ids and
+subsystem. As of 2026-12-08 this is merged but not yet deployed on beast.</p>
+</div>
 <h2 id="vm-worker8--driver-installation">VM (worker8) — driver installation<a class="headerlink" href="#vm-worker8--driver-installation" title="Permanent link">&para;</a></h2>
-<p>Driver install on <code>worker8</code> is <strong>manual</strong> today, not operator-managed. The NVIDIA GPU Operator does not ship precompiled driver containers for CentOS Stream 9, and source-build mode needs entitled <code>kernel-devel</code> packages. Driver installation will flip to operator-managed when <code>worker8</code> is rebuilt onto a supported OS. (The second GPU node — the DGX Spark / GB10 — has since arrived and is live on Ubuntu/containerd; the worker8 rebuild is still deferred.)</p>
+<p>Driver install on <code>worker8</code> is <strong>manual</strong> today, not operator-managed. The NVIDIA GPU Operator does not ship precompiled driver containers for CentOS Stream, and source-build mode needs entitled <code>kernel-devel</code> packages. Driver installation will flip to operator-managed when <code>worker8</code> is rebuilt onto a supported OS. (The second GPU node — the DGX Spark / GB10 — has since arrived and is live on Ubuntu/containerd; the worker8 rebuild is still deferred.)</p>
 <h3 id="blacklist-nouveau">Blacklist <code>nouveau</code><a class="headerlink" href="#blacklist-nouveau" title="Permanent link">&para;</a></h3>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nb">echo</span><span class="w"> </span><span class="s2">"blacklist nouveau"</span><span class="w"> </span>&gt;<span class="w"> </span>/etc/modprobe.d/blacklist-nouveau.conf
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nb">echo</span><span class="w"> </span><span class="s2">"blacklist nouveau"</span><span class="w"> </span>&gt;<span class="w"> </span>/etc/modprobe.d/blacklist-nouveau.conf
 </span></code></pre></div>
 <p>Comment out the <code>nvidia</code> <code>OutputClass</code> section in <code>/etc/X11/xorg.conf.d/10-nvidia.conf</code>, then reboot.</p>
 <h3 id="install-the-proprietary-driver">Install the proprietary driver<a class="headerlink" href="#install-the-proprietary-driver" title="Permanent link">&para;</a></h3>
 <p>The P40 is Pascal — it <strong>requires the proprietary closed driver</strong>. Open kernel modules don't support sm_61.</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>dnf<span class="w"> </span>config-manager<span class="w"> </span>--add-repo<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span><span class="s2">"http://developer.download.nvidia.com/compute/cuda/repos/rhel9/</span><span class="k">$(</span>uname<span class="w"> </span>-i<span class="k">)</span><span class="s2">/cuda-rhel9.repo"</span>
-</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>
-</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>dnf<span class="w"> </span>module<span class="w"> </span>install<span class="w"> </span>nvidia-driver:580-dkms
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>dnf<span class="w"> </span>config-manager<span class="w"> </span>--add-repo<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span><span class="s2">"http://developer.download.nvidia.com/compute/cuda/repos/rhel10/</span><span class="k">$(</span>uname<span class="w"> </span>-i<span class="k">)</span><span class="s2">/cuda-rhel10.repo"</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>dnf<span class="w"> </span>install<span class="w"> </span>kmod-nvidia-latest-dkms<span class="w"> </span>nvidia-driver-cuda
 </span></code></pre></div>
-<p>(<code>580</code> is the current branch; bump as newer LTS branches land.)</p>
+<p><code>worker8</code> runs the 580 branch (<code>kmod-nvidia-latest-dkms</code> plus <code>nvidia-driver-cuda</code>) from the
+<code>cuda-rhel10</code> repo. EL10 has no dnf module streams, so there is no <code>module install nvidia-driver:580-dkms</code>
+step. The P40 stays on the R580 branch.</p>
 <p>Verify with <code>nvidia-smi</code>. The GPU should report 24 GiB and <code>sm_61</code>.</p>
 <h2 id="cluster-integration--nvidia-gpu-operator">Cluster integration — NVIDIA GPU Operator<a class="headerlink" href="#cluster-integration--nvidia-gpu-operator" title="Permanent link">&para;</a></h2>
 <p>Everything above the kernel driver is managed declaratively by the GPU Operator HelmRelease at <a href="https://github.com/rwlove/home-ops/blob/main/kubernetes/apps/kube-system/gpu-operator/app/helmrelease.yaml"><code>kubernetes/apps/kube-system/gpu-operator/app/helmrelease.yaml</code></a>.</p>
@@ -3034,20 +3097,20 @@
 </table>
 <h3 id="time-slicing">Time-slicing<a class="headerlink" href="#time-slicing" title="Permanent link">&para;</a></h3>
 <p>The single P40 is exposed to the scheduler as <strong>8 replicas</strong> of <code>nvidia.com/gpu</code> via the <code>gpu-operator-time-slicing-config</code> ConfigMap at <a href="https://github.com/rwlove/home-ops/blob/main/kubernetes/apps/kube-system/gpu-operator/app/timeslicing-config.yaml"><code>timeslicing-config.yaml</code></a>:</p>
-<div class="language-yaml highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nt">sharing</span><span class="p">:</span>
-</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span><span class="nt">timeSlicing</span><span class="p">:</span>
-</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">    </span><span class="nt">renameByDefault</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
-</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">    </span><span class="nt">failRequestsGreaterThanOne</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
-</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="w">    </span><span class="nt">resources</span><span class="p">:</span>
-</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">nvidia.com/gpu</span>
-</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="w">        </span><span class="nt">replicas</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8</span>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="nt">sharing</span><span class="p">:</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span><span class="nt">timeSlicing</span><span class="p">:</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">    </span><span class="nt">renameByDefault</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">    </span><span class="nt">failRequestsGreaterThanOne</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">    </span><span class="nt">resources</span><span class="p">:</span>
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">nvidia.com/gpu</span>
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="w">        </span><span class="nt">replicas</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8</span>
 </span></code></pre></div>
 <p>Time-slicing multiplexes <strong>compute</strong>, not memory. The 24 GiB VRAM is one shared pool — pods don't get a memory partition. Sizing your VRAM budget across resident workloads matters more than the replica count.</p>
 <h3 id="workload-side-request">Workload-side request<a class="headerlink" href="#workload-side-request" title="Permanent link">&para;</a></h3>
 <p>Workloads request a GPU via the standard resource pattern:</p>
-<div class="language-yaml highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nt">resources</span><span class="p">:</span>
-</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span><span class="nt">limits</span><span class="p">:</span>
-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">    </span><span class="nt">nvidia.com/gpu</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nt">resources</span><span class="p">:</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span><span class="nt">limits</span><span class="p">:</span>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">    </span><span class="nt">nvidia.com/gpu</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
 </span></code></pre></div>
 <p><code>failRequestsGreaterThanOne: false</code> means asking for more than 1 is allowed but the time-slicing config caps the effective concurrency at 8.</p>
 <h2 id="pascal-sm_61-constraints">Pascal (sm_61) constraints<a class="headerlink" href="#pascal-sm_61-constraints" title="Permanent link">&para;</a></h2>

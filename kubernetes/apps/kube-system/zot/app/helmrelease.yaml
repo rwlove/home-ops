@@ -20,6 +20,12 @@ spec:
     controllers:
       zot:
         pod:
+          annotations:
+            # Pull-through registry cache: a descheduler eviction takes ~4-5min
+            # to recover (startup repo-index scan) and 503s block image pulls
+            # cluster-wide while it's down. Opt out of the balance sweep. This
+            # must sit on the pod: the descheduler ignores controller annotations.
+            descheduler.alpha.kubernetes.io/prefer-no-eviction: "true"
           # Keep zot OFF control-plane nodes. Its integrity scrub reads the
           # whole 500Gi data PVC (rbd); on master1 that saturated the single
           # 1GbE NIC shared with osd.1/mon/control plane for ~35 min nightly
@@ -53,10 +59,6 @@ spec:
 
         annotations:
           reloader.stakater.com/auto: "true"
-          # Pull-through registry cache: a descheduler eviction takes ~4-5min
-          # to recover (startup repo-index scan) and 503s block image pulls
-          # cluster-wide while it's down. Opt out of the balance sweep.
-          descheduler.alpha.kubernetes.io/prefer-no-eviction: "true"
 
         type: statefulset
 

@@ -281,5 +281,37 @@ class ResultShapes(unittest.TestCase):
         self.assertEqual(rb._events_from_result(res), EVENTS)
 
 
+class PrCiStateWiring(unittest.TestCase):
+    """2026-12-08 brief: every PR read "CI state not available" although all
+    checks passed. The agent only had github_list_pull_requests /
+    github_search_pull_requests, which carry no CI data, and the one CI call
+    that looks right (get_status) reads legacy commit statuses only. Captured
+    (sanitized) live shapes for a PR with 28 passing Actions checks:"""
+
+    GET_STATUS = {"state": "pending", "sha": "0" * 40, "total_count": 0, "statuses": []}
+    GET_CHECK_RUNS = {"total_count": 2, "check_runs": [
+        {"id": 1, "name": "lint", "status": "completed", "conclusion": "success"},
+        {"id": 2, "name": "optional", "status": "completed", "conclusion": "skipped"},
+    ]}
+    AGENT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "..", "..", "..", "kagent", "app", "agent-radar.yaml")
+
+    def test_get_status_is_blind_to_actions_checks(self):
+        self.assertEqual(self.GET_STATUS["statuses"], [])
+        self.assertEqual(self.GET_STATUS["state"], "pending")
+        self.assertGreater(self.GET_CHECK_RUNS["total_count"], 0)
+
+    def test_agent_can_read_check_runs(self):
+        with open(self.AGENT) as f:
+            manifest = f.read()
+        self.assertIn("- github_pull_request_read", manifest)
+        self.assertIn("get_check_runs", manifest)
+        self.assertIn("Never use `get_status`", manifest)
+
+    def test_contract_points_at_check_runs(self):
+        self.assertIn("get_check_runs", rb.CONTRACT)
+        self.assertNotIn("if the tool surfaces it", rb.CONTRACT)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -58,7 +58,7 @@ PAYLOAD = {"alerts": [{
     "generatorURL": "",
 }]}
 
-NODES = ["master1", "worker2", "worker3", "worker4"]
+NODES = ["master1", "worker2", "worker3", "worker1"]
 PLUGIN_PODS = {n: "intel-gpu-plugin-intel-device-plugin-gpu-%s" % n for n in NODES}
 
 
@@ -128,7 +128,7 @@ class MissReproduced(unittest.TestCase):
         self.assertIn("gpu.intel.com/i915", body)
         self.assertIn("allocatable", body)
         # per-node ground truth: 0 now, 3 at the 7d peak, on the node that matches
-        self.assertIn("worker4=0 (was 3)", body)
+        self.assertIn("worker1=0 (was 3)", body)
         self.assertIn("not advertising gpu.intel.com/i915", body)
         # the untaint/relabel advice is explicitly walked back
         self.assertIn("Do not relabel or untaint", body)
@@ -141,8 +141,8 @@ class MissReproduced(unittest.TestCase):
 
     def test_plugin_pod_health_is_reported_with_the_ready_caveat(self):
         body = run_handle(MISS_REPLY, FakeProm())[0][0][1]
-        self.assertIn("worker4", body)
-        self.assertIn(PLUGIN_PODS["worker4"], body)
+        self.assertIn("worker1", body)
+        self.assertIn(PLUGIN_PODS["worker1"], body)
         # Ready is not the same as registered: the incident's plugin pods were Ready.
         self.assertIn("Ready does NOT mean", body)
 
@@ -153,7 +153,7 @@ class PreGather(unittest.TestCase):
         self.assertIn("Pending pods blocked on an extended resource", prompt)
         self.assertIn("home/frigate-0", prompt)
         self.assertIn("gpu_intel_com_i915", prompt)
-        self.assertIn("worker4=0 (was 3)", prompt)
+        self.assertIn("worker1=0 (was 3)", prompt)
 
     def test_healthy_resource_adds_nothing_to_the_prompt(self):
         _, prompt = run_handle(GOOD_REPLY, FakeProm(now=3))
@@ -200,13 +200,13 @@ class VerdictMatchesTheData(unittest.TestCase):
 
     def test_series_absent_counts_as_degraded(self):
         body = run_handle(MISS_REPLY, FakeProm(absent=NODES))[0][0][1]
-        self.assertIn("worker4=absent (was 3)", body)
+        self.assertIn("worker1=absent (was 3)", body)
         self.assertIn("ROOT CAUSE", body)
 
     def test_partial_degradation_does_not_claim_a_fleet_wide_root_cause(self):
-        prom = FakeProm(now=3, absent=["worker4"])
+        prom = FakeProm(now=3, absent=["worker1"])
         body = run_handle(MISS_REPLY, prom)[0][0][1]
-        self.assertIn("worker4=absent (was 3)", body)
+        self.assertIn("worker1=absent (was 3)", body)
         self.assertIn("missing or reduced on 1 of 4 nodes", body)
         self.assertNotIn("ROOT CAUSE", body)
 
@@ -221,13 +221,13 @@ class AdmissionError(unittest.TestCase):
     def test_no_healthy_devices_with_resource_name_is_checked(self):
         body = run_handle(ADMISSION_REPLY, FakeProm())[0][0][1]
         self.assertIn("INCOMPLETE DIAGNOSIS", body)
-        self.assertIn("worker4=0 (was 3)", body)
+        self.assertIn("worker1=0 (was 3)", body)
 
     def test_no_healthy_devices_without_a_name_resolves_it_from_the_failed_pod(self):
         prom = FakeProm(admission_pod="frigate-0")
         body = run_handle(ADMISSION_REPLY_NO_NAME, prom)[0][0][1]
         self.assertIn("INCOMPLETE DIAGNOSIS", body)
-        self.assertIn("worker4=0 (was 3)", body)
+        self.assertIn("worker1=0 (was 3)", body)
 
     def test_no_healthy_devices_unresolvable_still_flags(self):
         body = run_handle(ADMISSION_REPLY_NO_NAME, FakeProm())[0][0][1]
@@ -264,7 +264,7 @@ class Extraction(unittest.TestCase):
 
     def test_negated_node_shuffle_advice_is_not_advice(self):
         self.assertTrue(bridge._advises_node_shuffle("Next step: untaint the node."))
-        self.assertTrue(bridge._advises_node_shuffle("Relabel worker4 and retry."))
+        self.assertTrue(bridge._advises_node_shuffle("Relabel worker1 and retry."))
         self.assertFalse(bridge._advises_node_shuffle("Do not untaint or relabel anything."))
         self.assertFalse(bridge._advises_node_shuffle("There is no need to relabel the node."))
         self.assertFalse(bridge._advises_node_shuffle("The plugin is the cause."))

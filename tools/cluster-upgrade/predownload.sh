@@ -19,7 +19,7 @@ set -uo pipefail
 : "${SECRET_DOMAIN:?export SECRET_DOMAIN=your.cluster.domain}"
 D="$SECRET_DOMAIN"
 KVER="${KVER:-1.36.4}"
-CENTOS="${CENTOS:-worker2 worker3 worker4 worker5 worker6 worker7 worker8 master1 master2 master3}"
+CENTOS="${CENTOS:-worker1 worker2 worker3 worker5 worker6 worker7 worker8 master1 master2 master3}"
 CONTAINERD="${CONTAINERD:-spark}"   # apt/containerd nodes (GPU appliance etc.); empty to skip
 
 for n in $CENTOS; do

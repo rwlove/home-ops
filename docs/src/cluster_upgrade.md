@@ -73,7 +73,7 @@ operator's instruction.
 2. `master2` → `master3` — full node upgrade, one at a time, verify etcd
    quorum between (never concurrent — 2 down = lost quorum; master2 was a
    VM on beast at the time of this run, now bare metal).
-3. Workers — `worker7 → worker3 → worker2 → worker6 → worker5 → worker4
+3. Workers — `worker7 → worker3 → worker2 → worker6 → worker5 → worker1
    → worker8` (hardware-pinned last).
 4. `spark` — k8s-only (driver/kernel held), per the note above.
 5. `master1` — full node drain **last** (8 CNPG failovers + mon-k +
@@ -147,7 +147,7 @@ The per-node critical path dropped from ~40 min to ~7–10 min once these were i
    Instead, **delete** each replica that has a healthy copy on another node
    (instant) and only evict a replica that is its volume's *last* healthy copy.
    Longhorn re-replenishes the deleted replicas in the background afterward.
-   Trades temporary redundancy for speed — get operator sign-off. worker4
+   Trades temporary redundancy for speed — get operator sign-off. worker1
    cleared in ~43 s this way vs. ~12–25 min by eviction.
 3. **Faulted-only health gate.** Don't gate drains on full Longhorn health
    (that waits for rebuild-back churn). Block only if a volume is *faulted*
@@ -278,7 +278,7 @@ then the deferred Longhorn engine upgrade + old-IM GC.
 |--------|---------|
 | Control plane | 3 nodes (master1/2/3), HA via kube-vip DaemonSet |
 | Workers | 7 nodes (worker2-8), each runs a Ceph OSD |
-| Special hardware | worker8 = NVIDIA GPU; worker4 = Frigate Coral USB + Intel GPU + vlan-security |
+| Special hardware | worker8 = NVIDIA GPU; worker1 = Frigate Coral USB + Intel GPU + vlan-security |
 | k8s | All nodes on 1.34.x, drift across `.2`/`.6`/`.7` |
 | cri-o | master1 on 1.34.2 (modern); all others on 1.28.4 (legacy `el8` build, outside skew) |
 | OS | master1 on CentOS Stream 10; all others on CentOS Stream 9 |
@@ -316,7 +316,7 @@ Standard "clean RPM" workers first, then the special cases, then masters.
    here, drain only when worker3 is the active mon target** (see
    "mon nodeSelector trap" below)
 3. `worker2`
-4. `worker4` — Frigate node. **Pre-suspend frigate, zigbee2mqtt,
+4. `worker1` — Frigate node. **Pre-suspend frigate, zigbee2mqtt,
    zwave-js-ui** via the `disable-<app>` GitOps pattern; expect brief
    recording / automation gap.
 5. `worker8` — NVIDIA. **Pre-suspend ollama, comfyui.** Carefully
@@ -438,7 +438,7 @@ them caused real damage on the first attempt at this phase.
    Then poll `kubectl get pod -n databases -l 'cnpg.io/instanceRole=primary' --field-selector spec.nodeName=<node>...`
    until empty.
 
-6. **Hardware-pinned pod suspension** (worker4: frigate +
+6. **Hardware-pinned pod suspension** (worker1: frigate +
    zigbee2mqtt + zwave-js-ui; worker8: ollama + comfyui). Use the
    `disable-<app>` GitOps commit pattern, not `kubectl scale` —
    Flux will revert imperative scales. Wait for Flux reconciliation
@@ -747,7 +747,7 @@ ssh root@<node> 'set -eu
 
 ### Phase 3 worker order (used 2026-05-03)
 
-`worker7 → worker3 → worker2 → worker6 → worker5 → worker4 → worker8`.
+`worker7 → worker3 → worker2 → worker6 → worker5 → worker1 → worker8`.
 
 The hardware-pinned ones go last so we don't suspend their workloads
 longer than necessary.

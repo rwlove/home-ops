@@ -325,6 +325,7 @@ osd.<id>`.
 ## Maintenance on a chassis
 
 - `beast` offline: `ceph osd set noout` first. All PGs stay active with
-  two copies.
+  two copies. Drain order and the PDB deadlock that blocks it:
+  [Beast host maintenance](beast_maintenance.md).
 - One bare-metal OSD node offline (for example a disk swap):
   `ceph osd add-noout osd.<id>`. All PGs stay active; nothing backfills.

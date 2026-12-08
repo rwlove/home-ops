@@ -2972,9 +2972,14 @@ also not available in any digest-pinned image already used in this repo.</p>
 <li>The <strong>public certificate</strong> lives in 1Password (item <code>etcd-snapshot</code>, field
   <code>cert</code>) and reaches the Job through the <code>etcd-snapshot</code> ExternalSecret. It is
   not sensitive.</li>
-<li>The <strong>private key never enters the cluster.</strong> Keep it in your personal
-  1Password vault (not the Kubernetes vault the in-cluster Connect token can
-  read) plus an offline copy. <strong>If the key is lost, every snapshot is
+<li>The <strong>private key</strong> is the 1Password document <code>etcd-snapshot-private-key</code>
+  in the <strong>Kubernetes</strong> vault (decided 2026-12-08). No ExternalSecret
+  references it, so it is never synced into a Secret, but the in-cluster
+  Connect token <em>can</em> read that vault. Trade-off accepted: the encryption
+  protects snapshots from anyone who has only the NFS files (brain disk,
+  age-move copies, a stray mount), not from someone who already holds the
+  Connect token. For stronger separation, move the document to a vault no
+  Connect token can read. <strong>If the key is lost, every snapshot is
   unreadable.</strong></li>
 <li>Rotating: generate a new pair, replace the <code>cert</code> field. New snapshots use
   the new certificate; keep the old private key until the last old snapshot has
@@ -2988,17 +2993,19 @@ also not available in any digest-pinned image already used in this repo.</p>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span>-subj<span class="w"> </span><span class="s2">"/CN=etcd-snapshot"</span><span class="w"> </span>-keyout<span class="w"> </span>etcd-snapshot.key<span class="w"> </span>-out<span class="w"> </span>etcd-snapshot.crt
 </span></code></pre></div>
 <ol>
-<li><strong>1Password.</strong> Create the private key item in your personal vault
-   (for example title <code>etcd-snapshot private key</code>, the key as a document or
-   concealed field). Create an item named exactly <code>etcd-snapshot</code> in the
-   <strong>Kubernetes</strong> vault with a text field named <code>cert</code> holding the full
-   contents of <code>etcd-snapshot.crt</code> (PEM, including the BEGIN/END lines). Do not
-   put the private key in this item. Then securely delete the local
-   <code>etcd-snapshot.key</code> once it is stored.</li>
-<li><strong>Directory on brain</strong> (NFS server <code>${NFS_HOST_0}</code>). The export root
-   squashes the Job's root to <code>nobody</code>, so the directory must be owned by it:</li>
+<li><strong>1Password</strong> (both in the <strong>Kubernetes</strong> vault). Create an item named
+   exactly <code>etcd-snapshot</code> with a text field named <code>cert</code> holding the full
+   contents of <code>etcd-snapshot.crt</code> (PEM, including the BEGIN/END lines). Store
+   the private key as a separate document, never in the <code>etcd-snapshot</code> item:</li>
 </ol>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>ssh<span class="w"> </span>root@brain<span class="w"> </span><span class="s1">'install -d -m 0700 -o 65534 -g 65534 /mnt/kubernetes/etcd-snapshots'</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>op<span class="w"> </span>document<span class="w"> </span>create<span class="w"> </span>etcd-snapshot.key<span class="w"> </span>--vault<span class="w"> </span>Kubernetes<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span>--title<span class="w"> </span>etcd-snapshot-private-key
+</span></code></pre></div>
+<p>Confirm a CMS round trip with the stored copy, then <code>shred -u</code> the local
+   <code>etcd-snapshot.key</code>.
+3. <strong>Directory on brain</strong> (NFS server <code>${NFS_HOST_0}</code>). The export root
+   squashes the Job's root to <code>nobody</code>, so the directory must be owned by it:</p>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>ssh<span class="w"> </span>root@brain<span class="w"> </span><span class="s1">'install -d -m 0700 -o 65534 -g 65534 /mnt/kubernetes/etcd-snapshots'</span>
 </span></code></pre></div>
 <p><code>/mnt/kubernetes</code> is already exported, so no export change is needed.
 4. Merge. Flux creates the PV/PVC, the ExternalSecret and the CronJob.
@@ -3006,13 +3013,13 @@ also not available in any digest-pinned image already used in this repo.</p>
    appears on brain before you rely on it.</p>
 <h2 id="take-a-snapshot-on-demand">Take a snapshot on demand<a class="headerlink" href="#take-a-snapshot-on-demand" title="Permanent link">&para;</a></h2>
 <p>Run this immediately before any membership change:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>create<span class="w"> </span>job<span class="w"> </span>--from<span class="o">=</span>cronjob/etcd-snapshot<span class="w"> </span>etcd-snapshot-pre-change-<span class="k">$(</span>date<span class="w"> </span>+%Y%m%d-%H%M<span class="k">)</span>
-</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span><span class="nb">wait</span><span class="w"> </span>--for<span class="o">=</span><span class="nv">condition</span><span class="o">=</span><span class="nb">complete</span><span class="w"> </span>--timeout<span class="o">=</span>20m<span class="w"> </span>job/etcd-snapshot-pre-change-&lt;same-name&gt;
-</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>logs<span class="w"> </span>job/etcd-snapshot-pre-change-&lt;same-name&gt;<span class="w"> </span>-c<span class="w"> </span>publish
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>create<span class="w"> </span>job<span class="w"> </span>--from<span class="o">=</span>cronjob/etcd-snapshot<span class="w"> </span>etcd-snapshot-pre-change-<span class="k">$(</span>date<span class="w"> </span>+%Y%m%d-%H%M<span class="k">)</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span><span class="nb">wait</span><span class="w"> </span>--for<span class="o">=</span><span class="nv">condition</span><span class="o">=</span><span class="nb">complete</span><span class="w"> </span>--timeout<span class="o">=</span>20m<span class="w"> </span>job/etcd-snapshot-pre-change-&lt;same-name&gt;
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>logs<span class="w"> </span>job/etcd-snapshot-pre-change-&lt;same-name&gt;<span class="w"> </span>-c<span class="w"> </span>publish
 </span></code></pre></div>
 <p>Success looks like <code>published etcd-snapshot-&lt;UTC stamp&gt;-&lt;node&gt;.db.gz.cms (&lt;bytes&gt;
 bytes, sha256 ...)</code>. Confirm the file exists on brain:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>ssh<span class="w"> </span>root@brain<span class="w"> </span><span class="s1">'ls -lt /mnt/kubernetes/etcd-snapshots | head -5'</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>ssh<span class="w"> </span>root@brain<span class="w"> </span><span class="s1">'ls -lt /mnt/kubernetes/etcd-snapshots | head -5'</span>
 </span></code></pre></div>
 <p>Filenames carry a UTC stamp (<code>YYYYMMDDTHHMMSSZ</code>) and the node the snapshot was
 taken from. Manual runs are pruned by the same retention as scheduled ones.</p>
@@ -3032,24 +3039,29 @@ master1 disk swap, and a host reinstall that carries an etcd member.</p>
 <ol>
 <li><strong>Find the file.</strong> From any machine that can reach brain:</li>
 </ol>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>ssh<span class="w"> </span>root@brain<span class="w"> </span><span class="s1">'ls -lt /mnt/kubernetes/etcd-snapshots'</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>ssh<span class="w"> </span>root@brain<span class="w"> </span><span class="s1">'ls -lt /mnt/kubernetes/etcd-snapshots'</span>
 </span></code></pre></div>
 <p>Files are mode 0600 and owned by <code>nobody</code>; read them as root on brain (a
    remote NFS mount is root-squashed and will refuse). Copy the one you want:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>scp<span class="w"> </span>root@brain:/mnt/kubernetes/etcd-snapshots/&lt;file&gt;.db.gz.cms<span class="w"> </span>.
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>scp<span class="w"> </span>root@brain:/mnt/kubernetes/etcd-snapshots/&lt;file&gt;.db.gz.cms<span class="w"> </span>.
 </span></code></pre></div>
 <ol>
 <li><strong>Get the private key</strong> from 1Password onto a trusted machine (tmpfs or
-   similar; do not leave it on disk).</li>
+   similar; do not leave it on disk):</li>
+</ol>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>op<span class="w"> </span>document<span class="w"> </span>get<span class="w"> </span>etcd-snapshot-private-key<span class="w"> </span>--vault<span class="w"> </span>Kubernetes<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span>--out-file<span class="w"> </span>/dev/shm/etcd-snapshot.key
+</span></code></pre></div>
+<ol>
 <li><strong>Decrypt and decompress:</strong></li>
 </ol>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>openssl<span class="w"> </span>cms<span class="w"> </span>-decrypt<span class="w"> </span>-binary<span class="w"> </span>-inform<span class="w"> </span>DER<span class="w"> </span>-inkey<span class="w"> </span>etcd-snapshot.key<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span>-in<span class="w"> </span>&lt;file&gt;.db.gz.cms<span class="w"> </span><span class="p">|</span><span class="w"> </span>gunzip<span class="w"> </span>&gt;<span class="w"> </span>etcd.db
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>openssl<span class="w"> </span>cms<span class="w"> </span>-decrypt<span class="w"> </span>-binary<span class="w"> </span>-inform<span class="w"> </span>DER<span class="w"> </span>-inkey<span class="w"> </span>/dev/shm/etcd-snapshot.key<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span>-in<span class="w"> </span>&lt;file&gt;.db.gz.cms<span class="w"> </span><span class="p">|</span><span class="w"> </span>gunzip<span class="w"> </span>&gt;<span class="w"> </span>etcd.db
 </span></code></pre></div>
 <ol>
 <li><strong>Check it</strong> (any host with <code>etcdutl</code>, or the pinned image in the CronJob):</li>
 </ol>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>etcdutl<span class="w"> </span>snapshot<span class="w"> </span>status<span class="w"> </span>etcd.db<span class="w"> </span>--write-out<span class="o">=</span>table
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>etcdutl<span class="w"> </span>snapshot<span class="w"> </span>status<span class="w"> </span>etcd.db<span class="w"> </span>--write-out<span class="o">=</span>table
 </span></code></pre></div>
 <p>Expect a hash, revision, key count and size, exit 0.
 5. <strong>Restore</strong> follows the standard etcd disaster recovery procedure: stop the
@@ -3090,8 +3102,8 @@ uses the cluster defaults; whether a missing safety-net snapshot should page
 rather than warn is a routing decision for the observability owner.</p>
 <h2 id="troubleshooting">Troubleshooting<a class="headerlink" href="#troubleshooting" title="Permanent link">&para;</a></h2>
 <p>Read the latest run first:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>get<span class="w"> </span><span class="nb">jobs</span><span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>etcd-snapshot
-</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>logs<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>etcd-snapshot<span class="w"> </span>--all-containers<span class="w"> </span>--tail<span class="o">=</span><span class="m">50</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>get<span class="w"> </span><span class="nb">jobs</span><span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>etcd-snapshot
+</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>logs<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>etcd-snapshot<span class="w"> </span>--all-containers<span class="w"> </span>--tail<span class="o">=</span><span class="m">50</span>
 </span></code></pre></div>
 <table>
 <thead>

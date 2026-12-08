@@ -19,12 +19,12 @@ set -uo pipefail
 : "${SECRET_DOMAIN:?export SECRET_DOMAIN=your.cluster.domain}"
 D="$SECRET_DOMAIN"
 KVER="${KVER:-1.36.4}"
-CENTOS="${CENTOS:-worker1 worker2 worker3 worker4 worker5 worker6 worker8 master1 master2 master3}"
+CENTOS="${CENTOS:-worker1 worker2 worker3 worker4 worker5 worker6 worker7 master1 master2 master3}"
 CONTAINERD="${CONTAINERD:-spark}"   # apt/containerd nodes (GPU appliance etc.); empty to skip
 
 for n in $CENTOS; do
-  # worker8 example: hold the GPU driver out of the cached upgrade set
-  excl=""; [ "$n" = worker8 ] && excl="--exclude=*nvidia*,cuda*"   # hold the whole GPU stack
+  # worker7 (the P40 VM): hold the GPU driver out of the cached upgrade set
+  excl=""; [ "$n" = worker7 ] && excl="--exclude=*nvidia*,cuda*"   # hold the whole GPU stack
   (
     ssh -o ConnectTimeout=10 -o BatchMode=yes root@$n.$D "set -f
       dnf install -y --downloadonly --setopt=keepcache=1 kubeadm-$KVER kubelet-$KVER kubectl-$KVER >/tmp/predl-k8s.log 2>&1

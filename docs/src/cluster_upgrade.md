@@ -42,7 +42,7 @@ operator's instruction.
   `nvidia-driver-*`, `nvidia-kernel-*`, `linux-*-nvidia-hwe-*` and
   `nvidia-modprobe`/`nvidia-settings` packages; upgrade k8s + non-driver
   packages only; handle driver currency separately.
-- **worker8 (P40) NVIDIA must stay on R580** — `dnf upgrade` on worker8
+- **worker7 (P40; worker8 until 2026-12) NVIDIA must stay on R580** — `dnf upgrade` on worker7
   runs with `--exclude='nvidia*,cuda*,libnvidia*,kmod-nvidia*'` (no
   versionlock is set; the cuda-rhel9 repo could otherwise jump the
   driver past Pascal's last branch).
@@ -548,12 +548,12 @@ replacement.
 
 4. Smoke-test, uncordon, wait for `HEALTH_OK` — same as above.
 
-### Worker8 (NVIDIA) extra steps
+### P40 node (worker7, formerly worker8) extra steps
 
 After the standard procedure:
 
 ```sh
-ssh root@worker8.${SECRET_DOMAIN} 'cat > /etc/crio/crio.conf.d/20-nvidia.conf <<EOF
+ssh root@worker7.${SECRET_DOMAIN} 'cat > /etc/crio/crio.conf.d/20-nvidia.conf <<EOF
 [crio.runtime.runtimes.nvidia]
 runtime_path = "/usr/bin/nvidia-container-runtime"
 runtime_root = "/run/nvidia"
@@ -566,7 +566,7 @@ Smoke-test before resuming ollama / comfyui:
 
 ```sh
 kubectl run nvidia-smoke --rm -i --restart=Never \
-  --overrides='{"spec":{"runtimeClassName":"nvidia","nodeName":"worker8.${SECRET_DOMAIN}"}}' \
+  --overrides='{"spec":{"runtimeClassName":"nvidia","nodeName":"worker7.${SECRET_DOMAIN}"}}' \
   --image=nvidia/cuda:12.0-base-ubuntu22.04 -- nvidia-smi
 ```
 

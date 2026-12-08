@@ -67,7 +67,7 @@ Storage tiers are picked deliberately per workload — see [`storage-class.instr
 | **OS**           | CentOS Stream 10 (+ Ubuntu 24.04 on Spark) | Node operating system                          |
 | **Runtime**      | cri-o + crun (containerd on Spark)  | CRI + OCI runtime; Spark is the lone containerd node  |
 | **Kubernetes**   | v1.36.4                             | Control-plane and node version                        |
-| **GPU**          | NVIDIA GPU Operator + Container Toolkit | P40 on worker8 (Pascal, 24 GB); GB10 on Spark (Grace-Blackwell, 128 GB unified) |
+| **GPU**          | NVIDIA GPU Operator + Container Toolkit | P40 on worker7 (Pascal, 24 GB); GB10 on Spark (Grace-Blackwell, 128 GB unified) |
 | **GitOps**       | Flux2                               | Declarative cluster reconciliation                    |
 | **Automation**   | Renovate + GitHub Actions           | Dependency PRs, link checks, self-hosted runners     |
 | **CNI**          | Cilium (eBPF)                       | Networking, BGP peering, LoadBalancer pool            |
@@ -101,7 +101,7 @@ Storage tiers are picked deliberately per workload — see [`storage-class.instr
 | 💪   | worker4   | VM on **beast**     | 10  | 26.5 GB | CentOS 10  | NVMe (Longhorn) + vdb (Ceph OSD) | was worker7                     |
 | 💪   | worker5   | VM on **beast**     | 10  | 21.5 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   |                                       |
 | 💪   | worker6   | VM on **beast**     | 10  | 26.5 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   |                                       |
-| 🎮   | worker8   | VM on **beast**     | 10  | 51.5 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   | NVIDIA **P40** (24 GB VRAM)           |
+| 🎮   | worker7   | VM on **beast**     | 10  | 51.5 GB | CentOS 10  | NVMe (Longhorn) + vdb (Ceph OSD) | NVIDIA **P40** (24 GB VRAM); was worker8 |
 | 🚀   | spark     | NVIDIA DGX Spark    | 20  | 128 GB| Ubuntu 24.04 | NVMe + 8 GPU slots         | NVIDIA **GB10** (Grace-Blackwell, 128 GB unified); arm64 · containerd outlier |
 
 ### Off-cluster infrastructure
@@ -520,7 +520,7 @@ kube-prometheus-stack scrapes everything; Loki ingests pod logs (via Vector); Te
 
 Two GPUs split the workload:
 
-- **NVIDIA P40 on worker8** (Pascal, 24 GB VRAM) — Ollama for ≤8b-class models + embeddings, ComfyUI, Whisper STT, Immich CLIP face/pet recognition, and the immich-pet-tagger fork pinned to a P40-compatible PyTorch build.
+- **NVIDIA P40 on worker7** (Pascal, 24 GB VRAM) — Ollama for ≤8b-class models + embeddings, ComfyUI, Whisper STT, Immich CLIP face/pet recognition, and the immich-pet-tagger fork pinned to a P40-compatible PyTorch build.
 - **NVIDIA GB10 on Spark** (Grace-Blackwell, 128 GB unified) — the vLLM driver (`vllm-driver-spark`) serving qwen3.6-35b-a3b for Open WebUI, TEI embeddings (`tei-embed-spark`, bge-m3) for the cross-agent knowledge graph and Paperless RAG, the `tei-spark` reranker, and ComfyUI image generation.
 
 Driver lifecycle is handled by the NVIDIA GPU Operator. Spark is the lone containerd node in an otherwise CRI-O cluster; a NodeFeatureRule auto-skips the GPU container-toolkit DaemonSet on CRI-O nodes.

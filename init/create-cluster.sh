@@ -89,7 +89,7 @@ for worker_host in "${WORKERS[@]}" ; do
 done
 
 echo "#### [5/6] Longhorn disk labels, Ceph chassis labels + make ${MASTER_INIT} schedulable ####"
-# worker8 intentionally excluded (diskless in Longhorn — see nodes.sh).
+# worker7 (the P40 VM) is excluded: its Longhorn disk is configured separately (see nodes.sh).
 for longhorn_host in "${LONGHORN_NODES[@]}" ; do
     node="${longhorn_host}.${SECRET_DOMAIN}"
     ssh "root@${node}" "rm -rf /var/lib/longhorn/*"

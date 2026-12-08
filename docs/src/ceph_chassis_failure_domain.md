@@ -10,7 +10,7 @@ one that worked, with what was measured along the way.
 ## Why
 
 worker5, worker6, worker7 and worker8 are KVM guests on one physical
-server (worker7 became worker4 in a 2026-12 rename; its OSD and data stayed). With failure domain `host`, CRUSH treats them as four independent
+server (2026-12 renames: worker7 became worker4, then worker8 became worker7; the OSDs and their data stayed). With failure domain `host`, CRUSH treats them as four independent
 machines. On 2026-12-05 a `pg dump` showed 52 of the 128 `ceph-blockpool`
 PGs (9 with all three copies) and 15 of the object-store EC 2+1 PGs had
 two or more copies on that server. Every CNPG cluster lives on
@@ -141,7 +141,7 @@ done
 for h in master1 worker1 worker2 worker3; do
   ceph osd crush move $h-<domain-dashed> chassis=$h
 done
-for h in worker4 worker5 worker6 worker8; do
+for h in worker4 worker5 worker6 worker7; do
   ceph osd crush move $h-<domain-dashed> chassis=beast
 done
 ```

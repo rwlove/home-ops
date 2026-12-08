@@ -135,5 +135,5 @@ These were previously stand-alone scripts; recorded here as `kubectl`/`flux`/`ss
 | Print Ceph dashboard password | `just k8s ceph-password` |
 | Spawn netshoot | `just k8s netshoot` (or `kubectl -n downloads run tmp-shell --rm -i --tty --image nicolaka/netshoot`) |
 | Run nvidia-smi on a GPU node | `kubectl -n default run nvidia-shell -i --tty --overrides='{"apiVersion":"v1","spec":{"nodeSelector":{"nvidia.com/gpu.present":"true"},"runtimeClassName":"nvidia"}}' --image nvidia/cuda:12.6.2-devel-ubuntu22.04 -- nvidia-smi` |
-| nvtop on worker8 | `ssh -t root@worker8 nvtop` |
+| nvtop on worker7 (P40) | `ssh -t root@worker7 nvtop` |
 | One-time CNPG backup | `just k8s pg-backup-now <app>` |

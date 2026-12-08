@@ -91,8 +91,7 @@ def main():
         log("HYGIENE_RESULT=skipped agent=%s state=%s" % (AGENT_NAME, state))
         return 0
 
-    log("----- %s (state=%s) -----" % (TITLE, state))
-    log(text)
+    log("agent reply (state=%s) %s" % (state, a2a_client.fingerprint(text)))
 
     t = text.strip()
 
@@ -106,20 +105,18 @@ def main():
     # Positive gate (inbox-spam fix): only a well-formed FYI: digest may reach
     # the mail sink. Anything else -- untagged local-model garbage, a
     # wrong-language reply, a tool-init error string ("failed to extract
-    # tools" / "session not found") -- is malformed; log a snippet and exit
+    # tools" / "session not found") -- is malformed; log and exit
     # clean so a bad run can NEVER notify Rob.
     if "FYI:" not in t:
         log("no FYI: tag -- malformed agent output, not notifying")
-        log(t[:300])
         log("HYGIENE_RESULT=malformed agent=%s" % AGENT_NAME)
         return 0
 
     # English-only send-gate (shared english_gate; home-ops#15899). A mixed-language reply
     # can carry a valid FYI: tag yet a CJK body; that must never reach the mail sink. Treat
-    # as malformed -- log a snippet and exit clean so the daily cadence retries.
+    # as malformed -- log a fingerprint and exit clean so the daily cadence retries.
     if is_non_english(t):
         log("non-English reply (CJK detected) -- English-only contract violated, not notifying")
-        log(t[:300])
         log("HYGIENE_RESULT=non-english agent=%s" % AGENT_NAME)
         return 0
 
@@ -130,7 +127,7 @@ def main():
         log("themed FYI digest emailed (HTTP %s)" % code)
         log("HYGIENE_RESULT=sent agent=%s" % AGENT_NAME)
     except Exception as e:  # noqa: BLE001
-        log("WARN: notify-mcp delivery failed: %r" % e)
+        log("WARN: notify-mcp delivery failed: %s" % type(e).__name__)
         log("HYGIENE_RESULT=delivery-failed agent=%s" % AGENT_NAME)
     return 0
 

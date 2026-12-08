@@ -12,12 +12,14 @@ import os
 import unittest
 from unittest import mock
 
-for _k in ("AGENT_URL", "AGENT", "AGENT_NAME", "TITLE", "PROMPT"):
+for _k in ("AGENT_URL", "AGENT", "AGENT_NAME", "TITLE", "PROMPT", "REPO"):
     os.environ.setdefault(_k, "test")
 
 import a2a_client  # noqa: E402
 import crusher_review  # noqa: E402
 import crusher_weight_sync  # noqa: E402
+import doer_pipeline  # noqa: E402
+import homeops_hygiene  # noqa: E402
 import radar_brief  # noqa: E402
 import triage_run  # noqa: E402
 
@@ -135,6 +137,79 @@ class RadarBrief(unittest.TestCase):
             _, out = run_main(radar_brief)
         self.assertNotIn(MARK, out)
         self.assertIn("RADAR_BRIEF_RESULT=sent", out)
+
+
+class HomeopsHygiene(unittest.TestCase):
+    def _run(self, reply, state="completed"):
+        with mock.patch.object(a2a_client, "call_agent", return_value=(reply, state)), \
+             mock.patch.object(homeops_hygiene, "notify_email", return_value=200):
+            return run_main(homeops_hygiene)
+
+    def test_sent_digest_not_logged(self):
+        _, out = self._run("FYI: weekly hygiene\n%s" % MARK)
+        self.assertNotIn(MARK, out)
+        self.assertIn("HYGIENE_RESULT=sent", out)
+        self.assertIn("sha256=", out)
+
+    def test_malformed_not_logged(self):
+        _, out = self._run("untagged prose %s" % MARK)
+        self.assertNotIn(MARK, out)
+        self.assertIn("HYGIENE_RESULT=malformed", out)
+
+    def test_non_english_not_logged(self):
+        _, out = self._run("FYI: \u4f60\u597d\u4e16\u754c %s" % MARK)
+        self.assertNotIn(MARK, out)
+        self.assertIn("HYGIENE_RESULT=non-english", out)
+
+    def test_allclear_not_logged(self):
+        _, out = self._run("ALL CLEAR %s" % MARK)
+        self.assertNotIn(MARK, out)
+        self.assertIn("HYGIENE_RESULT=allclear", out)
+
+    def test_delivery_failure_not_logged(self):
+        with mock.patch.object(a2a_client, "call_agent",
+                               return_value=("FYI: digest %s" % MARK, "completed")), \
+             mock.patch.object(homeops_hygiene, "notify_email",
+                               side_effect=OSError("echo %s" % MARK)):
+            _, out = run_main(homeops_hygiene)
+        self.assertNotIn(MARK, out)
+        self.assertIn("HYGIENE_RESULT=delivery-failed", out)
+
+
+class DoerPipeline(unittest.TestCase):
+    def _run(self, reply, token=""):
+        with mock.patch.object(doer_pipeline, "ask_agent", return_value=(reply, "completed")), \
+             mock.patch.object(doer_pipeline, "ALLOWED_ACTIONS", {"set_cron", "set_retain"}), \
+             mock.patch.object(doer_pipeline, "TOKEN", token), \
+             mock.patch.object(doer_pipeline, "notify"):
+            return run_main(doer_pipeline)
+
+    def test_no_proposal_reply_not_logged(self):
+        _, out = self._run("nothing actionable %s" % MARK)
+        self.assertNotIn(MARK, out)
+        self.assertIn("no valid proposal", out)
+        self.assertIn("sha256=", out)
+
+    def test_rejected_proposal_not_logged(self):
+        reply = '```json\n{"action": "set_cron", "target": "%s", "new_value": "%s", ' \
+                '"rationale": "%s"}\n```' % (MARK, MARK, MARK)
+        _, out = self._run(reply)
+        self.assertNotIn(MARK, out)
+        self.assertIn("REJECTED (validation)", out)
+
+    def test_bad_action_not_logged(self):
+        reply = '```json\n{"action": "%s", "target": "t", "new_value": "1"}\n```' % MARK
+        _, out = self._run(reply)
+        self.assertNotIn(MARK, out)
+        self.assertIn("REJECTED (validation)", out)
+
+    def test_accepted_inert_target_not_logged(self):
+        reply = '```json\n{"action": "set_retain", "target": "%s", "new_value": "7", ' \
+                '"rationale": "%s"}\n```\n%s' % (MARK, MARK, MARK)
+        _, out = self._run(reply)
+        self.assertNotIn(MARK, out)
+        self.assertIn("proposal ACCEPTED: action=set_retain", out)
+        self.assertIn("INERT (no token)", out)
 
 
 if __name__ == "__main__":

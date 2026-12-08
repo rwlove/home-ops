@@ -11,10 +11,17 @@ artifact a third party can read in this PUBLIC repo. Three subcommands:
              messages (squash merges copy the title and the commit list into
              the commit on main, so those are the merge-time artifacts).
 
-The name list is NOT in this file. It lives once, in the workflow's top-level
-`env:` (DATACLASS_APP_NAMES / DATACLASS_PROTOCOL_NAMES, `|`-separated plain
-words). When those variables are unset (a local run) they are read from the
-workflow file, so there is a single definition. Tests inject placeholders.
+The restricted app-name list is NOT in this repo. It is the
+`RESTRICTED_APP_NAMES` repo secret, exposed to the script as
+DATACLASS_APP_NAMES (`|`- or newline-separated plain words). Source order:
+  1. $DATACLASS_APP_NAMES
+  2. a local file, `${XDG_CONFIG_HOME:-~/.config}/home-ops/data-classification-names`
+     (outside every worktree, so it can't be committed; one copy serves all).
+If neither exists: in CI (GITHUB_ACTIONS=true) the scan FAILS CLOSED (exit 2);
+on a workstation it prints a loud warning and skips, so a fresh clone can still
+commit. The generic download-protocol words (DATACLASS_PROTOCOL_NAMES) are not
+secret and stay in the workflow's `env:`; they are read from there when unset.
+Tests inject placeholders.
 
 A name is a hit when it is delimited by anything that is not a letter or
 digit, so `SVC_<APP>_ADDR`, `<app>-bridge` and `<app>.example` all match,
@@ -32,8 +39,7 @@ SCOPE of `files`: every tracked text file, except
   - machine config that names images, like the manifests:
     `.github/image-registry-allowlist.txt`, `.github/renovate/**`.
   - the files that define or cite the convention (EXEMPT_FILES, unchanged
-    from the original `*.md`-only job, plus the workflow that holds the name
-    list) and `docs/src/audit/**` (frozen).
+    from the original `*.md`-only job, plus the workflow) and `docs/src/audit/**` (frozen).
 Exit: 0 clean, 1 hit(s), 2 usage/config error (including an unset
 $PII_REGEX for the PII scans: fail closed, never a silent skip).
 """
@@ -56,7 +62,7 @@ EXEMPT_FILES = (
     ".agents/skills/historian.md",
     ".agents/skills/data-classification-audit.md",
     ".github/image-registry-allowlist.txt",
-    WORKFLOW,  # defines the name list
+    WORKFLOW,  # holds the protocol-word list
 )
 EXEMPT_GLOBS = (
     "docs/src/audit/*",
@@ -80,16 +86,50 @@ def _workflow_env(key: str) -> str | None:
     return m.group(1).strip("'\"") if m else None
 
 
-def load_names() -> str:
-    """Return the `a|b|c` alternation (apps + protocol words)."""
-    parts = []
-    for key in ("DATACLASS_APP_NAMES", "DATACLASS_PROTOCOL_NAMES"):
-        val = os.environ.get(key) or _workflow_env(key)
-        if val:
-            parts.append(val)
-    if not parts:
-        die("DATACLASS_APP_NAMES is not set and was not found in " + WORKFLOW)
-    return "|".join(parts)
+LOCAL_NAMES_FILE = (
+    Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    / "home-ops" / "data-classification-names"
+)
+
+
+def _local_names() -> str | None:
+    try:
+        text = LOCAL_NAMES_FILE.read_text()
+    except OSError:
+        return None
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+    return "|".join(lines) or None
+
+
+def load_names() -> str | None:
+    """Return the `a|b|c` alternation (apps + protocol words), or None for a
+    local run with no list (caller warns and skips). CI without it exits 2."""
+    apps = (os.environ.get("DATACLASS_APP_NAMES") or "").strip()
+    apps = "|".join(p for p in re.split(r"[|\n]", apps) if p.strip()) or _local_names()
+    if not apps:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(
+                "::error title=RESTRICTED_APP_NAMES unset::The restricted app-name "
+                "scan cannot run, so it cannot pass. Set the RESTRICTED_APP_NAMES "
+                "repo secret (Settings > Secrets and variables > Actions). Failing "
+                "closed on purpose.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        return None
+    proto = os.environ.get("DATACLASS_PROTOCOL_NAMES") or _workflow_env("DATACLASS_PROTOCOL_NAMES")
+    return "|".join(p for p in (apps, proto) if p)
+
+
+def skip_warning() -> int:
+    print(
+        "WARNING: data-classification app-name scan SKIPPED: no name list. Set\n"
+        "  DATACLASS_APP_NAMES, or put the list in\n"
+        f"  {LOCAL_NAMES_FILE}\n"
+        "(one name per line). CI still enforces it; this only skips your local check.",
+        file=sys.stderr,
+    )
+    return 0
 
 
 def compile_app_regex(names: str) -> re.Pattern[str]:
@@ -136,7 +176,10 @@ def report(where: str, line: str, show: bool) -> None:
 
 
 def cmd_files(args: argparse.Namespace) -> int:
-    rx = compile_app_regex(load_names())
+    names = load_names()
+    if names is None:
+        return skip_warning()
+    rx = compile_app_regex(names)
     hits = 0
     for path in tracked_files():
         if not in_scope(path):
@@ -224,7 +267,10 @@ def pr_artifacts(commits_file: str | None) -> list[tuple[str, str]]:
 
 
 def cmd_pr_text(args: argparse.Namespace) -> int:
-    rx = compile_app_regex(load_names())
+    names = load_names()
+    if names is None:
+        return skip_warning()
+    rx = compile_app_regex(names)
     pii = pii_regex()
     hits = 0
     for label, text in pr_artifacts(args.commits):

@@ -9,20 +9,27 @@ spec:
     kind: OCIRepository
     name: rook-ceph-cluster
   interval: 1h
-  # A Ceph point-release bump rolls all OSDs one at a time; on this 8-OSD
-  # cluster that can exceed 15m. The default 15m timeout expiring mid-upgrade
-  # is what wedged the v1.20.6 bump (#13662): Helm rolled the CephCluster spec
-  # back to the old cephVersion while Rook kept the daemons on the new one,
-  # leaving Rook stuck "waiting for upgrade to finish" indefinitely. Give the
-  # upgrade room, and do NOT auto-rollback the terminal failure — a chart
-  # rollback that reverts cephVersion is never safe on a live cluster.
+  # Never wait on Ceph health and never roll back. A chart rollback that
+  # reverts the CephCluster spec is never safe on a live cluster:
+  # - #13662: the v1.20.6 bump outran the 15m timeout and Helm rolled
+  #   cephVersion back while Rook kept the daemons on the new one, so Rook
+  #   waited "for upgrade to finish" forever.
+  # - 2026-12-08: the worker4 -> worker1 rename landed while Ceph was degraded
+  #   by that node's reinstall; the wait timed out and the first remediation
+  #   rolled storage.nodes back to the old name.
+  # Ceph health is still gated, without rollback, by the rook-ceph-cluster
+  # Kustomization's healthCheckExprs on the CephCluster (../ks.yaml).
+  # RetryOnFailure re-applies a failed upgrade (now only an apply error) with
+  # no remediation.
   install:
+    disableWait: true
     remediation:
       retries: 3
   upgrade:
-    remediation:
-      retries: 3
-      remediateLastFailure: false
+    disableWait: true
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
   values:
     cephBlockPools:
       # Ceph's built-in .mgr pool, declared so its rule follows the failure
@@ -150,6 +157,17 @@ spec:
                       operator: NotIn
                       values:
                         - beast
+        osd:
+          # Rook only provisions OSDs on nodes whose every taint the OSD
+          # placement tolerates, PreferNoSchedule included
+          # (k8sutil.NodeIsTolerable). worker1 carries the NFD coral
+          # PreferNoSchedule taint, so without this its OSD is skipped
+          # ("placement settings do not match").
+          tolerations:
+            - key: feature.node.kubernetes.io/dedicated
+              operator: Equal
+              value: frigate
+              effect: PreferNoSchedule
       resources:
         mgr:
           limits:
@@ -182,10 +200,19 @@ spec:
             memory: 256Mi
         mon:
           limits:
+            # Unchanged. Rook only warns below 1024MB and validates the LIMIT
+            # (mon.go cephMonPodMinimumMemory / controller.CheckPodMemory); it
+            # does not derive mon_memory_target or any cache sizing from the
+            # request or the limit in v1.21.3.
             memory: 1Gi
           requests:
             cpu: 50m
-            memory: 1Gi
+            # Was 1Gi, pinned to the limit. Live working set is ~85-95Mi; the
+            # 14d peak across all mon pods is ~605Mi with zero OOMKills, so
+            # 640Mi sits just above that peak, keeps the 1Gi limit for bursts,
+            # and frees 384Mi/mon of request headroom (worker2 had ~0.8Gi free, so
+            # a 1Gi mon could not land there; #209 moves the mons off beast).
+            memory: 640Mi
         osd:
           limits:
             memory: 4Gi

@@ -136,6 +136,17 @@ spec:
                 - matchExpressions:
                     - key: node-role.kubernetes.io/control-plane
                       operator: DoesNotExist
+        osd:
+          # Rook only provisions OSDs on nodes whose every taint the OSD
+          # placement tolerates, PreferNoSchedule included
+          # (k8sutil.NodeIsTolerable). worker1 carries the NFD coral
+          # PreferNoSchedule taint, so without this its OSD is skipped
+          # ("placement settings do not match").
+          tolerations:
+            - key: feature.node.kubernetes.io/dedicated
+              operator: Equal
+              value: frigate
+              effect: PreferNoSchedule
       resources:
         mgr:
           limits:

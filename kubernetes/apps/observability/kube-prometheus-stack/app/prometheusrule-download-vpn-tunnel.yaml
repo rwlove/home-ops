@@ -68,3 +68,88 @@ spec:
           for: 5m
           labels:
             severity: warning
+    # Exit-IP canary. The rules above prove the tunnel is up; they do
+    # not prove where traffic actually EXITS. Each downloads pod runs a
+    # `vpn-canary` sidecar (stock blackbox-exporter, in the pod's own netns)
+    # that asks Mullvad's checker whether this pod's request left via a
+    # Mullvad exit. PodMonitor download-vpn-exit-canary scrapes it every 2m,
+    # giving probe_success{pod=...}: 1 = exit is a Mullvad relay.
+    # probe_http_status_code tells the two failure modes apart:
+    #   200 + probe_success 0  = the checker answered "not a Mullvad exit":
+    #                            a real leak signal (critical).
+    #   no 200 + probe_success 0 = the check could not complete (tunnel
+    #                            down, checker down): inconclusive (warning,
+    #                            and only while gluetun is Ready; a not-Ready
+    #                            sidecar is DownloadVpnSidecarNotReady's job).
+    # The canary measures the pod's default egress path, not each app
+    # process; app-level binding (e.g. the download client's wg0 bind)
+    # is verified separately.
+    - name: download-vpn-exit-canary
+      rules:
+        - alert: DownloadVpnExitNotRelay
+          annotations:
+            summary: >-
+              Download pod exit is NOT a VPN relay: {{ $labels.namespace }}/{{ $labels.pod }}
+            description: >-
+              For 15m the exit-IP canary in {{ $labels.namespace }}/{{ $labels.pod }}
+              got an answer from Mullvad's checker saying this pod's traffic is
+              NOT leaving via a Mullvad exit. Treat as a leak: the pod's egress
+              is reaching the internet from the home WAN IP (or another
+              non-VPN path). The gluetun firewall and the per-app CNP are
+              meant to make this impossible, so something in both layers has
+              changed. Check, in order:
+              kubectl -n downloads exec {{ $labels.pod }} -c gluetun -- wget -qO- https://am.i.mullvad.net/json
+              kubectl -n downloads exec {{ $labels.pod }} -c gluetun -- ip route
+              kubectl -n downloads get ciliumnetworkpolicy -o name
+              Stopping the workload (scale to 0) is the safe containment if
+              the exit really is the home WAN IP.
+          expr: |
+            (
+              probe_success{namespace="downloads", job=~".*download-vpn-exit-canary"} == 0
+            )
+            and on (namespace, pod)
+            (
+              probe_http_status_code{namespace="downloads", job=~".*download-vpn-exit-canary"} == 200
+            )
+          for: 15m
+          labels:
+            severity: critical
+        - alert: DownloadVpnExitCanaryUnavailable
+          annotations:
+            summary: >-
+              Download VPN exit canary not reporting: {{ $labels.namespace }}/{{ $labels.pod }}
+            description: >-
+              The exit-IP canary for {{ $labels.namespace }}/{{ $labels.pod }}
+              has been failing to complete, or has no data at all, for 15m
+              while its gluetun sidecar is Ready. Until it recovers there is
+              NO continuous proof that this pod exits via a VPN relay (the
+              pod still fails closed). Likely causes: Mullvad's checker is
+              down or rate-limiting (several pods at once), the `vpn-canary`
+              sidecar is crashing or not scraped (PodMonitor
+              download-vpn-exit-canary, gluetun FIREWALL_INPUT_PORTS 9115),
+              or a new gluetun pod was added without the canary. Check:
+              kubectl -n downloads logs {{ $labels.pod }} -c vpn-canary --tail=50
+              kubectl -n downloads exec {{ $labels.pod }} -c gluetun -- wget -qO- https://am.i.mullvad.net/json
+          expr: |
+            (
+              (
+                probe_success{namespace="downloads", job=~".*download-vpn-exit-canary"} == 0
+                and on (namespace, pod)
+                probe_http_status_code{namespace="downloads", job=~".*download-vpn-exit-canary"} != 200
+              )
+              and on (namespace, pod)
+              max by (namespace, pod) (
+                kube_pod_init_container_status_ready{namespace="downloads", container="gluetun"} == 1
+              )
+            )
+            or
+            (
+              max by (namespace, pod) (
+                kube_pod_init_container_status_ready{namespace="downloads", container="gluetun"} == 1
+              )
+              unless on (namespace, pod)
+              probe_success{namespace="downloads", job=~".*download-vpn-exit-canary"}
+            )
+          for: 15m
+          labels:
+            severity: warning

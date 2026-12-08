@@ -1,0 +1,23 @@
+# blackbox-exporter config for the per-pod VPN exit-IP canary (the
+# `vpn-canary` native sidecar in each downloads pod). Mounted into every
+# downloads pod that has a gluetun sidecar; see
+# kubernetes/apps/observability/kube-prometheus-stack/app/prometheusrule-download-vpn-tunnel.yaml.
+modules:
+  # Asks Mullvad's own checker whether THIS request left via a Mullvad
+  # exit. The pod's only sound egress is the gluetun tunnel, so success
+  # means "exit is a VPN relay"; a 200 whose body says mullvad_exit_ip is
+  # false means the request left via the home WAN (a leak); no 200 at all
+  # means the check itself could not complete (tunnel down, checker down).
+  mullvad_exit:
+    prober: http
+    # Must stay below the PodMonitor scrapeTimeout (30s).
+    timeout: 20s
+    http:
+      method: GET
+      valid_status_codes: [200]
+      # IPv4 only: the tunnel carries a v6 address too, but the CNP/firewall
+      # posture is v4 and a v6 attempt would just add a failure mode.
+      preferred_ip_protocol: ip4
+      ip_protocol_fallback: false
+      fail_if_body_not_matches_regexp:
+        - '"mullvad_exit_ip"\s*:\s*true'

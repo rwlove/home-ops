@@ -69,7 +69,7 @@ spec:
             env:
               # Inbound on eth0 is dropped unless listed: the web UI port
               # (envoy route + kubelet probes).
-              FIREWALL_INPUT_PORTS: "5800"
+              FIREWALL_INPUT_PORTS: "5800,9115"
               # Pod + service CIDRs and the LAN stay off-tunnel so replies to
               # envoy and kubelet route via eth0. Does not overlap Mullvad's
               # 10.64.0.0/10 tunnel range.
@@ -126,6 +126,37 @@ spec:
               capabilities:
                 add:
                   - NET_ADMIN
+          # Exit-IP canary (native sidecar, no probes: it must never gate pod
+          # Ready). A stock blackbox-exporter in the pod netns, so its egress
+          # takes the exact path the app's traffic takes (through gluetun's
+          # tunnel; the CNP admits only the WireGuard UDP). Prometheus scrapes
+          # /probe (PodMonitor vpn-exit-canary, observability ns) and the
+          # module asks Mullvad's own checker whether this request exited via
+          # a Mullvad relay: probe_success{pod=...} is 1 only if the response
+          # says mullvad_exit_ip=true. Alerts: DownloadVpnExitNotRelay /
+          # DownloadVpnExitCanaryUnavailable (prometheusrule-download-vpn-tunnel.yaml).
+          vpn-canary:
+            image:
+              repository: quay.io/prometheus/blackbox-exporter
+              tag: v0.30.0
+            args:
+              - --config.file=/etc/vpn-canary/blackbox.yaml
+              - --web.listen-address=:9115
+            resources:
+              requests:
+                cpu: 5m
+                memory: 16Mi
+              limits:
+                memory: 64Mi
+            restartPolicy: Always
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+              seccompProfile:
+                type: RuntimeDefault
         containers:
           app:
             image:
@@ -179,6 +210,15 @@ spec:
                 name: jdownloader2
                 port: 5800
     persistence:
+      vpn-canary-config:
+        type: configMap
+        name: vpn-exit-canary-blackbox
+        advancedMounts:
+          jdownloader2:
+            vpn-canary:
+              - path: /etc/vpn-canary/blackbox.yaml
+                subPath: blackbox.yaml
+                readOnly: true
       config:
         existingClaim: jdownloader-config-pvc
         globalMounts:

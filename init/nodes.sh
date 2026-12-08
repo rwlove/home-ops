@@ -11,9 +11,11 @@ MASTER_INIT="master1"
 JOIN_MASTERS=(master2 master3)
 
 # Nodes that get the kubelet patches in init/patches/small-control-plane/: the
-# ~10Gi VM masters, where the cluster-wide memory reservations leave too little
-# headroom above the eviction threshold (see docs/src/kubelet_tuning.md).
-SMALL_CONTROL_PLANE=(master2 master3)
+# ~10Gi VM master (master3), where the cluster-wide memory reservations leave
+# too little headroom above the eviction threshold (see
+# docs/src/kubelet_tuning.md). master2 is bare metal (MS-01) and keeps the
+# cluster-wide values.
+SMALL_CONTROL_PLANE=(master3)
 
 # Make a node's /etc/kubernetes/patches match git: the small-control-plane
 # patches on SMALL_CONTROL_PLANE nodes, empty everywhere else. kubeadm reads
@@ -41,7 +43,7 @@ LONGHORN_NODES=(master1 worker2 worker3 worker4 worker5 worker6 worker7)
 # failureDomain set to chassis, no PG keeps more than one replica on beast
 # and taking beast offline leaves every PG active. Rook reads
 # topology.rook.io/chassis only when it first creates a node's OSDs, so a
-# new OSD node (the MS-01) must be labelled before it joins the CephCluster
+# new OSD node (master2, the MS-01; chassis ms01) must be labelled before it joins the CephCluster
 # storage list. Chassis names must not collide with CRUSH host bucket names
 # (<host>-<domain-with-dashes>), so the short machine name is safe.
 declare -A CEPH_CHASSIS=(

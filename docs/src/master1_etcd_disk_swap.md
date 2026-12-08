@@ -14,7 +14,7 @@ the NVMe under `/`. Captured 2026-05-05 from a diagnostic session.
 master1's etcd is the slow voter and the cause of intermittent
 apiserver timeouts on this cluster. Confirmed via Prometheus:
 
-| 10m p99 | master1 (192.168.1.9) | master2 (192.168.4.9) | master3 (192.168.4.10) |
+| 10m p99 | master1 (192.168.1.9) | master2 (192.168.4.9 then; VM) | master3 (192.168.4.10) |
 |---|---|---|---|
 | `etcd_disk_wal_fsync` | **31 ms** | 17 ms | 16 ms |
 | `etcd_disk_backend_commit` | **103 ms** | 29 ms | 27 ms |
@@ -86,7 +86,7 @@ the RTL-SDR receiver (USB dongle on master1) is down until master1 rejoins.
 
 !!! warning "Single point of failure during the window"
     From Phase 3 until master1 rejoins, etcd runs on **2 of 2** voters —
-    master2 and master3, **both VMs on beast**. Any beast hiccup in that
+    master2 and master3, **both VMs on beast** when this plan was written (master2 is now bare metal at 192.168.4.15, so only master3 shares beast). Any beast hiccup in that
     window stops the API (running workloads keep running; nothing can be
     scheduled or changed). Don't do anything to beast during the swap, and
     don't stretch the window.
@@ -370,7 +370,7 @@ In order:
    deciding what to do.
 3. **Then promote worker2 as a control plane** per
    [Promote Worker to Control Plane](promote_worker_to_control_plane.md),
-   retiring the VM master2.
+   retiring the VM master2. (Done: master2 was replaced by bare-metal MS-01 hardware at 192.168.4.15 instead.)
 4. **Then repeat for master3** with another bare-metal worker, so all
    three control planes live in independent failure domains.
 

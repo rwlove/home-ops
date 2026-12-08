@@ -69,11 +69,11 @@ bash rolling-upgrade.sh          # runs in the foreground; long — background i
   healthy one.
 - **Kubelet patches on upgrade:** `kubeadm upgrade node` re-renders the
   kubelet config from the `kubelet-config` ConfigMap. Without the node's
-  patches it drops master2/3's small-control-plane memory override.
+  patches it drops master3's small-control-plane memory override.
   `pkg_upgrade_reboot` syncs the patches (`init/nodes.sh`) and passes
   `init/upgradeconfiguration.yaml`, the same as `just cluster kubelet-resync`.
-- **Both VM control planes:** master2 then master3, one at a time with the
-  etcd quorum gate between. Before 2026-12-05 the script skipped master2. The
+- **Control planes master2 then master3** (master3 is the only VM now), one
+  at a time with the etcd quorum gate between. Before 2026-12-05 the script skipped master2. The
   final verify now aborts if any node except spark (upgraded separately)
   missed the target version.
 - **Stale operator kubeconfig:** `kubeadm upgrade` renews `admin.conf` on the

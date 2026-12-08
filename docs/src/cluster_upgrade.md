@@ -71,8 +71,8 @@ operator's instruction.
 
 1. `master1` — `kubeadm upgrade apply v1.36.4` only (no drain).
 2. `master2` → `master3` — full node upgrade, one at a time, verify etcd
-   quorum between (both are VMs on beast; never concurrent — 2 down = lost
-   quorum).
+   quorum between (never concurrent — 2 down = lost quorum; master2 was a
+   VM on beast at the time of this run, now bare metal).
 3. Workers — `worker7 → worker3 → worker2 → worker6 → worker5 → worker4
    → worker8` (hardware-pinned last).
 4. `spark` — k8s-only (driver/kernel held), per the note above.

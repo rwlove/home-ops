@@ -104,8 +104,7 @@ discoverable via `just --list` and can't rot into dead doc links. Reserve
 
 | Script | Purpose |
 |---|---|
-| `claude-worktree.sh` | Create a dated git worktree (`home-ops.worktrees/YYYY-MM-DD-<slug>`) on a new `claude/<…>` branch off `origin/main`. |
-| `claude-worktree-cleanup.sh` | Remove merged Claude worktrees and their branches. |
+| `claude-worktree.sh` | Create a git worktree (`home-ops.worktrees/<slug>`) on a new `claude/<slug>` branch off `origin/main`. Merged worktrees are removed nightly by the workstation's worktree-reaper (ansible role `desktop/worktree-reaper`). |
 
 ## App-specific
 

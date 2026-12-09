@@ -22,8 +22,11 @@ repo. They MUST NOT share the primary working checkout.
   Do all edits, commits, and pushes from inside that worktree
   (`git -C <worktree> ...` or `cd` into it). The object store is
   shared; the index, HEAD, and working tree are not.
-- **Clean up when merged:** `git worktree remove <path>` then
-  `git branch -D <branch>`.
+- **Clean up when merged:** on the workstation, the nightly
+  worktree-reaper (ansible role `desktop/worktree-reaper`) removes the
+  worktree and its branch once the PR has merged and the worktree is
+  clean, idle and over 24h old. Elsewhere: `git worktree remove <path>`
+  then `git branch -D <branch>`.
 
 ## Why
 

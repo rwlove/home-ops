@@ -28,8 +28,12 @@ spec:
           - sabnzbd
           - slskd
   podMetricsEndpoints:
-    - portNumber: 9115
-      path: /probe
+    # No port/portNumber: the operator turns those into a keep on a DECLARED
+    # containerPort, and the sidecar declares none (declaring one would change
+    # the pod templates and restart all five pods). Instead take the per-
+    # container target Prometheus emits for port-less containers, keep only
+    # the canary, and point it at <podIP>:9115.
+    - path: /probe
       interval: 2m
       scrapeTimeout: 30s
       params:
@@ -37,3 +41,12 @@ spec:
           - mullvad_exit
         target:
           - https://am.i.mullvad.net/json
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_container_name]
+          regex: vpn-canary
+          action: keep
+        - sourceLabels: [__meta_kubernetes_pod_ip]
+          regex: (.+)
+          targetLabel: __address__
+          replacement: $1:9115
+          action: replace

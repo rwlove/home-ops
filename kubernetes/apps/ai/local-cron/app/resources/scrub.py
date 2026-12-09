@@ -8,10 +8,12 @@ device IPs in its reply). This is the harness-level backstop, applied once at
 the shared send path (triage_run.notify_email).
 
   * RFC1918 IPv4 (10/8, 172.16/12, 192.168/16) -> <internal-ip>
-  * internal FQDNs -> <host>: names ending in a built-in internal suffix
-    (cluster.local, .svc, .local, .lan, .internal, .home.arpa) plus any
-    comma-separated suffixes in SCRUB_DOMAINS (set from ${SECRET_DOMAIN} in the
-    cron env, never committed).
+  * internal FQDNs -> their short host name (first label): names ending in a
+    built-in internal suffix (cluster.local, .svc, .local, .lan, .internal,
+    .home.arpa) plus any comma-separated suffixes in SCRUB_DOMAINS (set from
+    ${SECRET_DOMAIN} in the cron env, never committed). The domain is what
+    stays private; the short name ("brain", "grafana") is already public in
+    this repo and is what makes a finding actionable ("<host>" was not).
 
 It runs AFTER the finding gate (is_empty_finding), on the outgoing body only, so
 a body that is nothing but addresses is still a real finding and still sent
@@ -23,7 +25,6 @@ import os
 import re
 
 IP_PLACEHOLDER = "<internal-ip>"
-HOST_PLACEHOLDER = "<host>"
 
 _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
 _RFC1918 = re.compile(
@@ -50,10 +51,14 @@ def _fqdn_re():
     )
 
 
+def _short_name(m):
+    return m.group(0).split(".", 1)[0]
+
+
 def scrub(text):
     """Return (scrubbed_text, n_replacements)."""
     if not text:
         return text, 0
     out, n1 = _RFC1918.subn(IP_PLACEHOLDER, text)
-    out, n2 = _fqdn_re().subn(HOST_PLACEHOLDER, out)
+    out, n2 = _fqdn_re().subn(_short_name, out)
     return out, n1 + n2

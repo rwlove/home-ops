@@ -35,10 +35,12 @@ class Ips(unittest.TestCase):
 
 class Hosts(unittest.TestCase):
     def test_builtin_internal_suffixes(self):
-        for h in ("grafana.observability.svc.cluster.local", "mcp.local",
-                  "nas.lan", "router.home.arpa", "db.internal", "svc.ai.svc"):
+        for h, short in (("grafana.observability.svc.cluster.local", "grafana"),
+                         ("mcp.local", "mcp"), ("nas.lan", "nas"),
+                         ("router.home.arpa", "router"), ("db.internal", "db"),
+                         ("svc.ai.svc", "svc")):
             out, n = scrub.scrub("dial %s now" % h)
-            self.assertEqual(out, "dial <host> now", h)
+            self.assertEqual(out, "dial %s now" % short, h)
             self.assertEqual(n, 1)
 
     def test_public_names_and_files_untouched(self):
@@ -49,8 +51,14 @@ class Hosts(unittest.TestCase):
     def test_env_domains(self):
         with mock.patch.dict(os.environ, {"SCRUB_DOMAINS": ".example.test, other.test"}):
             out, n = scrub.scrub("a.example.test and b.other.test and c.example.org")
-        self.assertEqual(out, "<host> and <host> and c.example.org")
+        self.assertEqual(out, "a and b and c.example.org")
         self.assertEqual(n, 2)
+
+    def test_env_domain_with_port_keeps_short_name(self):
+        # The 2026-12-09 case: an exporter instance label rendered as "<host>".
+        with mock.patch.dict(os.environ, {"SCRUB_DOMAINS": "example.test"}):
+            out, _ = scrub.scrub("brain.example.test:9100: age-move.service failed")
+        self.assertEqual(out, "brain:9100: age-move.service failed")
 
     def test_bad_env_domain_ignored(self):
         with mock.patch.dict(os.environ, {"SCRUB_DOMAINS": "x.test;evil, ("}):
@@ -77,6 +85,7 @@ class SendPath(unittest.TestCase):
         sent, logs = self._send("infra triage 192.168.1.22", body)
         self.assertNotIn("192.168", sent["body"] + sent["subject"])
         self.assertNotIn("cluster.local", sent["body"])
+        self.assertIn("check grafana", sent["body"])
         self.assertIn("<internal-ip>", sent["body"])
         joined = " ".join(logs)
         self.assertNotIn("192.168", joined)

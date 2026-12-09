@@ -60,6 +60,22 @@ spec:
       - --collector.filesystem.mount-points-exclude=^/(dev|proc|run/credentials/.+|sys|var/lib/docker/.+|var/lib/containers/storage/.+|var/lib/kubelet/pods/.+)($|/)
       - --collector.filesystem.fs-types-exclude=^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fuse(\..*)?|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|erofs|sysfs|tracefs)$
 
+    # Textfile collector for host-written metrics. The ansible role
+    # kubernetes/reboot_signal (rwlove/ansible, playbooks/node-reboot-signal.yaml)
+    # drops node_reboot_required.prom here from a systemd timer; the
+    # NodeRebootRequired alert reads it. extraArgs (appended after defaultArgs)
+    # carries the one new flag, so nothing repeats. DirectoryOrCreate lets the
+    # pod start on nodes the role has not run on (spark, and any node before
+    # its first run): the directory is just empty and the alert stays silent.
+    extraArgs:
+      - --collector.textfile.directory=/var/lib/node_exporter/textfile
+    extraHostVolumeMounts:
+      - name: textfile
+        hostPath: /var/lib/node_exporter/textfile
+        mountPath: /var/lib/node_exporter/textfile
+        readOnly: true
+        type: DirectoryOrCreate
+
     # hostNetwork MUST be true (also the chart default) or the network
     # collector reports the POD's netns, not the host's: every node showed
     # only eth0+lo with a ~253MB lifetime counter, so every per-node network

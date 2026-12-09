@@ -1,0 +1,33 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  labels:
+    prometheus: k8s
+    role: alert-rules
+  name: node-reboot-required-rules
+spec:
+  groups:
+    - name: node-reboot-required.rules
+      rules:
+        # node_reboot_required comes from the node-exporter textfile
+        # collector: a systemd timer on each CentOS node (ansible role
+        # kubernetes/reboot_signal) writes one series per reason.
+        #   kernel   - the running kernel is older than the newest installed one
+        #   packages - `dnf needs-restarting -r` says core packages changed
+        # Nodes without the timer (spark, anything before its first run)
+        # export no series, so nothing fires for them.
+        #
+        # for: 24h: a node waiting for its planned window is normal for a
+        # while; a node still pending a day later has been forgotten. Reboots
+        # are coordinated (drain, one node at a time, etcd quorum), never
+        # automatic, so this is a nudge to schedule one.
+        - alert: NodeRebootRequired
+          expr: max by (instance, reason) (node_reboot_required) == 1
+          for: 24h
+          labels:
+            severity: warning
+          annotations:
+            summary: Reboot pending on {{ $labels.instance }} ({{ $labels.reason }})
+            description: "{{ $labels.instance }} has needed a reboot for over 24h (reason: {{ $labels.reason }}). kernel: a newer kernel is installed than the one running. packages: `dnf needs-restarting -r` reports updated core packages. Schedule the reboot as a planned, drained, one-node-at-a-time restart; do not reboot a control-plane node without checking etcd quorum."

@@ -17,7 +17,7 @@ only how the cluster runs it.
 | Window | `--max-runtime 6h`; the Job deadline is 7h (it also counts Pending time) so the script's own clean stop always wins |
 | Node | the Spark (arm64, GB10): one time-sliced `nvidia.com/gpu` slot for NVENC |
 | Priority | default (0): evicted before the inference path under memory pressure |
-| Library | direct NFS PV, `${NFS_HOST}` / `${NFS_PATH}` from the 1Password item `av1corrector` |
+| Library | direct NFS PV, `${NFS_HOST}` / `${NFS_PATH}` from the 1Password item `mediacorrector` |
 | Cache | 2Gi `ceph-block` PVC at `/cache` (probe, verify and encode-speed caches) |
 
 The job **deletes each source** once its HEVC copy has passed a full verify

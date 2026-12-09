@@ -172,7 +172,7 @@ done
 
 **No recovery block at all** — these clusters have never been wired for Barman recovery. **Add a `bootstrap.recovery` block (and confirm an `ObjectStore` + `ScheduledBackup` exist) before any rebuild that needs them to survive:**
 
-- `authelia`, `av1corrector`, `kagent-substrate`, `khoj`, `langgraph-memory`, `monica`, `nametag`, `videodupfinder`, `vikunja`, `wardrowbe`, `windmill`
+- `authelia`, `kagent-substrate`, `khoj`, `langgraph-memory`, `monica`, `nametag`, `videodupfinder`, `vikunja`, `wardrowbe`, `windmill`
 
 For commented and no-recovery sets, edit `cluster.yaml` to include:
 

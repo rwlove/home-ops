@@ -16,11 +16,11 @@ _Production-grade Kubernetes for a household._
 
 <br/>
 
-![apps](https://img.shields.io/badge/apps-231-blue?style=for-the-badge)
-![helmreleases](https://img.shields.io/badge/HelmReleases-221-326CE5?style=for-the-badge&logo=helm&logoColor=white)
+![apps](https://img.shields.io/badge/apps-230-blue?style=for-the-badge)
+![helmreleases](https://img.shields.io/badge/HelmReleases-220-326CE5?style=for-the-badge&logo=helm&logoColor=white)
 ![nodes](https://img.shields.io/badge/k8s_nodes-11-326CE5?style=for-the-badge&logo=kubernetes&logoColor=white)
 ![cnpg](https://img.shields.io/badge/Postgres_clusters-29-336791?style=for-the-badge&logo=postgresql&logoColor=white)
-![secrets](https://img.shields.io/badge/secrets-81-0572EC?style=for-the-badge&logo=1password&logoColor=white)
+![secrets](https://img.shields.io/badge/secrets-80-0572EC?style=for-the-badge&logo=1password&logoColor=white)
 ![age](https://img.shields.io/badge/cluster_age-5%2B_years-success?style=for-the-badge)
 
 </div>
@@ -172,7 +172,6 @@ Worker nodes attach to **iot** and **sec** VLANs via Multus for direct camera an
 | **av1corrector / videodupfinder / medialyze** | Custom video tooling |
 | **Theme Park** | Consistent UI theming across apps |
 | **Batocera Webdashboard Pro** | Retro-gaming console dashboard |
-| **kodi-playback-watcher** | Bridge for Kodi playback state |
 
 </details>
 

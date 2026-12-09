@@ -17,8 +17,9 @@
 #   cd ~/workspace/claude-workspace/home-ops.worktrees/<task-slug>
 #   claude
 #
-# When done, clean up with:
-#   tools/claude-worktree-cleanup.sh <task-slug>
+# No cleanup step: the workstation's nightly worktree-reaper (ansible
+# role desktop/worktree-reaper) removes the worktree and its branch once
+# the PR has merged and the worktree is clean, idle and over 24h old.
 set -eu
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"

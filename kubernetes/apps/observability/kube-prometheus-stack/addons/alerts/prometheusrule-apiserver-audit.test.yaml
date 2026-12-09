@@ -1,0 +1,66 @@
+---
+# promtool unit test for prometheusrule-apiserver-audit.yaml (KubeApiserverAuditLogSilent).
+# Not a Kubernetes manifest: deliberately absent from kustomization.yaml.
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # a: steady auditing                                   -> silent.
+  # b: audit off from the start (counter flat at 0)      -> fires after 30m.
+  # c: audits for 2h, then restarts without audit        -> fires once the
+  #    6h window holds only the flat counter, plus 30m.
+  # d: a quiet apiserver, ~3 events/h                    -> silent.
+  # e: another job exposing the metric (scheduler), flat -> ignored.
+  - interval: 1m
+    input_series:
+      - series: 'apiserver_audit_event_total{job="apiserver",instance="10.0.0.1:6443"}'
+        values: "0+5x600"
+      - series: 'apiserver_audit_event_total{job="apiserver",instance="10.0.0.2:6443"}'
+        values: "0x600"
+      - series: 'apiserver_audit_event_total{job="apiserver",instance="10.0.0.3:6443"}'
+        values: "0+5x120 0x480"
+      - series: 'apiserver_audit_event_total{job="apiserver",instance="10.0.0.4:6443"}'
+        values: "0+0.05x600"
+      - series: 'apiserver_audit_event_total{job="kube-scheduler",instance="10.0.0.1:10259"}'
+        values: "0x600"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: KubeApiserverAuditLogSilent
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: KubeApiserverAuditLogSilent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: "10.0.0.2:6443"
+            exp_annotations:
+              summary: "Apiserver 10.0.0.2:6443 has written no audit events for 6h"
+              description: "Audit logging is probably off on this apiserver, so changes it serves can't be attributed. Check the static manifest on that control-plane node for the --audit-* flags and the audit-policy / audit-log volumes. If they're missing, the manifest was rendered from a kubeadm-config ConfigMap without them: re-apply per docs/src/apiserver_audit_logging.md."
+      - eval_time: 500m
+        alertname: KubeApiserverAuditLogSilent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: "10.0.0.2:6443"
+            exp_annotations:
+              summary: "Apiserver 10.0.0.2:6443 has written no audit events for 6h"
+              description: "Audit logging is probably off on this apiserver, so changes it serves can't be attributed. Check the static manifest on that control-plane node for the --audit-* flags and the audit-policy / audit-log volumes. If they're missing, the manifest was rendered from a kubeadm-config ConfigMap without them: re-apply per docs/src/apiserver_audit_logging.md."
+      - eval_time: 520m
+        alertname: KubeApiserverAuditLogSilent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: "10.0.0.2:6443"
+            exp_annotations:
+              summary: "Apiserver 10.0.0.2:6443 has written no audit events for 6h"
+              description: "Audit logging is probably off on this apiserver, so changes it serves can't be attributed. Check the static manifest on that control-plane node for the --audit-* flags and the audit-policy / audit-log volumes. If they're missing, the manifest was rendered from a kubeadm-config ConfigMap without them: re-apply per docs/src/apiserver_audit_logging.md."
+          - exp_labels:
+              severity: warning
+              instance: "10.0.0.3:6443"
+            exp_annotations:
+              summary: "Apiserver 10.0.0.3:6443 has written no audit events for 6h"
+              description: "Audit logging is probably off on this apiserver, so changes it serves can't be attributed. Check the static manifest on that control-plane node for the --audit-* flags and the audit-policy / audit-log volumes. If they're missing, the manifest was rendered from a kubeadm-config ConfigMap without them: re-apply per docs/src/apiserver_audit_logging.md."

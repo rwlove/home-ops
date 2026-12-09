@@ -141,16 +141,31 @@ spec:
         # percentage_used is NVMe-only; SATA SSDs report wear as a
         # normalized life-remaining attribute (100 -> 0), converted here
         # to percent used so both share the 80% bar.
+        #
+        # Keyed on (instance, serial_number), not sdX: after a reboot reorders
+        # the disks the same drive keeps one alert identity (and one silence
+        # match), instead of resolving under one name and re-firing under
+        # another. `device` is deliberately NOT an alert label, since a label
+        # that changes mid-`for` would reset the pending timer; today's name
+        # is looked up from smartctl_device in the annotation. Drives with no
+        # serial (virtual disks) are left out.
         - alert: SmartDeviceEnduranceHigh
           annotations:
             summary:
-              Device {{ $labels.device }} on instance {{ $labels.instance }}
+              Drive {{ with printf "max by (device) (smartctl_device{instance='%s',serial_number='%s'})" $labels.instance $labels.serial_number | query }}{{ . | first | label "device" }}{{ end }}
+              (serial {{ $labels.serial_number }}) on {{ $labels.instance }}
               has used {{ $value }}% of its rated write endurance.
           expr: |
-            max by (instance, device) (smartctl_device_percentage_used) >= 80
+            max by (instance, serial_number) (
+              smartctl_device_percentage_used
+              * on (instance, device) group_left (serial_number)
+              max by (instance, device, serial_number) (smartctl_device{serial_number!=""})
+            ) >= 80
             or
-            max by (instance, device) (
-              100 - smartctl_device_attribute{attribute_value_type="value",attribute_name=~"Wear_Leveling_Count|Media_Wearout_Indicator"}
+            max by (instance, serial_number) (
+              (100 - smartctl_device_attribute{attribute_value_type="value",attribute_name=~"Wear_Leveling_Count|Media_Wearout_Indicator"})
+              * on (instance, device) group_left (serial_number)
+              max by (instance, device, serial_number) (smartctl_device{serial_number!=""})
             ) >= 80
           for: 1h
           labels:
@@ -196,14 +211,22 @@ spec:
         # Pending sectors are unreadable blocks the drive hasn't remapped
         # yet. They can clear on their own when the block is rewritten, so
         # only a count that holds for a full day is a problem.
+        #
+        # Keyed on (instance, serial_number) for the same reason as
+        # SmartDeviceEnduranceHigh: a rename mid-24h must not restart the
+        # `for` clock or re-label the alert. `device` comes from the
+        # annotation lookup.
         - alert: SmartDevicePendingSectors
           annotations:
             summary:
-              Drive {{ $labels.device }} on {{ $labels.instance }} has had
-              {{ $value }} unreadable pending sector(s) for 24h.
+              Drive {{ with printf "max by (device) (smartctl_device{instance='%s',serial_number='%s'})" $labels.instance $labels.serial_number | query }}{{ . | first | label "device" }}{{ end }}
+              (serial {{ $labels.serial_number }}) on {{ $labels.instance }} has
+              had {{ $value }} unreadable pending sector(s) for 24h.
           expr: |
-            max by (instance, device) (
+            max by (instance, serial_number) (
               smartctl_device_attribute{attribute_value_type="raw",attribute_name="Current_Pending_Sector"}
+              * on (instance, device) group_left (serial_number)
+              max by (instance, device, serial_number) (smartctl_device{serial_number!=""})
             ) > 0
           for: 24h
           labels:

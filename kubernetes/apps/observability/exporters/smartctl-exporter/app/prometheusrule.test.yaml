@@ -1,6 +1,6 @@
 ---
 # promtool unit tests for prometheusrule.yaml (SmartDeviceBadSectorsGrowing,
-# SmartDevicePendingSectors). Not a Kubernetes manifest: deliberately absent
+# SmartDevicePendingSectors, SmartDeviceEnduranceHigh, SmartDeviceDisappeared). Not a Kubernetes manifest: deliberately absent
 # from kustomization.yaml.
 #
 # Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
@@ -97,13 +97,30 @@ tests:
           - exp_labels: {severity: warning, instance: h9, device: sdg, serial_number: R3, attribute_name: Reallocated_Sector_Ct}
             exp_annotations:
               summary: "Drive sdg (serial R3) on h9 gained 3 Reallocated_Sector_Ct in the last 24h; the disk is still degrading. Plan a replacement."
-  # Pending: E clears after 10h -> silent; F holds 26h -> fires.
+  # Pending (keyed on serial; hourly samples, `for: 24h`):
+  #   P1 holds 2 sectors all 40h and is renamed sdb -> sdc at t=10h (a reboot
+  #   reorder). It must stay ONE alert identity: the 24h clock is not reset by
+  #   the rename, it fires at 28h with labels {instance, serial_number} only,
+  #   and the annotation names today's device (sdc).
+  #   P2 clears after 10h -> silent. P3 has no serial (virtual) -> left out.
   - interval: 1h
     input_series:
       - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Current_Pending_Sector",device="sdb",instance="beast",job="smartctl-exporter"}'
-        values: "0x2 4x10 0x20"
+        values: "2x10 _x30"
       - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Current_Pending_Sector",device="sdc",instance="beast",job="smartctl-exporter"}'
-        values: "0x2 2x30"
+        values: "_x11 2x30"
+      - series: 'smartctl_device{device="sdb",instance="beast",job="smartctl-exporter",serial_number="P1"}'
+        values: "1x10 _x30"
+      - series: 'smartctl_device{device="sdc",instance="beast",job="smartctl-exporter",serial_number="P1"}'
+        values: "_x11 1x30"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Current_Pending_Sector",device="sdd",instance="beast",job="smartctl-exporter"}'
+        values: "0x2 4x10 0x28"
+      - series: 'smartctl_device{device="sdd",instance="beast",job="smartctl-exporter",serial_number="P2"}'
+        values: "1x40"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Current_Pending_Sector",device="sde",instance="beast",job="smartctl-exporter"}'
+        values: "5x40"
+      - series: 'smartctl_device{device="sde",instance="beast",job="smartctl-exporter",serial_number=""}'
+        values: "1x40"
     alert_rule_test:
       - eval_time: 20h
         alertname: SmartDevicePendingSectors
@@ -111,33 +128,87 @@ tests:
       - eval_time: 28h
         alertname: SmartDevicePendingSectors
         exp_alerts:
-          - exp_labels: {severity: warning, instance: beast, device: sdc}
+          - exp_labels: {severity: warning, instance: beast, serial_number: P1}
             exp_annotations:
-              summary: "Drive sdc on beast has had 2 unreadable pending sector(s) for 24h."
-  # Endurance: NVMe percentage_used 85 fires; SATA wear value 15 (85% used)
-  # fires; SATA wear value 28 (72% used) and NVMe 50 stay silent.
+              summary: "Drive sdc (serial P1) on beast has had 2 unreadable pending sector(s) for 24h."
+  # Letter swap: P4 sits on sdb and P5 on sdc, both holding pending sectors,
+  # then a reboot at t=12h swaps the letters (P4 -> sdc, P5 -> sdb). Each
+  # serial stays its own single alert with the same labels before and after
+  # the swap, and the annotation follows the new letter: P4 reads sdc, P5 sdb.
   - interval: 1h
     input_series:
-      - series: 'smartctl_device_percentage_used{device="nvme0",instance="w2",job="smartctl-exporter",pod="a"}'
-        values: "85x3"
-      - series: 'smartctl_device_percentage_used{device="nvme1",instance="w2",job="smartctl-exporter",pod="a"}'
-        values: "50x3"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Current_Pending_Sector",device="sdb",instance="h4",job="smartctl-exporter"}'
+        values: "3x11 7x30"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Current_Pending_Sector",device="sdc",instance="h4",job="smartctl-exporter"}'
+        values: "7x11 3x30"
+      - series: 'smartctl_device{device="sdb",instance="h4",job="smartctl-exporter",serial_number="P4"}'
+        values: "1x11 _x30"
+      - series: 'smartctl_device{device="sdc",instance="h4",job="smartctl-exporter",serial_number="P5"}'
+        values: "1x11 _x30"
+      - series: 'smartctl_device{device="sdc",instance="h4",job="smartctl-exporter",serial_number="P4"}'
+        values: "_x12 1x30"
+      - series: 'smartctl_device{device="sdb",instance="h4",job="smartctl-exporter",serial_number="P5"}'
+        values: "_x12 1x30"
+    alert_rule_test:
+      - eval_time: 11h
+        alertname: SmartDevicePendingSectors
+        exp_alerts: []
+      - eval_time: 30h
+        alertname: SmartDevicePendingSectors
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: h4, serial_number: P4}
+            exp_annotations:
+              summary: "Drive sdc (serial P4) on h4 has had 3 unreadable pending sector(s) for 24h."
+          - exp_labels: {severity: warning, instance: h4, serial_number: P5}
+            exp_annotations:
+              summary: "Drive sdb (serial P5) on h4 has had 7 unreadable pending sector(s) for 24h."
+  # Endurance (keyed on serial): NVMe percentage_used 85 fires; SATA wear
+  # value 15 (85% used) fires; SATA wear value 28 (72% used) and NVMe 50 stay
+  # silent. The SATA drive S2 is renamed sda -> sdb mid-run and keeps one
+  # identity (fires at 2h and 5h with identical labels, no 1h clock reset).
+  - interval: 1h
+    input_series:
+      - series: 'smartctl_device_percentage_used{device="nvme0",instance="w2",job="smartctl-exporter"}'
+        values: "85x6"
+      - series: 'smartctl_device{device="nvme0",instance="w2",job="smartctl-exporter",serial_number="N0"}'
+        values: "1x6"
+      - series: 'smartctl_device_percentage_used{device="nvme1",instance="w2",job="smartctl-exporter"}'
+        values: "50x6"
+      - series: 'smartctl_device{device="nvme1",instance="w2",job="smartctl-exporter",serial_number="N1"}'
+        values: "1x6"
       - series: 'smartctl_device_attribute{attribute_value_type="value",attribute_name="Wear_Leveling_Count",attribute_id="177",device="sdl",instance="beast",job="smartctl-exporter"}'
-        values: "28x3"
+        values: "28x6"
+      - series: 'smartctl_device{device="sdl",instance="beast",job="smartctl-exporter",serial_number="S1"}'
+        values: "1x6"
       - series: 'smartctl_device_attribute{attribute_value_type="value",attribute_name="Media_Wearout_Indicator",attribute_id="233",device="sda",instance="brain",job="smartctl-exporter"}'
-        values: "15x3"
+        values: "15x3 _x3"
+      - series: 'smartctl_device_attribute{attribute_value_type="value",attribute_name="Media_Wearout_Indicator",attribute_id="233",device="sdb",instance="brain",job="smartctl-exporter"}'
+        values: "_x4 15x3"
+      - series: 'smartctl_device{device="sda",instance="brain",job="smartctl-exporter",serial_number="S2"}'
+        values: "1x3 _x3"
+      - series: 'smartctl_device{device="sdb",instance="brain",job="smartctl-exporter",serial_number="S2"}'
+        values: "_x4 1x3"
       - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Wear_Leveling_Count",attribute_id="177",device="sdl",instance="beast",job="smartctl-exporter"}'
-        values: "1744x3"
+        values: "1744x6"
     alert_rule_test:
       - eval_time: 2h
         alertname: SmartDeviceEnduranceHigh
         exp_alerts:
-          - exp_labels: {severity: warning, instance: w2, device: nvme0}
+          - exp_labels: {severity: warning, instance: w2, serial_number: N0}
             exp_annotations:
-              summary: "Device nvme0 on instance w2 has used 85% of its rated write endurance."
-          - exp_labels: {severity: warning, instance: brain, device: sda}
+              summary: "Drive nvme0 (serial N0) on w2 has used 85% of its rated write endurance."
+          - exp_labels: {severity: warning, instance: brain, serial_number: S2}
             exp_annotations:
-              summary: "Device sda on instance brain has used 85% of its rated write endurance."
+              summary: "Drive sda (serial S2) on brain has used 85% of its rated write endurance."
+      - eval_time: 5h
+        alertname: SmartDeviceEnduranceHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: w2, serial_number: N0}
+            exp_annotations:
+              summary: "Drive nvme0 (serial N0) on w2 has used 85% of its rated write endurance."
+          - exp_labels: {severity: warning, instance: brain, serial_number: S2}
+            exp_annotations:
+              summary: "Drive sdb (serial S2) on brain has used 85% of its rated write endurance."
   # Disappeared: h1 sda vanishes with its exporter up and fires. sdb -> sdc
   # rename (same serial), h2 going down with its exporter, a detached
   # virtual disk, and a drive that moved from host h3 to worker w8 (same

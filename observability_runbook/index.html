@@ -3631,6 +3631,11 @@ don't leave a "while we figure it out" silence in the tree with no
 expiry — that's exactly the kind of change this repo's observability
 persona treats as propose-only if it's broader or longer than the
 actual work.</p>
+<p>Permanent silences outlive the things they were written for. The
+<code>silence-targets</code> check (<code>tools/lint-silence-targets.py</code>, pre-commit and
+CI) fails when a <code>Silence</code> CR's <code>persistentvolumeclaim</code> matcher names a
+PVC that no manifest in <code>kubernetes/</code> defines, so a PVC that is renamed
+or removed takes its silence entry with it in the same PR.</p>
 <h3 id="is-this-alert-flapping-or-did-i-bury-a-real-one">"Is this alert flapping, or did I bury a real one?"<a class="headerlink" href="#is-this-alert-flapping-or-did-i-bury-a-real-one" title="Permanent link">&para;</a></h3>
 <p>Symptoms and how to tell them apart:</p>
 <ul>
@@ -3654,10 +3659,12 @@ actual work.</p>
   <code>ALERTS</code> shows firing but Pushover has nothing, walk the routing tree
   (<code>alertmanagerconfig.yaml</code> routes, then any active <code>Silence</code> CRs) —
   don't assume it's a delivery failure until routing is ruled out.</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>silences.observability.giantswarm.io<span class="w"> </span>-A
-</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="c1"># or against Alertmanager directly:</span>
-</span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>port-forward<span class="w"> </span>svc/kube-prometheus-stack-alertmanager<span class="w"> </span><span class="m">9093</span>:9093
-</span><span id="__span-12-4"><a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a><span class="c1"># browse http://localhost:9093/#/silences</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="c1"># Silence CRs (also via the kubectl MCP: kubectl_kubectl_get,</span>
+</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="c1"># resource_type silences.observability.giantswarm.io)</span>
+</span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a>kubectl<span class="w"> </span>get<span class="w"> </span>silences.observability.giantswarm.io<span class="w"> </span>-A
+</span><span id="__span-12-4"><a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a><span class="c1"># or what Alertmanager actually holds, including hand-made silences:</span>
+</span><span id="__span-12-5"><a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>alertmanager-kube-prometheus-stack-0<span class="w"> </span>-c<span class="w"> </span>alertmanager<span class="w"> </span>--<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-12-6"><a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a><span class="w">  </span>amtool<span class="w"> </span>--alertmanager.url<span class="o">=</span>http://localhost:9093<span class="w"> </span>silence<span class="w"> </span>query
 </span></code></pre></div>
 <p>The prime directive for this stack cuts one way on this dichotomy:
 never trade a buried-alert risk for a flap-reduction win without

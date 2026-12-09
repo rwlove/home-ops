@@ -379,6 +379,12 @@ expiry — that's exactly the kind of change this repo's observability
 persona treats as propose-only if it's broader or longer than the
 actual work.
 
+Permanent silences outlive the things they were written for. The
+`silence-targets` check (`tools/lint-silence-targets.py`, pre-commit and
+CI) fails when a `Silence` CR's `persistentvolumeclaim` matcher names a
+PVC that no manifest in `kubernetes/` defines, so a PVC that is renamed
+or removed takes its silence entry with it in the same PR.
+
 ### "Is this alert flapping, or did I bury a real one?"
 
 Symptoms and how to tell them apart:
@@ -410,10 +416,12 @@ Symptoms and how to tell them apart:
   don't assume it's a delivery failure until routing is ruled out.
 
   ```sh
+  # Silence CRs (also via the kubectl MCP: kubectl_kubectl_get,
+  # resource_type silences.observability.giantswarm.io)
   kubectl get silences.observability.giantswarm.io -A
-  # or against Alertmanager directly:
-  kubectl -n observability port-forward svc/kube-prometheus-stack-alertmanager 9093:9093
-  # browse http://localhost:9093/#/silences
+  # or what Alertmanager actually holds, including hand-made silences:
+  kubectl -n observability exec alertmanager-kube-prometheus-stack-0 -c alertmanager -- \
+    amtool --alertmanager.url=http://localhost:9093 silence query
   ```
 
 The prime directive for this stack cuts one way on this dichotomy:

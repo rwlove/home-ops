@@ -163,19 +163,31 @@ spec:
         # means the disk is still degrading. max by() drops pod/attribute
         # flag labels so a DaemonSet pod restart doesn't break the offset
         # match.
+        # Keyed on serial, not sdX: a reboot can hand a drive's name to
+        # another drive, and a name-keyed diff then reads the old count as
+        # new growth (beast's CS10 reboot on 2026-12-08 moved 604 errors from
+        # sdn to sdb and fired for a day). Each side joins the attribute to
+        # smartctl_device's serial at its own time, so the 1d-ago value is
+        # read under the name the drive had then. Drives with no serial
+        # (virtual disks) are left out. `device` is today's name.
         - alert: SmartDeviceBadSectorsGrowing
           annotations:
             summary:
-              Drive {{ $labels.device }} on {{ $labels.instance }} gained
-              {{ $value }} {{ $labels.attribute_name }} in the last 24h; the
-              disk is still degrading. Plan a replacement.
+              Drive {{ $labels.device }} (serial {{ $labels.serial_number }}) on
+              {{ $labels.instance }} gained {{ $value }}
+              {{ $labels.attribute_name }} in the last 24h; the disk is still
+              degrading. Plan a replacement.
           expr: |
-            max by (instance, device, attribute_name) (
+            max by (instance, serial_number, device, attribute_name) (
               smartctl_device_attribute{attribute_value_type="raw",attribute_name=~"Reallocated_Sector_Ct|Reallocated_Event_Count|Reported_Uncorrect|Uncorrectable_Error_Cnt|Offline_Uncorrectable|Runtime_Bad_Block"}
+              * on (instance, device) group_left (serial_number)
+              max by (instance, device, serial_number) (smartctl_device{serial_number!=""})
             )
-            -
-            max by (instance, device, attribute_name) (
+            - ignoring (device) group_left
+            max by (instance, serial_number, attribute_name) (
               smartctl_device_attribute{attribute_value_type="raw",attribute_name=~"Reallocated_Sector_Ct|Reallocated_Event_Count|Reported_Uncorrect|Uncorrectable_Error_Cnt|Offline_Uncorrectable|Runtime_Bad_Block"} offset 1d
+              * on (instance, device) group_left (serial_number)
+              max by (instance, device, serial_number) (smartctl_device{serial_number!=""} offset 1d)
             )
             >= 2
           for: 1h

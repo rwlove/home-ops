@@ -9,30 +9,82 @@ spec:
     - name: kubernetes-apps.kube-job-failed
       rules:
         # Replacement for upstream KubeJobFailed (disabled in helmrelease.yaml
-        # via defaultRules.disabled). Identical to upstream except the two
-        # */5 home-ns watchdogs are excluded: they run backoffLimit:0 on
-        # purpose, so a single transient Windmill-API blip mints a failed Job
-        # that latches this alert for the full 24h ttlSecondsAfterFinished
-        # forensics window (no recency bound on the upstream expr). Both are
-        # already covered by dedicated, recency-scoped rules — see
-        # ../../../home/windmill/app/prometheusrule.yaml
-        # (WindmillFailureDetectionStale) and
-        # ../../../home/windmill/app/prometheusrule-agent-ops.yaml
-        # (AgentOpsQueueUnhealthy, which requires >=2 failures in 20m,
-        # home-ops#14852) — so firing stock KubeJobFailed on them is
-        # double-alerting with none of the debounce. Every other job keeps
-        # the upstream rule unchanged.
+        # via defaultRules.disabled). Upstream is `kube_job_failed > 0` with no
+        # recency bound, so it fires for as long as a failed Job object exists.
+        # CronJobs keep failedJobsHistoryLimit: 3, so one transient failure
+        # kept paging after later runs succeeded. Split by owner:
         #
-        # Deliberately NOT a blanket recency bound on all jobs: for a one-shot
-        # Job that fails and is never rescheduled, "latch until a human removes
-        # the failed Job" is the desired behavior. The latch is only wrong for
-        # frequently-scheduled watchdogs, which this exclusion already handles.
+        #   * Standalone Jobs (this alert): a one-shot Job that fails and is
+        #     never rescheduled should latch until a human removes it. Same
+        #     name, severity and `for` as upstream, so existing routing,
+        #     silences and runbooks still apply.
+        #   * CronJob-owned Jobs: excluded here (via kube_job_owner) and
+        #     covered by CronJobLastRunFailed below, which self-resolves.
+        #     This also supersedes the earlier name-regex exclusion of the
+        #     */5 home-ns Windmill watchdogs: they are CronJob-owned. They
+        #     keep their dedicated rules (WindmillFailureDetectionStale,
+        #     AgentOpsQueueUnhealthy); CronJobLastRunFailed only reaches them
+        #     after 15m of consecutive failed runs.
         - alert: KubeJobFailed
           annotations:
             description: Job {{ $labels.namespace }}/{{ $labels.job_name }} failed to complete. Removing failed job after investigation should clear this alert on cluster {{ $labels.cluster }}.
             runbook_url: https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubejobfailed
             summary: Job failed to complete.
-          expr: kube_job_failed{job="kube-state-metrics", namespace=~".*", job_name!~"(agent-ops-watchdog|windmill-watchdog)-.*"} > 0
+          expr: |
+            kube_job_failed{job="kube-state-metrics", namespace=~".*"} > 0
+            unless on (namespace, job_name) kube_job_owner{owner_kind="CronJob"}
+          for: 15m
+          labels:
+            severity: warning
+        # The most recent finished run of a CronJob failed. Clears on the next
+        # successful run (no dependence on Job history).
+        #
+        # Inner expression, true while the cron's latest run is terminal-failed:
+        #   (a) last_schedule_time > last_successful_time: a run started after
+        #       the last success. `active == 0` means no Job is running, so the
+        #       run is terminal (a Job keeps active > 0 through its backoff
+        #       retries, so a retrying run never trips this).
+        #   (b) the cron has never succeeded (no last_successful_time series),
+        #       has been scheduled, AND one of its Jobs actually failed
+        #       (kube_job_owner -> kube_job_status_failed). A brand-new cron
+        #       that has never run has no last_schedule_time, so it is excluded.
+        #   Suspended CronJobs are excluded (beast-window tooling suspends them).
+        #
+        # The outer max_over_time subquery bridges the short `active > 0`
+        # window of each new run. Without it a cron that fails every run and
+        # is rescheduled more often than every ~15m (e.g. */15) has its
+        # pending state reset by each run and never reaches `for: 15m`, so a
+        # permanently broken job would never alert. Cost: resolution lags the
+        # next successful run by up to 10m.
+        - alert: CronJobLastRunFailed
+          annotations:
+            description: The most recent run of CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} failed. This clears on the next successful run; no need to delete the failed Job.
+            summary: CronJob last run failed.
+          expr: |
+            max_over_time(
+              (
+                (
+                    (kube_cronjob_status_last_schedule_time - kube_cronjob_status_last_successful_time > 0)
+                  or
+                    (
+                      (
+                        kube_cronjob_status_last_schedule_time
+                        unless on (namespace, cronjob) kube_cronjob_status_last_successful_time
+                      )
+                      and on (namespace, cronjob)
+                      label_replace(
+                        sum by (namespace, owner_name) (
+                          kube_job_owner{owner_kind="CronJob"}
+                          * on (namespace, job_name) group_left () (kube_job_status_failed > 0)
+                        ),
+                        "cronjob", "$1", "owner_name", "(.+)"
+                      )
+                    )
+                )
+                and on (namespace, cronjob) (kube_cronjob_status_active == 0)
+                unless on (namespace, cronjob) (kube_cronjob_spec_suspend == 1)
+              )[10m:1m]
+            )
           for: 15m
           labels:
             severity: warning

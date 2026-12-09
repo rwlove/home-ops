@@ -717,6 +717,30 @@ What to do:
   a static list kept equal to kube-prometheus-stack's
   `kubeApiServer.endpoints`; update both when a control plane changes.
 
+## Failed Jobs and CronJobs
+
+The upstream `KubeJobFailed` (`kube_job_failed > 0`) has no recency bound: it
+fires for as long as a failed Job object exists, and CronJobs keep
+`failedJobsHistoryLimit: 3`, so one transient failure kept paging after later
+runs succeeded. It is disabled in the HelmRelease and replaced by two rules in
+`kubernetes/apps/observability/kube-prometheus-stack/app/prometheusrule-kube-job-failed.yaml`
+(promtool tests alongside):
+
+| Alert | Covers | Clears when |
+|---|---|---|
+| `KubeJobFailed` | Standalone Jobs only (no `CronJob` owner in `kube_job_owner`). Same name, `for: 15m` and severity as upstream, so routes and silences are unchanged | The failed Job is removed |
+| `CronJobLastRunFailed` | A CronJob whose most recent run is terminal and failed: `last_schedule_time > last_successful_time` with no active Job, or a cron that has never succeeded but has a failed Job. Suspended CronJobs and crons that have never run are excluded. `warning`, `for: 15m` | The next run succeeds (up to 10m later, see below). No need to delete the failed Job |
+
+A Job keeps `active > 0` through its backoff retries, so a retrying run does not
+alert until it is terminal. The expression is wrapped in a 10m subquery so the
+short `active > 0` window of each new run does not reset the 15m `for` on a cron
+that fails every run (e.g. `*/15`); the cost is that the alert resolves up to
+10m after the next good run.
+
+A silence or route that mutes CronJob failures must match both `KubeJobFailed`
+(standalone Jobs) and `CronJobLastRunFailed`. Neither has a route or `Silence`
+CR today.
+
 ## Common failure triage — quick index
 
 | Symptom | First check |

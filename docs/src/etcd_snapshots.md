@@ -218,7 +218,8 @@ delete the plaintext. A snapshot you have never decrypted is only a hope.
 | `EtcdSnapshotNeverSucceeded` | `kube_cronjob_status_last_successful_time` absent for 13h (first-run setup incomplete) | warning |
 
 Both are PrometheusRules in the same directory with promtool tests. Failed Jobs
-are retained (3), so `KubeJobFailed` also fires on a failed run. Alert routing
+are retained (3); a failed run also raises `CronJobLastRunFailed` (it clears on the next
+successful run, no Job deletion needed). Alert routing
 uses the cluster defaults; whether a missing safety-net snapshot should page
 rather than warn is a routing decision for the observability owner.
 

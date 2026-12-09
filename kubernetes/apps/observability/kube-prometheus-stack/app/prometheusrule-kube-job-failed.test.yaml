@@ -1,0 +1,283 @@
+---
+# promtool unit tests for prometheusrule-kube-job-failed.yaml
+# (KubeJobFailed for standalone Jobs, CronJobLastRunFailed). Not a Kubernetes
+# manifest: deliberately absent from kustomization.yaml.
+#
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+# Locally, from the repo root (needs yq + docker or podman):
+#
+#   tools/test-prometheusrules.sh
+#
+# Series are sampled every 1m; `X+0x59` / `Xx59` holds X for 60 samples.
+# Timestamp values are arbitrary epoch seconds: only the ordering of
+# last_schedule_time vs last_successful_time matters.
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # (a) Cron failed, then a later run succeeded: fires, then resolves. The
+  # 10m subquery bridge keeps it up for up to 10m after the good run.
+  - name: cron failed then succeeded resolves
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_schedule_time{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "2000x29 4900x59"
+      - series: 'kube_cronjob_status_last_successful_time{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "1000x29 5000x59"
+      - series: 'kube_cronjob_status_active{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "0x89"
+      - series: 'kube_cronjob_spec_suspend{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "0x89"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CronJobLastRunFailed
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: CronJobLastRunFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: demo
+              cronjob: nightly
+              job: kube-state-metrics
+            exp_annotations:
+              summary: CronJob last run failed.
+              description: The most recent run of CronJob demo/nightly failed. This clears on the next successful run; no need to delete the failed Job.
+      - eval_time: 35m
+        alertname: CronJobLastRunFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: demo
+              cronjob: nightly
+              job: kube-state-metrics
+            exp_annotations:
+              summary: CronJob last run failed.
+              description: The most recent run of CronJob demo/nightly failed. This clears on the next successful run; no need to delete the failed Job.
+      - eval_time: 45m
+        alertname: CronJobLastRunFailed
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: CronJobLastRunFailed
+        exp_alerts: []
+
+  # (b) Last run failed, nothing running: pending, then fires after 15m.
+  - name: last run failed and idle fires after 15m
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_schedule_time{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "2000x89"
+      - series: 'kube_cronjob_status_last_successful_time{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "1000x89"
+      - series: 'kube_cronjob_status_active{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "0x89"
+      - series: 'kube_cronjob_spec_suspend{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "0x89"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CronJobLastRunFailed
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: CronJobLastRunFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: demo
+              cronjob: nightly
+              job: kube-state-metrics
+            exp_annotations:
+              summary: CronJob last run failed.
+              description: The most recent run of CronJob demo/nightly failed. This clears on the next successful run; no need to delete the failed Job.
+      - eval_time: 60m
+        alertname: CronJobLastRunFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: demo
+              cronjob: nightly
+              job: kube-state-metrics
+            exp_annotations:
+              summary: CronJob last run failed.
+              description: The most recent run of CronJob demo/nightly failed. This clears on the next successful run; no need to delete the failed Job.
+
+  # (b2) A */15 cron that fails every run: each run holds active > 0 for ~2m,
+  # which would reset pending without the subquery bridge. Must still fire.
+  - name: every-15m cron failing each run still fires
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_schedule_time{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "2000x89"
+      - series: 'kube_cronjob_status_last_successful_time{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "1000x89"
+      - series: 'kube_cronjob_status_active{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "0x12 1x1 0x12 1x1 0x12 1x1 0x12 1x1 0x12 1x1 0x12 1x1"
+      - series: 'kube_cronjob_spec_suspend{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "0x89"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CronJobLastRunFailed
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: CronJobLastRunFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: demo
+              cronjob: nightly
+              job: kube-state-metrics
+            exp_annotations:
+              summary: CronJob last run failed.
+              description: The most recent run of CronJob demo/nightly failed. This clears on the next successful run; no need to delete the failed Job.
+
+  # (c) A failed run that is still active (Job retrying through backoff):
+  # the run is not terminal, so no alert.
+  - name: failed run still active and retrying does not fire
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_schedule_time{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "2000x89"
+      - series: 'kube_cronjob_status_last_successful_time{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "1000x89"
+      - series: 'kube_cronjob_status_active{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "1x89"
+      - series: 'kube_cronjob_spec_suspend{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "0x89"
+      - series: 'kube_job_owner{namespace="demo", job_name="nightly-1", owner_kind="CronJob", owner_name="nightly", job="kube-state-metrics"}'
+        values: "1x89"
+      - series: 'kube_job_status_failed{namespace="demo", job_name="nightly-1", job="kube-state-metrics"}'
+        values: "2x89"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CronJobLastRunFailed
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: CronJobLastRunFailed
+        exp_alerts: []
+
+  # (d) Suspended CronJob (beast-window tooling): never pages, even though
+  # its last run failed and it is idle.
+  - name: suspended cron does not fire
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_schedule_time{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "2000x89"
+      - series: 'kube_cronjob_status_last_successful_time{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "1000x89"
+      - series: 'kube_cronjob_status_active{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "0x89"
+      - series: 'kube_cronjob_spec_suspend{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "1x89"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CronJobLastRunFailed
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: CronJobLastRunFailed
+        exp_alerts: []
+
+  # (e1) Has run but never succeeded (no last_successful_time series) and a
+  # Job of that cron actually failed: fires.
+  - name: never succeeded with a failed job fires
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_schedule_time{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "2000x89"
+      - series: 'kube_cronjob_status_active{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "0x89"
+      - series: 'kube_cronjob_spec_suspend{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "0x89"
+      - series: 'kube_job_owner{namespace="demo", job_name="nightly-1", owner_kind="CronJob", owner_name="nightly", job="kube-state-metrics"}'
+        values: "1x89"
+      - series: 'kube_job_status_failed{namespace="demo", job_name="nightly-1", job="kube-state-metrics"}'
+        values: "1x89"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CronJobLastRunFailed
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: CronJobLastRunFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: demo
+              cronjob: nightly
+              job: kube-state-metrics
+            exp_annotations:
+              summary: CronJob last run failed.
+              description: The most recent run of CronJob demo/nightly failed. This clears on the next successful run; no need to delete the failed Job.
+
+  # (e2) Brand-new cron that has never run (no schedule or success series):
+  # no alert.
+  - name: never run does not fire
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_active{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "0x89"
+      - series: 'kube_cronjob_spec_suspend{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "0x89"
+      - series: 'kube_job_owner{namespace="demo", job_name="nightly-1", owner_kind="CronJob", owner_name="nightly", job="kube-state-metrics"}'
+        values: "1x89"
+      - series: 'kube_job_status_failed{namespace="demo", job_name="nightly-1", job="kube-state-metrics"}'
+        values: "0x89"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CronJobLastRunFailed
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: CronJobLastRunFailed
+        exp_alerts: []
+
+  # (e3) Scheduled but never succeeded, and no Job has failed (first run just
+  # finished or was cleaned up): no alert.
+  - name: never succeeded without a failed job does not fire
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_schedule_time{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "2000x89"
+      - series: 'kube_cronjob_status_active{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "0x89"
+      - series: 'kube_cronjob_spec_suspend{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "0x89"
+      - series: 'kube_job_owner{namespace="demo", job_name="nightly-1", owner_kind="CronJob", owner_name="nightly", job="kube-state-metrics"}'
+        values: "1x89"
+      - series: 'kube_job_status_failed{namespace="demo", job_name="nightly-1", job="kube-state-metrics"}'
+        values: "0x89"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CronJobLastRunFailed
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: CronJobLastRunFailed
+        exp_alerts: []
+
+  # (f) KubeJobFailed only for standalone Jobs: the CronJob-owned failed Job
+  # is excluded (CronJobLastRunFailed covers it).
+  - name: standalone failed job fires, cron-owned failed job does not
+    interval: 1m
+    input_series:
+      - series: 'kube_job_failed{namespace="demo", job_name="one-shot", condition="true", job="kube-state-metrics"}'
+        values: "1x89"
+      - series: 'kube_job_failed{namespace="demo", job_name="nightly-1", condition="true", job="kube-state-metrics"}'
+        values: "1x89"
+      - series: 'kube_job_owner{namespace="demo", job_name="nightly-1", owner_kind="CronJob", owner_name="nightly", job="kube-state-metrics"}'
+        values: "1x89"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KubeJobFailed
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: KubeJobFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: demo
+              job_name: one-shot
+              condition: "true"
+              job: kube-state-metrics
+            exp_annotations:
+              summary: Job failed to complete.
+              description: Job demo/one-shot failed to complete. Removing failed job after investigation should clear this alert on cluster .
+              runbook_url: https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubejobfailed

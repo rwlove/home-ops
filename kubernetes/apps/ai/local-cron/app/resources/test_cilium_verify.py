@@ -2,7 +2,8 @@
 
 Regression bodies are the two false network-triage pages of 2026-11-28 (Hubble
 observer ring buffer read as flow-table exhaustion), the BGP-auth pages of
-2026-11-09/11-30, and the 2026-12-06 Omada switch CPU-spike page.
+2026-11-09/11-30, the 2026-12-06 Omada switch CPU-spike page and the 2026-12-09 BGP
+received-routes page.
 """
 import os
 import unittest
@@ -306,6 +307,102 @@ class DeviceLoad(unittest.TestCase):
         body = "PROBLEM:\n\n" + OMADA
         self.assertEqual(
             cilium_verify.suppress_false_device_load(body, query=_load()), body)
+
+
+# The BGP-routes item of the 2026-12-09 07:02 ET network-triage email (worker7
+# right after its rename). Prometheus read 14 received routes on all 11 nodes
+# for the whole session.
+ROUTES_1209 = (
+    "PROBLEM:\n\n"
+    "- **worker7 BGP peer established but received 0 routes** (all other 10 "
+    "nodes receive 13 routes). Propose: human-only — restart the cilium agent "
+    "on worker7 or check the brain BGP neighbor config for the peer."
+)
+_NODES = ["master%d" % i for i in (1, 2, 3)] + ["worker%d" % i for i in range(1, 9)]
+
+
+def _routes(overrides=None, val=14.0):
+    vals = {n: val for n in _NODES}
+    vals.update(overrides or {})
+
+    def q(expr):
+        return [({"node": n + ".example.test", "pod": "cilium-x"}, v)
+                for n, v in vals.items()]
+    return q
+
+
+class BgpRoutes(unittest.TestCase):
+    def test_query_spans_window(self):
+        self.assertIn("min_over_time", cilium_verify.Q_BGP_ROUTES)
+        self.assertIn("received_routes", cilium_verify.Q_BGP_ROUTES)
+
+    def test_1209_email_fully_suppressed(self):
+        out = cilium_verify.suppress_false_bgp_routes(ROUTES_1209, query=_routes())
+        self.assertNotIn("worker7", out)
+        self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_rest_of_body_kept(self):
+        body = ROUTES_1209 + "\n\n" + OMADA
+        out = cilium_verify.suppress_false_bgp_routes(body, query=_routes())
+        self.assertNotIn("worker7", out)
+        self.assertIn("AP offline", out)
+
+    def test_real_zero_keeps_body(self):
+        self.assertEqual(cilium_verify.suppress_false_bgp_routes(
+            ROUTES_1209, query=_routes({"worker7": 0.0})), ROUTES_1209)
+
+    def test_zero_on_other_node_does_not_keep_named_claim(self):
+        out = cilium_verify.suppress_false_bgp_routes(
+            ROUTES_1209, query=_routes({"worker3": 0.0}))
+        self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_far_below_fleet_keeps_body(self):
+        self.assertEqual(cilium_verify.suppress_false_bgp_routes(
+            ROUTES_1209, query=_routes({"worker7": 1.0})), ROUTES_1209)
+
+    def test_query_failure_keeps_body(self):
+        def boom(expr):
+            raise OSError("unreachable")
+        self.assertEqual(cilium_verify.suppress_false_bgp_routes(
+            ROUTES_1209, query=boom), ROUTES_1209)
+
+    def test_empty_vector_keeps_body(self):
+        self.assertEqual(cilium_verify.suppress_false_bgp_routes(
+            ROUTES_1209, query=lambda expr: []), ROUTES_1209)
+
+    def test_no_node_named_requires_all_nodes_up(self):
+        body = "PROBLEM:\n\n- BGP: a peer received no routes from the gateway."
+        out = cilium_verify.suppress_false_bgp_routes(body, query=_routes())
+        self.assertTrue(triage_run.is_empty_finding(out))
+        self.assertEqual(cilium_verify.suppress_false_bgp_routes(
+            body, query=_routes({"worker2": 0.0})), body)
+
+    def test_unknown_node_keeps_body(self):
+        body = "PROBLEM:\n\n- BGP: worker9 received 0 routes."
+        self.assertEqual(
+            cilium_verify.suppress_false_bgp_routes(body, query=_routes()), body)
+
+    def test_node_name_prefix_is_not_a_match(self):
+        body = "PROBLEM:\n\n- BGP: worker1 received 0 routes."
+        out = cilium_verify.suppress_false_bgp_routes(
+            body, query=_routes({"worker12": 0.0, "worker1": 14.0}))
+        self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_session_down_never_dropped(self):
+        body = ("PROBLEM:\n\n- BGP session to the gateway on worker7 is not "
+                "established; received 0 routes.")
+        self.assertEqual(
+            cilium_verify.suppress_false_bgp_routes(body, query=_routes()), body)
+
+    def test_non_bgp_untouched(self):
+        body = "PROBLEM:\n\n- The cache received 0 routes from nowhere."
+        self.assertEqual(
+            cilium_verify.suppress_false_bgp_routes(body, query=_routes()), body)
+
+    def test_no_prom_url_keeps_body(self):
+        os.environ.pop("PROM_URL", None)
+        self.assertEqual(
+            cilium_verify.suppress_false_bgp_routes(ROUTES_1209), ROUTES_1209)
 
 
 if __name__ == "__main__":

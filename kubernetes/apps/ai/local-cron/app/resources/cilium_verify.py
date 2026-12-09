@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Deterministic backstops for the network-triage watcher: flow-table
 exhaustion claims (CILIUM_VERIFY_FLOWS), BGP-authentication claims
-(CILIUM_VERIFY_BGP) and Omada device CPU/memory claims (OMADA_VERIFY_LOAD),
-the latter two at the bottom of this file.
+(CILIUM_VERIFY_BGP), BGP received-routes claims (CILIUM_VERIFY_BGP_ROUTES)
+and Omada device CPU/memory claims (OMADA_VERIFY_LOAD), the latter three at
+the bottom of this file.
 
 Opt-in (CILIUM_VERIFY_FLOWS=true, set only on cronjob-network-triage.yaml):
 before the shared triage_run.py send-gate emails a PROBLEM body, any chunk that
@@ -241,6 +242,109 @@ def suppress_false_bgp_auth(body, log=None, query=None):
         if log:
             log("cilium-verify: BGP suppress failed (%s) -- passing body through "
                 "unchanged" % e)
+        return body
+
+
+# --- BGP received-routes claims (CILIUM_VERIFY_BGP_ROUTES=true) -------------
+#
+# 2026-12-09 07:02 ET the network-operator mailed "worker7 BGP peer established
+# but received 0 routes (all other 10 nodes receive 13 routes)". Prometheus
+# `cilium_bgp_control_plane_received_routes{node="worker7..."}` read 14 for the
+# whole session, as it did on all 11 nodes; the model misread one live
+# `cilium bgp routes` sample taken right after the node rename.
+#
+# Ground truth: min_over_time(received_routes[WINDOW]) per node. The chunk is
+# dropped only when it has series for EVERY node it names (all nodes, if it
+# names none) AND each such series stayed > 0 for the whole window AND at least
+# half of the fleet-wide best per-node minimum (so "only 1 route" on a node
+# whose peers see 14 is still kept). A name Prometheus has no series for, an
+# empty vector, or a query failure keeps the chunk. A chunk that also reports a
+# session fault (not established, idle, down, flap, ...) is never dropped:
+# that is the session-state signal's job, not this one's.
+_ROUTES_CLAIM = re.compile(
+    r"(?i)(?:\b(?:receiv\w*|learn\w*)\b[^.\n]{0,40}?"
+    r"(?:\b(?:0|zero|no|few|only[ \t]+\d+)[ \t]+routes?\b|\bno[ \t]+routes?\b)|"
+    r"\b(?:0|zero|no)[ \t]+routes?[ \t]+(?:are[ \t]+|is[ \t]+|were[ \t]+|was[ \t]+)?"
+    r"(?:received|learned|being[ \t]+received))"
+)
+_ROUTES_SESSION_FAULT = re.compile(
+    r"(?i)not[ \t]+established|\bidle\b|\bflap|\bdown\b|\bactive\b[ \t]+state|"
+    r"\bconnect(?:ing)?\b[ \t]+state|unreachable|session[ \t]+(?:is[ \t]+)?"
+    r"(?:lost|reset|closed|dropped)|never[ \t]+established"
+)
+_NODE_TOKEN = re.compile(r"(?i)(?<![\w-])((?:worker|master)\d+)(?![\w-])")
+Q_BGP_ROUTES = (
+    "min_over_time(cilium_bgp_control_plane_received_routes[%s])" % WINDOW
+)
+
+
+def is_bgp_routes_claim(chunk):
+    return bool(_BGP.search(chunk) and _ROUTES_CLAIM.search(chunk)
+                and not _ROUTES_SESSION_FAULT.search(chunk))
+
+
+def _routes_by_node(series):
+    """{short node name: min over its series' window minimums}."""
+    nodes = {}
+    for labels, v in series:
+        node = labels.get("node")
+        if not node:
+            continue
+        short = node.split(".")[0].lower()
+        nodes[short] = min(v, nodes.get(short, v))
+    return nodes
+
+
+def _routes_confirmed_flowing(chunk, nodes):
+    """True when every node the chunk names (all nodes if none) has data and
+    stayed healthy for the window."""
+    if not nodes:
+        return False
+    best = max(nodes.values())
+    named = [n for n in nodes if re.search(
+        r"(?i)(?<![\w-])%s(?![\w-])" % re.escape(n), chunk)]
+    if any(t.lower() not in nodes for t in _NODE_TOKEN.findall(chunk)):
+        return False  # names a node Prometheus has no series for
+    targets = named or list(nodes)
+    return all(nodes[n] > 0 and nodes[n] >= best / 2.0 for n in targets)
+
+
+def suppress_false_bgp_routes(body, log=None, query=None):
+    """Drop every chunk claiming a BGP peer receives 0/few routes, plus the fix
+    chunk that follows it, when Prometheus shows every node it names received
+    routes for the whole window. On ANY failure the body is returned
+    UNCHANGED."""
+    try:
+        prom_url = os.environ.get("PROM_URL", "").rstrip("/")
+        if not prom_url and query is None:
+            return body
+        chunks = longhorn_verify._split_chunks(body)
+        if not any(is_bgp_routes_claim(c) for c in chunks):
+            return body
+        q = query or (lambda expr: _query_series(prom_url, expr))
+        try:
+            nodes = _routes_by_node(q(Q_BGP_ROUTES))
+        except Exception as e:  # noqa: BLE001 -- any fetch/parse failure: don't confirm
+            if log:
+                log("cilium-verify: prometheus BGP routes query failed (%s) "
+                    "-- not confirmed" % e)
+            return body
+
+        def is_false(c):
+            return is_bgp_routes_claim(c) and _routes_confirmed_flowing(c, nodes)
+
+        kept, dropped = _drop_claims(chunks, is_false)
+        if log:
+            log("cilium-verify: bgp received_routes nodes=%d min_over_nodes"
+                "(%s)=%s -> dropped %d claim/fix chunk(s)"
+                % (len(nodes), WINDOW, nodes and min(nodes.values()), dropped))
+        if not dropped:
+            return body
+        return "\n\n".join(kept).rstrip()
+    except Exception as e:  # noqa: BLE001
+        if log:
+            log("cilium-verify: BGP routes suppress failed (%s) -- passing "
+                "body through unchanged" % e)
         return body
 
 

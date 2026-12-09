@@ -218,7 +218,9 @@ needs `activeDeadlineSeconds` raised by the delay plus one re-check call
   PUMP→Medikeep weight reconcile
 - `radar-morning-brief` — daily chief-of-staff brief: the Vikunja Fleet Todos
   backlog (lead content, via vikunja-mcp), this week's concierge calendar, and
-  open PRs as a footer. The runner also appends a deterministic count of
+  open PRs as a footer. Today's items sit under `### Today`; each later day
+  through Sunday that has anything gets its own `### <Weekday, Mon D>` heading
+  at the same level (no "This week" wrapper). The runner also appends a deterministic count of
   completed todos still awaiting their Claude-persona follow-up review (reads
   Vikunja on `collab` :3456 with its own token). Each todo and calendar line
   leads with its owner persona's badge from notify-mcp's `GET /themes`, and a

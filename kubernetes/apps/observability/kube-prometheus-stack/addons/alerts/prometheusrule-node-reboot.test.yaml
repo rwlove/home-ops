@@ -1,0 +1,57 @@
+---
+# promtool unit test for prometheusrule-node-reboot.yaml (NodeRebootRequired).
+# Not a Kubernetes manifest: deliberately absent from kustomization.yaml.
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Samples every 2m: a coarser interval would fall outside the 5m staleness
+  # lookback and keep resetting the 24h `for`.
+  # a: kernel flag set from t=0 and held       -> fires after the 24h `for`.
+  # b: packages flag set from t=0 and held     -> fires, with its own reason.
+  # c: flag set for 2h then cleared (rebooted) -> never fires.
+  # d: all zero                                -> silent.
+  # e: no series at all (node without the timer, e.g. spark) -> silent.
+  - interval: 2m
+    input_series:
+      - series: 'node_reboot_required{instance="worker1:9100",reason="kernel"}'
+        values: "1x800"
+      - series: 'node_reboot_required{instance="worker1:9100",reason="packages"}'
+        values: "0x800"
+      - series: 'node_reboot_required{instance="worker2:9100",reason="kernel"}'
+        values: "0x800"
+      - series: 'node_reboot_required{instance="worker2:9100",reason="packages"}'
+        values: "1x800"
+      - series: 'node_reboot_required{instance="worker3:9100",reason="kernel"}'
+        values: "1x60 0x740"
+      - series: 'node_reboot_required{instance="worker3:9100",reason="packages"}'
+        values: "0x800"
+      - series: 'node_reboot_required{instance="master1:9100",reason="kernel"}'
+        values: "0x800"
+      - series: 'node_reboot_required{instance="master1:9100",reason="packages"}'
+        values: "0x800"
+    alert_rule_test:
+      - eval_time: 23h
+        alertname: NodeRebootRequired
+        exp_alerts: []
+      - eval_time: 26h
+        alertname: NodeRebootRequired
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: "worker1:9100"
+              reason: kernel
+            exp_annotations:
+              summary: "Reboot pending on worker1:9100 (kernel)"
+              description: "worker1:9100 has needed a reboot for over 24h (reason: kernel). kernel: a newer kernel is installed than the one running. packages: `dnf needs-restarting -r` reports updated core packages. Schedule the reboot as a planned, drained, one-node-at-a-time restart; do not reboot a control-plane node without checking etcd quorum."
+          - exp_labels:
+              severity: warning
+              instance: "worker2:9100"
+              reason: packages
+            exp_annotations:
+              summary: "Reboot pending on worker2:9100 (packages)"
+              description: "worker2:9100 has needed a reboot for over 24h (reason: packages). kernel: a newer kernel is installed than the one running. packages: `dnf needs-restarting -r` reports updated core packages. Schedule the reboot as a planned, drained, one-node-at-a-time restart; do not reboot a control-plane node without checking etcd quorum."

@@ -1,0 +1,55 @@
+---
+# TODO: apply schema
+# CANARY for retiring the Spark-only worker pool (home-ops#16809): one gVisor
+# worker on a CRI-O amd64 node, serving only the `canary-amd64` Agent through
+# the `kagent-canary-amd64` Harness. The production pool (kagent-default) and
+# every real Agent are untouched.
+#
+# Placed on worker5/worker6: the atelet DaemonSet already runs there as a
+# canary (ate-system/substrate helmrelease-atelet.yaml), and atelet supervises
+# worker pods on its own node only. Both nodes expose /dev/kvm.
+#
+# The :443 bind that crash-looped the 2026-12-06 canary is handled by
+# mutatingadmissionpolicy-worker-port-floor.yaml, which matches this pool's
+# `ate.dev/worker-pool` pod label.
+#
+# Retire: delete this file, harness-kagent-canary-amd64.yaml and
+# agent-canary-amd64.yaml once the whole pool moves to amd64 (or the canary
+# fails and the approach is dropped).
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: kagent-canary-amd64
+  namespace: ai
+  # See workerpool-kagent-default.yaml: the kagent controller selects workers
+  # by these labels on the WorkerPool metadata AND the pod template.
+  labels:
+    kagent.dev/worker-pool-name: kagent-canary-amd64
+    kagent.dev/worker-pool-namespace: ai
+spec:
+  replicas: 1
+  workerImage: ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.0.1
+  sandboxClasses:
+    - name: gvisor
+  template:
+    labels:
+      kagent.dev/worker-pool-name: kagent-canary-amd64
+      kagent.dev/worker-pool-namespace: ai
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values:
+                  - worker5.thesteamedcrab.com
+                  - worker6.thesteamedcrab.com
+    # Same request as the production pool (fits worker5/6 today); a lower
+    # limit since it serves one canary Agent, not the 17-agent golden burst.
+    resources:
+      requests:
+        cpu: "2"
+        memory: 4Gi
+      limits:
+        cpu: "4"
+        memory: 8Gi

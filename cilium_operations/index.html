@@ -1737,10 +1737,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#audit-mode--enforce-workflow" class="md-nav__link">
+  <a href="#policy-audit-mode" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Audit mode → enforce workflow
+        Policy audit mode
       
     </span>
   </a>
@@ -2841,10 +2841,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#audit-mode--enforce-workflow" class="md-nav__link">
+  <a href="#policy-audit-mode" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Audit mode → enforce workflow
+        Policy audit mode
       
     </span>
   </a>
@@ -2990,7 +2990,7 @@ restate them.</p>
 <p>Related docs, not duplicated here:</p>
 <ul>
 <li><a href="../networkpolicy_rollout_plan/">NetworkPolicy Rollout Plan</a> —
-  per-namespace rollout status, the audit-mode → enforce lifecycle,
+  per-namespace rollout status, the rollout lifecycle and retrospective,
   the app-specific allow-pattern catalog (A–H), and the full Cilium
   gotchas list.</li>
 <li><a href="../egress_restriction_design/">Egress Restriction Design</a> — the
@@ -3117,24 +3117,36 @@ there.</p>
    (<code>kubectl get pod &lt;pod&gt; -n &lt;ns&gt; --show-labels</code>) — a selector typo
    is the single most common cause of "the allow rule is right there
    and it's still dropping."</p>
-<h3 id="audit-mode--enforce-workflow">Audit mode → enforce workflow<a class="headerlink" href="#audit-mode--enforce-workflow" title="Permanent link">&para;</a></h3>
-<p>Every new CNP in this cluster ships <strong>audit-first</strong>. The annotation
-<code>policy.cilium.io/audit-mode: "enabled"</code> makes Cilium log
-<code>DROPPED-AUDITED</code> verdicts in Hubble without actually dropping the
-packet — you get full visibility into what a policy <em>would</em> block
-before it can break anything.</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="c1"># Watch for audited-but-not-enforced drops in a namespace mid-rollout</span>
+<h3 id="policy-audit-mode">Policy audit mode<a class="headerlink" href="#policy-audit-mode" title="Permanent link">&para;</a></h3>
+<p><strong>Cilium has no per-policy audit mode.</strong> The
+<code>policy.cilium.io/audit-mode: "enabled"</code> annotation that older versions of
+this repo put on the baseline CNPs was never a Cilium feature (it is absent
+from the cilium-agent binary as of v1.20.5). Policies carrying it were
+enforced as ordinary allows from day one, and nothing ever logged
+<code>DROPPED-AUDITED</code> (that is not a Hubble verdict). The annotation was removed
+on 2026-12-08. Do not add it back; a new CNP is enforced the moment it
+merges.</p>
+<p>What Cilium does offer (docs: "Policy Audit Mode",
+<a href="https://docs.cilium.io/en/stable/security/policy/intro/#policy-audit-mode">https://docs.cilium.io/en/stable/security/policy/intro/#policy-audit-mode</a>):</p>
+<ul>
+<li><strong>Cluster-wide:</strong> the <code>policy-audit-mode</code> agent option. Every endpoint
+  allows traffic its policy would deny and reports it. Far too coarse for
+  this cluster, and in Cilium 1.19 it was observed to turn enforcement off
+  without capturing usable audit verdicts (see the rollout plan gotchas).</li>
+<li><strong>Per endpoint:</strong> <code>cilium-dbg endpoint config &lt;endpoint-id&gt;
+  PolicyAuditMode=Enabled</code> run in the cilium-agent pod on the pod's node.
+  This is runtime state, not managed by Git; confirm whether it persists
+  across agent restarts before relying on it.</li>
+</ul>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="c1"># Audited flows appear in Hubble with verdict AUDIT</span>
 </span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>-it<span class="w"> </span>ds/cilium<span class="w"> </span>--<span class="w"> </span>hubble<span class="w"> </span>observe<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span>--namespace<span class="w"> </span>&lt;ns&gt;<span class="w"> </span>--verdict<span class="w"> </span>DROPPED<span class="w"> </span>--last<span class="w"> </span><span class="m">200</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>AUDITED
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span>--namespace<span class="w"> </span>&lt;ns&gt;<span class="w"> </span>--verdict<span class="w"> </span>AUDIT<span class="w"> </span>--last<span class="w"> </span><span class="m">200</span>
 </span></code></pre></div>
-<p>Operationally: land the policy with the annotation, soak (24h for
-baseline-only, 48h–2 weeks for default-deny depending on namespace
-criticality per the rollout plan), confirm zero unexplained
-<code>DROPPED-AUDITED</code> flows, then strip the annotation via a
-namespace-level kustomize patch (see the <code>baseline</code> component
-README for the exact patch). <strong>Do not flip a whole Component's
-source file</strong> — that changes every namespace using it at once; the
-enforce transition is always a per-namespace patch.</p>
+<p>For a staged rollout of a new default-deny, prefer: (1) land the allow
+overlays first (they are additive), (2) enable per-endpoint audit mode on a
+canary pod before the deny reaches it, (3) watch for <code>AUDIT</code> verdicts, then
+(4) land the deny. Without a canary, treat the merge as the enforcement
+point and watch <code>verdict=DROPPED</code> with a revert ready.</p>
 <p>If you're debugging a namespace that's already enforcing and
 traffic is silently vanishing with no Hubble drop at all, suspect
 the L7 DNS proxy path (<code>toFQDNs</code> needs the <code>allow-dns</code> L7 rule to
@@ -3277,7 +3289,7 @@ above starting from step 2 (tail Hubble scoped to that namespace).</p>
 </tr>
 <tr>
 <td>Pod can't reach anything external (egress blocked)</td>
-<td>Check for <code>toFQDNs</code> without the DNS L7 proxy rule (see <a href="#audit-mode--enforce-workflow">Audit mode → enforce workflow</a>); check <code>cilium policy get</code> for the pod's endpoint to confirm the expected egress CNP is actually selecting it; rule out the perimeter (brain firewalld) as a separate hop — see <code>egress_restriction_design.md</code> § egress inventory.</td>
+<td>Check for <code>toFQDNs</code> without the DNS L7 proxy rule (see the DNS L7 proxy note under <a href="#policy-audit-mode">Policy audit mode</a>); check <code>cilium policy get</code> for the pod's endpoint to confirm the expected egress CNP is actually selecting it; rule out the perimeter (brain firewalld) as a separate hop — see <code>egress_restriction_design.md</code> § egress inventory.</td>
 </tr>
 <tr>
 <td>BGP session down / route not advertised</td>

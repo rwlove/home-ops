@@ -131,7 +131,7 @@ with schedules paused for rollback); they're all under
 
 | Backend | Hardware | Service URL | Models | Notes |
 |---|---|---|---|---|
-| `ollama` | P40 (Pascal, 24 GB) on worker8 | `http://ollama.ai.svc.cluster.local:11434` | qwen2.5:7b, qwen3:8b (voice), bge-m3 (memory rebuild), gte-small/nomic-embed-text (khoj) | The pre-Spark generation. ≤8b chat, embeddings, voice STT/TTS pipeline support. |
+| `ollama` | P40 (Pascal, 24 GB) on worker7 | `http://ollama.ai.svc.cluster.local:11434` | qwen2.5:7b, qwen3:8b (voice), bge-m3 (memory rebuild), gte-small/nomic-embed-text (khoj) | The pre-Spark generation. ≤8b chat, embeddings, voice STT/TTS pipeline support. |
 | `vllm-driver-spark` | GB10 (Grace-Blackwell, 128 GB unified) | `http://vllm-driver-spark.ai.svc.cluster.local:8000/v1` | Qwen3.6-35B-A3B-FP8 (chat default) | Replaced `ollama-spark`, which was decommissioned 2026-07-26. Runs single-tenant — a co-resident coder did not fit (see `vllm_spark_migration_plan.md`). |
 | `tei-embed-spark` | GB10 | `http://tei-embed-spark.ai.svc.cluster.local:3000` | bge-m3 (1024-dim embeds) | Took over all embeddings from `ollama-spark` 2026-07-25. Open WebUI RAG, LightRAG, memory-mcp, paperless fan-out. |
 | Claude Code | Anthropic-hosted, CLI | `claude-runner` only | per-task | `claude` CLI baked into `ghcr.io/rwlove/claude-runner:0.1.1`; called from CronJobs with `--max-turns 20`. |

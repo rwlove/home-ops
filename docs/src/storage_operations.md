@@ -74,7 +74,7 @@ kubectl rook-ceph -n rook-ceph -- ceph pg stat
 ```
 
 The cluster runs 8 OSDs across `master1`, `worker1`-`worker3` and the beast
-VMs `worker4`-`worker6` and `worker8` (one device per node) with `ceph-block` at `replicated size: 3` and
+VMs `worker4`-`worker7` (one device per node) with `ceph-block` at `replicated size: 3` and
 `ceph-filesystem` the same. `ceph-bucket` (RGW) is erasure-coded
 (2 data + 1 coding chunk). Losing a single OSD is fully tolerated;
 don't lose a second one during the recovery window.

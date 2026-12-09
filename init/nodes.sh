@@ -30,16 +30,18 @@ sync_kubelet_patches() {
 }
 
 # Worker nodes joined to the cluster.
-WORKERS=(worker1 worker2 worker3 worker4 worker5 worker6 worker8)
+WORKERS=(worker1 worker2 worker3 worker4 worker5 worker6 worker7)
 
-# Nodes labelled for a default Longhorn disk. worker8 is intentionally
-# excluded — it is the P40 GPU node and is kept diskless in Longhorn to
-# protect GPU I/O (see .agents/instructions/gpu-routing.md and memory
-# reference_worker8_diskless_longhorn_datalocality).
+# Nodes labelled for a default Longhorn disk (create-default-disk=true on
+# /var/lib/longhorn). worker7, the P40 VM (worker8 until 2026-12), is
+# excluded: its Longhorn disk is a dedicated passthrough NVMe at
+# /var/lib/longhorn-nvme, configured by rwlove/ansible
+# (worker-longhorn-nvme.yaml, create-default-disk=config).
 LONGHORN_NODES=(master1 worker1 worker2 worker3 worker4 worker5 worker6)
 
-# Ceph CRUSH chassis per OSD node: the physical machine it runs on. worker4-6
-# and worker8 are KVM guests on beast (worker4 was worker7 until 2026-12), so they share one chassis; with the pools'
+# Ceph CRUSH chassis per OSD node: the physical machine it runs on. worker4-7
+# are KVM guests on beast (2026-12 renames: worker7 -> worker4, then the
+# P40 VM worker8 -> worker7), so they share one chassis; with the pools'
 # failureDomain set to chassis, no PG keeps more than one replica on beast
 # and taking beast offline leaves every PG active. Rook reads
 # topology.rook.io/chassis only when it first creates a node's OSDs, so a
@@ -54,7 +56,7 @@ declare -A CEPH_CHASSIS=(
     [worker4]=beast
     [worker5]=beast
     [worker6]=beast
-    [worker8]=beast
+    [worker7]=beast
 )
 
 # Label every OSD node with its chassis (idempotent). Needs SECRET_DOMAIN.

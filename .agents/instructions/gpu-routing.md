@@ -10,12 +10,12 @@ below; nothing was migrated because there was nothing left to migrate.
 
 ## Local cluster GPU inventory
 
-- **P40** (Pascal, sm_61, 24GB VRAM) — on worker8 (CRI-O). Used for
+- **P40** (Pascal, sm_61, 24GB VRAM) — on worker7, a beast VM (CRI-O; worker8 until 2026-12). Used for
   ≤8b-class inference; bge-m3 + nomic embedders; Ollama-served. **A
   permanent cluster member, not a transitional one** — it coexists with
   the Spark long term. Serving longevity is bounded by the NVIDIA **R580**
   driver branch (NVIDIA's last to support Pascal; host-managed via
-  `driver.enabled: false`): keep worker8's host driver on 580.x, never
+  `driver.enabled: false`): keep worker7's host driver on 580.x, never
   bump to 590+ or the card drops off the cluster. gpu-operator's
   `cuda-validation` can't validate Pascal under CUDA 13 (a false
   negative), so the `operator-validator` DaemonSet is disabled on this

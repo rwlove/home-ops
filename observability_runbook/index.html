@@ -2338,6 +2338,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#aged-file-move-job-age-move-alerts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Aged-file move job (age-move) alerts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#tempo-traces" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3010,6 +3021,17 @@
     <span class="md-ellipsis">
       
         Hardware and storage health alerts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#aged-file-move-job-age-move-alerts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Aged-file move job (age-move) alerts
       
     </span>
   </a>
@@ -3857,6 +3879,55 @@ before merging (<code>kubectl get --raw</code> through the Prometheus or Loki se
 proxy), replay it over the retained range and compare the longest true run to
 its <code>for:</code>, and add a promtool test. <code>tools/test-prometheusrules.sh kubernetes</code>
 runs them all.</p>
+<h2 id="aged-file-move-job-age-move-alerts">Aged-file move job (age-move) alerts<a class="headerlink" href="#aged-file-move-job-age-move-alerts" title="Permanent link">&para;</a></h2>
+<p><code>age-move.timer</code> on brain runs nightly (about 03:30 ET plus up to 15 minutes
+of jitter) and moves aged files from brain to beast's bulk storage volume. It
+reports through brain's node-exporter textfile collector as <code>age_move_*</code>
+gauges. Rules:
+<code>kubernetes/apps/observability/kube-prometheus-stack/addons/alerts/prometheusrule-age-move.yaml</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Condition</th>
+<th>Alert</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No run for 3+ days, or the series is absent while brain's node-exporter is up</td>
+<td><code>AgeMoveStale</code></td>
+<td><code>for: 1h</code>, warning. <code>age_move_last_run_timestamp_seconds</code> is written on every run, success or timeout, so this means the timer or service stopped.</td>
+</tr>
+<tr>
+<td>A successful run left name conflicts for two nights running</td>
+<td><code>AgeMoveConflicts</code></td>
+<td><code>age_move_conflicts &gt; 0 and age_move_last_run_success == 1</code>, <code>for: 30h</code>, warning. A file was left on brain because the same name exists on beast; a human resolves it.</td>
+</tr>
+<tr>
+<td>brain's or beast's bulk storage volume (<code>/mnt/mass_storage</code>) over 85% used</td>
+<td><code>BulkStorageFilling</code></td>
+<td><code>for: 1h</code>, warning. Earlier than the generic <code>HostOutOfDiskSpace</code> (90%). Needs the relaxed exporter exclude below.</td>
+</tr>
+</tbody>
+</table>
+<p>Things that are easy to get wrong:</p>
+<ul>
+<li><strong>A single <code>age_move_last_run_success == 0</code> is not alerted.</strong> While the
+  initial backlog drains the job times out nightly; that is accepted.
+  <code>age_move_conflicts</code> is only meaningful when the run succeeded, since a
+  failed or timed-out run writes 0.</li>
+<li><strong>brain's and beast's node-exporters need a relaxed mount exclude.</strong> The
+  packaged default <code>--collector.filesystem.mount-points-exclude</code> excludes
+  everything under <code>/mnt</code>, which hides the bulk volumes from
+  <code>BulkStorageFilling</code> and from the generic <code>HostOutOfDiskSpace</code> /
+  <code>HostDiskWillFillIn24Hours</code>. On 2026-12-09 <code>ARGS</code> in
+  <code>/etc/default/prometheus-node-exporter</code> on both hosts was set to the same
+  exclude minus <code>mnt</code>, and NFS is dropped by <code>--collector.filesystem.fs-types-exclude</code>
+  instead (backup alongside as <code>.bak-20261209</code>). This is host-side and not in
+  Git; a package update that rewrites the file brings the gap back, and the
+  <code>node_filesystem_*</code> series for <code>/mnt</code> disappear.</li>
+</ul>
 <h2 id="tempo-traces">Tempo (traces)<a class="headerlink" href="#tempo-traces" title="Permanent link">&para;</a></h2>
 <p>Single-binary Tempo, local <code>ceph-block</code> storage (deliberately not
 Garage — avoids Garage's own traces depending on Garage, a circular

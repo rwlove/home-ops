@@ -1,0 +1,81 @@
+---
+# promtool unit tests for the download-vpn-exit-canary group in
+# prometheusrule-download-vpn-tunnel.yaml (DownloadVpnExitNotRelay,
+# DownloadVpnExitCanaryUnavailable). Not a Kubernetes manifest: deliberately
+# absent from kustomization.yaml. Run by tools/test-prometheusrules.sh.
+#
+# Series are sampled every 1m; `X+0x39` holds X for 40 samples.
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # leak-0: checker answered 200 but said the exit is not a Mullvad exit.
+  # good-0: healthy. flaky-0: checker unreachable (no 200) while gluetun is
+  # Ready. missing-0: gluetun Ready but no canary series at all.
+  # notready-0: probe failing but gluetun not Ready (other alerts own it).
+  - name: leak fires critical, inconclusive and missing fire warning, healthy and not-ready stay quiet
+    interval: 1m
+    input_series:
+      - series: 'probe_success{namespace="downloads", pod="leak-0", job="observability/download-vpn-exit-canary"}'
+        values: "0+0x39"
+      - series: 'probe_http_status_code{namespace="downloads", pod="leak-0", job="observability/download-vpn-exit-canary"}'
+        values: "200+0x39"
+      - series: 'kube_pod_init_container_status_ready{namespace="downloads", pod="leak-0", container="gluetun"}'
+        values: "1+0x39"
+      - series: 'probe_success{namespace="downloads", pod="good-0", job="observability/download-vpn-exit-canary"}'
+        values: "1+0x39"
+      - series: 'probe_http_status_code{namespace="downloads", pod="good-0", job="observability/download-vpn-exit-canary"}'
+        values: "200+0x39"
+      - series: 'kube_pod_init_container_status_ready{namespace="downloads", pod="good-0", container="gluetun"}'
+        values: "1+0x39"
+      - series: 'probe_success{namespace="downloads", pod="flaky-0", job="observability/download-vpn-exit-canary"}'
+        values: "0+0x39"
+      - series: 'probe_http_status_code{namespace="downloads", pod="flaky-0", job="observability/download-vpn-exit-canary"}'
+        values: "0+0x39"
+      - series: 'kube_pod_init_container_status_ready{namespace="downloads", pod="flaky-0", container="gluetun"}'
+        values: "1+0x39"
+      - series: 'kube_pod_init_container_status_ready{namespace="downloads", pod="missing-0", container="gluetun"}'
+        values: "1+0x39"
+      - series: 'probe_success{namespace="downloads", pod="notready-0", job="observability/download-vpn-exit-canary"}'
+        values: "0+0x39"
+      - series: 'probe_http_status_code{namespace="downloads", pod="notready-0", job="observability/download-vpn-exit-canary"}'
+        values: "0+0x39"
+      - series: 'kube_pod_init_container_status_ready{namespace="downloads", pod="notready-0", container="gluetun"}'
+        values: "0+0x39"
+    alert_rule_test:
+      # Before the 15m `for:` has elapsed nothing is firing yet.
+      - eval_time: 10m
+        alertname: DownloadVpnExitNotRelay
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: DownloadVpnExitNotRelay
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: downloads
+              pod: leak-0
+              job: observability/download-vpn-exit-canary
+            exp_annotations:
+              summary: "Download pod exit is NOT a VPN relay: downloads/leak-0"
+              description: "For 15m the exit-IP canary in downloads/leak-0 got an answer from Mullvad's checker saying this pod's traffic is NOT leaving via a Mullvad exit. Treat as a leak: the pod's egress is reaching the internet from the home WAN IP (or another non-VPN path). The gluetun firewall and the per-app CNP are meant to make this impossible, so something in both layers has changed. Check, in order: kubectl -n downloads exec leak-0 -c gluetun -- wget -qO- https://am.i.mullvad.net/json kubectl -n downloads exec leak-0 -c gluetun -- ip route kubectl -n downloads get ciliumnetworkpolicy -o name Stopping the workload (scale to 0) is the safe containment if the exit really is the home WAN IP."
+      - eval_time: 20m
+        alertname: DownloadVpnExitCanaryUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: downloads
+              pod: flaky-0
+              job: observability/download-vpn-exit-canary
+            exp_annotations:
+              summary: "Download VPN exit canary not reporting: downloads/flaky-0"
+              description: "The exit-IP canary for downloads/flaky-0 has been failing to complete, or has no data at all, for 15m while its gluetun sidecar is Ready. Until it recovers there is NO continuous proof that this pod exits via a VPN relay (the pod still fails closed). Likely causes: Mullvad's checker is down or rate-limiting (several pods at once), the `vpn-canary` sidecar is crashing or not scraped (PodMonitor download-vpn-exit-canary, gluetun FIREWALL_INPUT_PORTS 9115), or a new gluetun pod was added without the canary. Check: kubectl -n downloads logs flaky-0 -c vpn-canary --tail=50 kubectl -n downloads exec flaky-0 -c gluetun -- wget -qO- https://am.i.mullvad.net/json"
+          - exp_labels:
+              severity: warning
+              namespace: downloads
+              pod: missing-0
+            exp_annotations:
+              summary: "Download VPN exit canary not reporting: downloads/missing-0"
+              description: "The exit-IP canary for downloads/missing-0 has been failing to complete, or has no data at all, for 15m while its gluetun sidecar is Ready. Until it recovers there is NO continuous proof that this pod exits via a VPN relay (the pod still fails closed). Likely causes: Mullvad's checker is down or rate-limiting (several pods at once), the `vpn-canary` sidecar is crashing or not scraped (PodMonitor download-vpn-exit-canary, gluetun FIREWALL_INPUT_PORTS 9115), or a new gluetun pod was added without the canary. Check: kubectl -n downloads logs missing-0 -c vpn-canary --tail=50 kubectl -n downloads exec missing-0 -c gluetun -- wget -qO- https://am.i.mullvad.net/json"

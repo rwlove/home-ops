@@ -226,6 +226,66 @@ data:
                 toCIDR pin) before changing anything. Companion Prometheus
                 rules: DownloadVpnSidecarNotReady / DownloadVpnSidecarRestartLoop.
 
+          # Guards for DownloadVpnTunnelRestartLoop above. That rule fires
+          # on a LogQL match, and a LogQL rule that matches nothing looks
+          # exactly like a healthy tunnel: a log-pipeline gap, a dropped
+          # `namespace` label, a changed JSON shape (`container_name`) or
+          # a gluetun wording change all zero it SILENTLY. A healthy gluetun
+          # is quiet (lines arrive in bursts at start / on tunnel trouble,
+          # measured 2026-12-08: none for hours), so "no gluetun lines" is
+          # not itself a signal; these two assert the parts that can be
+          # asserted. The wording of the restart line itself is NOT
+          # assertable without triggering it; the exit-IP canary
+          # (DownloadVpnExit*, Prometheus) detects a dead or leaking tunnel
+          # independently of any log text, so re-check the wording against
+          # the new image whenever gluetun is bumped.
+          #
+          # 1. Pipeline: the namespace's streams must exist. Its apps
+          #    log continuously (min 10 lines per 30m over 5d measured
+          #    2026-12-08), so a 1h gap means collection broke, not quiet.
+          - alert: DownloadVpnLogsMissing
+            expr: |
+              absent_over_time({namespace="downloads"}[1h])
+            for: 15m
+            labels:
+              severity: warning
+              category: logs
+            annotations:
+              summary: "No logs from the downloads namespace reaching Loki"
+              description: >-
+                Loki has had no log lines at all from the downloads
+                namespace for over an hour, though its apps log
+                continuously. The log-based VPN rule
+                (DownloadVpnTunnelRestartLoop) is blind while this fires.
+                Suspect the log pipeline (VectorAgentSinkStalled /
+                VectorSinkErrors), a changed `namespace` label, or the
+                vector kubernetes source dropping this namespace.
+          # 2. Parse: gluetun lines that arrive by raw text but no longer
+          #    parse as container_name="gluetun" (JSON shape or field
+          #    rename). Raw and parsed counts were identical (9042 over 7d,
+          #    2026-12-08), so any divergence is real. Only evaluable when
+          #    gluetun logs (bursts), which is when the rule matters.
+          - alert: DownloadVpnLogParseBroken
+            expr: |
+              sum(count_over_time({namespace="downloads"} |~ "(?i)gluetun" [1h]))
+              unless
+              sum(count_over_time({namespace="downloads"} | json | container_name="gluetun" [1h]))
+            for: 10m
+            labels:
+              severity: warning
+              category: logs
+            annotations:
+              summary: "Downloads VPN sidecar logs no longer parse as expected"
+              description: >-
+                {{ $value | humanize }} log lines mentioning the VPN sidecar
+                arrived in the last hour, but none parse as
+                `| json | container_name="gluetun"`. The log-format
+                assumption behind DownloadVpnTunnelRestartLoop is broken, so
+                that rule can no longer fire. Fix the matcher in this
+                ConfigMap (loki-alerting-rules) to the new shape; compare
+                `{namespace="downloads"} |~ "(?i)gluetun"` in Grafana
+                Explore with the rule's selector.
+
       # kagent watcher-fleet GPU/backend availability. Each triage run (local-cron,
       # ns ai) ends with a machine line `TRIAGE_RESULT=<outcome> agent=<name>`:
       #   sent / allclear   = productive.
@@ -426,23 +486,60 @@ data:
                 Check which controller: ssh root@{{ $labels.hostname }} journalctl -k -b | grep -i nvme
                 and the SMART alerts (SmartDeviceDisappeared, smartctl_*) for the same host.
 
-          # The three rules above only work while beast's journal reaches Loki.
-          # If shipping stops they go silent, so alert on the silence itself.
-          # absent_over_time with the exact selector yields a series only when
-          # nothing matched; `node` is set statically so the beast window silence
-          # (which reboots beast and stops shipping) covers it.
-          - alert: BeastJournalNotShipped
+          # The four rules above only work while a host's journal reaches Loki.
+          # If shipping stops they go silent, so alert on the silence itself,
+          # per host. The left side is the static fleet list (every k8s node via
+          # the vector-agent journald source, plus beast, brain and
+          # security-storage via their host vector); the right side is the hosts
+          # that logged anything in the last hour (FQDN folded to the short
+          # name). `unless` leaves exactly the hosts with no lines. 1h window +
+          # `for: 15m` rides out a vector restart or a quiet node (the quietest
+          # host, master1, still logs >= 20 lines/h). `node` is set from the
+          # hostname so a node maintenance silence (node=~"(...)(\..*)?")
+          # covers the reboot that stops shipping.
+          #
+          # Keep the list in step with the cluster: a new or renamed node is
+          # invisible to this rule until it is added here (docs/src/observability_runbook.md).
+          - alert: HostJournalNotShipped
             expr: |
-              absent_over_time({hostname=~"beast.*"}[30m])
+              label_replace(
+                (
+                  label_replace(vector(1), "hostname", "master1", "", "")
+                  or label_replace(vector(1), "hostname", "master2", "", "")
+                  or label_replace(vector(1), "hostname", "master3", "", "")
+                  or label_replace(vector(1), "hostname", "worker1", "", "")
+                  or label_replace(vector(1), "hostname", "worker2", "", "")
+                  or label_replace(vector(1), "hostname", "worker3", "", "")
+                  or label_replace(vector(1), "hostname", "worker5", "", "")
+                  or label_replace(vector(1), "hostname", "worker6", "", "")
+                  or label_replace(vector(1), "hostname", "worker7", "", "")
+                  or label_replace(vector(1), "hostname", "worker8", "", "")
+                  or label_replace(vector(1), "hostname", "spark", "", "")
+                  or label_replace(vector(1), "hostname", "beast", "", "")
+                  or label_replace(vector(1), "hostname", "brain", "", "")
+                  or label_replace(vector(1), "hostname", "security-storage", "", "")
+                )
+                unless on (hostname)
+                label_replace(
+                  sum by (hostname) (count_over_time({hostname=~".+"}[1h])),
+                  "hostname", "$1", "hostname", "([^.]+)(\\..*)?"
+                ),
+                "node", "$1", "hostname", "(.*)"
+              )
             for: 15m
             labels:
               severity: warning
               category: logs
-              node: beast
             annotations:
-              summary: "No journal lines from beast reaching Loki for 30m"
+              summary: "No journal lines from {{ $labels.hostname }} reaching Loki for 1h"
               description: >-
-                The Loki hardware-error rules for beast (PCIe AER, machine check,
-                NVMe) cannot fire while its journal is not shipped. Check the vector
-                journald aggregator and `systemctl status vector` on beast. Expected
-                during a beast maintenance window (silenced by the window).
+                The Loki hardware-error rules (PCIe AER, machine check, NVMe)
+                cannot fire for {{ $labels.hostname }} while its journal is not
+                shipped. k8s node: check the vector-agent pod on it
+                (`kubectl -n observability get pod -l app.kubernetes.io/name=vector-agent -o wide`)
+                and the vector_component_errors_total / discarded counters for
+                component_id journald_source|journald_throttle|journald. Non-k8s
+                host (beast, brain, security-storage): `systemctl status vector`
+                on the host and the vector-aggregator journald listener (:6002).
+                Expected during that host's maintenance window (silenced by the
+                node label).

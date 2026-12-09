@@ -307,7 +307,7 @@ ambient on the pilot's lessons.** Rationale:
 
 The phasing mirrors the NetworkPolicy rollout's "smallest first, real
 verification, one operator-owned change at a time" pattern. The
-NetworkPolicy rollback (2026-05-18) established that audit-mode soak +
+NetworkPolicy rollback (2026-05-18) established that a pre-flip soak +
 in-cluster smoke tests are *not* sufficient verification gates.
 **Every phase below has a user-driven browser verification step**
 before the next phase starts.
@@ -569,7 +569,7 @@ deployment as-is; do not extend mTLS to other namespaces in 2026.
 
 2. **The verification-gap lesson from the NetworkPolicy rollback
    (2026-05-18) still applies.** That rollout had stronger
-   verification than mesh adoption would have (audit mode + in-cluster
+   verification than mesh adoption would have (a pre-flip soak + in-cluster
    smoke), and still produced 5+ user-impacting failures. Mesh
    adoption's failure modes (PeerAuthentication mismatches,
    AuthorizationPolicy denies) are *harder* to discover from

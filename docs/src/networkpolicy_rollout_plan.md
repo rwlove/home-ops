@@ -13,12 +13,28 @@ Owner: home-ops
 Last updated: 2026-11-21 (downloads carve-out retired, Pattern E rewritten;
 body below is the 2026-05 reset retrospective)
 
+> **2026-12-08 correction — there was never an audit mode.** Cilium (v1.20)
+> has no per-policy audit mode. The `policy.cilium.io/audit-mode: enabled`
+> annotation this plan (and the baseline CNPs) relied on is not a Cilium
+> feature: it is absent from the cilium-agent binary, the annotated baseline
+> policies appear in endpoints' realized policy as ordinary allows, and
+> `DROPPED-AUDITED` is not a Hubble verdict (the real one is `AUDIT`). So the
+> "audit first, then enforce" soaks described below never audited anything —
+> every annotated policy enforced from day one, and every default-deny
+> enforced the moment it merged. The annotation was removed from the baseline
+> component (behavior-neutral). Wherever the text below says "audit mode",
+> "audit soak" or `DROPPED-AUDITED`, read it as "a pre-flip observation
+> period watching `verdict=DROPPED`"; it was never a dry run. The real
+> options are in `cilium_operations.md` § Policy audit mode.
+>
 > **2026-07-01 update:** the oauth2-proxy fleet this plan references was
 > retired (#12767) — auth now rides per-route Envoy Gateway extAuth
 > SecurityPolicies against Authelia. Mentions of oauth2-proxy CNPs and
-> the proxy → authelia callback chain below are historical. For the
-> remaining default-deny flips (`downloads`, `collab`), validate the
-> gateway flow instead: unauthenticated request → 302 to the portal,
+> the proxy → authelia callback chain below are historical. There are no
+> remaining default-deny flips: `downloads` and `collab` both include
+> `network-policy/default-deny` and are enforcing (as are the other
+> namespaces counted in the Status above). To validate the gateway flow
+> after a change there: unauthenticated request → 302 to the portal,
 > login → app loads (no in-namespace proxy hop; envoy-from-network is
 > the ingress source to allow).
 
@@ -32,11 +48,16 @@ body below is the 2026-05 reset retrospective)
 2. **One PR per namespace.** Branch `netpol/<ns>`. The
    default-deny ships as a *separate* PR after the allow-policies
    have soaked ≥24h with zero unexplained Hubble drops.
-3. **Audit mode first.** Every default-deny lands with
-   `policy.cilium.io/audit-mode: enabled` on a single canary pod
-   (Phase 1) or the whole namespace (Phase 2+); flip to enforce only
-   after Hubble shows zero unexplained `DROPPED-AUDITED` verdicts
-   for the per-phase window (48h–2 weeks depending on phase).
+3. **Observe before flipping (no real audit mode).** *Corrected
+   2026-12-08: the original decision said every default-deny lands
+   with `policy.cilium.io/audit-mode: enabled` and flips to enforce
+   after zero `DROPPED-AUDITED` verdicts. That annotation is inert, so
+   every default-deny enforced on merge.* The actual practice: land the
+   additive allow overlays first, watch Hubble `verdict=DROPPED` for
+   the per-phase window (48h–2 weeks depending on phase), then land
+   the default-deny with a revert ready. A genuine dry run needs
+   Cilium's per-endpoint audit mode (see
+   `cilium_operations.md` § Policy audit mode).
 4. **`policy-cidr-match-mode` left at default.** All node /
    apiserver flows use entity selectors (`reserved:host`,
    `reserved:remote-node`, `reserved:kube-apiserver`). No `ipBlock`
@@ -128,7 +149,7 @@ remain in git and in-cluster but have no enforcement effect without
 a default-deny.
 
 **Trigger:** User browser-testing on 2026-05-18 surfaced 5+ broken
-apps despite every namespace passing audit-mode soak and in-cluster
+apps despite every namespace passing its pre-flip soak and in-cluster
 smoke tests:
 
 - `collab/pump` — OIDC `/oauth2/callback` token exchange failing
@@ -144,7 +165,7 @@ smoke tests:
 
 **Why a full reset rather than incremental fixes:** the failures
 were not a handful of edge cases — they were a systemic blind spot
-in the verification step. The audit-mode soak window cannot exercise
+in the verification step. The pre-flip soak window (which was enforced, not audited) cannot exercise
 flows that don't happen during the soak (server-side OIDC
 `/oauth2/callback` only fires when a user actually completes a
 browser login), and in-cluster `curl --resolve` smoke tests bypass
@@ -179,9 +200,9 @@ OIDC pattern surfaces.
 - Pattern-A CNPs are no longer accepted as "verified" by `curl URL`
   returning 302 — the full OIDC round-trip must be exercised by a
   human session.
-- The audit-mode soak window stays as a discovery mechanism but is
-  no longer the *gate* for flipping enforce; the user's browser
-  check is.
+- The pre-flip observation window (Hubble `verdict=DROPPED`) stays as a
+  discovery mechanism but is no longer the *gate* for flipping enforce;
+  the user's browser check is.
 
 ## Where the testing missed (honest retrospective)
 
@@ -257,7 +278,10 @@ from an idealized in-cluster path that bypasses the failure mode.
   enforcement entirely WITHOUT capturing audit verdicts** in Cilium
   1.19 with this stack. Don't use as a discovery mechanism. Use
   Hubble flow data on the non-locked baseline as the discovery
-  signal instead.
+  signal instead. (Cilium's other audit knob, per-endpoint
+  `cilium-dbg endpoint config <id> PolicyAuditMode=Enabled`, was not
+  tried here. Neither option is the removed
+  `policy.cilium.io/audit-mode` annotation, which does nothing.)
 - **`fromEntities: [world, host, remote-node]` on broker pods** is
   the correct shape for LAN-client ingress (EMQX MQTT brokers,
   jellyfin via LB IP, wg-easy VPN). Pure `cluster` doesn't cover
@@ -271,9 +295,9 @@ from an idealized in-cluster path that bypasses the failure mode.
 
 ## Notable design choices made during rollout
 
-- **Direct-enforce (skip audit window) when canary proves the
+- **Direct-enforce (skip the observation window) when canary proves the
   mechanic** — used for selfhosted (1 idle app) and ai (after
-  audit-mode discovery proved broken). Tradeoff: missed patterns
+  cluster-wide `policy-audit-mode` discovery proved broken). Tradeoff: missed patterns
   surface as user-impact, rolled back fast via `flux suspend` +
   `kubectl delete cnp`.
 - **One PR per namespace** held throughout (Decision #2). Multi-app
@@ -285,8 +309,7 @@ from an idealized in-cluster path that bypasses the failure mode.
   the by-design broad allow.
 - **Reusable kustomize components**: `network-policy/baseline` (5
   additive allows: DNS, apiserver, host-probes, intra-ns,
-  monitoring-scrape) + `network-policy/default-deny` (1 CNP, no
-  audit-mode annotation). Per-namespace `default-deny` ships as
+  monitoring-scrape) + `network-policy/default-deny` (1 CNP). Per-namespace `default-deny` ships as
   separate Flux Kustomization after baseline soaks.
 
 ## Known follow-ups outside this rollout
@@ -611,6 +634,27 @@ managers' API calls) keeps working. Sustained outages page via
 `DownloadVpnSidecarNotReady` / `DownloadVpnSidecarRestartLoop`
 (Prometheus).
 
+**Continuous exit-IP canary.** Those alerts prove the tunnel is up, not where
+traffic exits. Each downloads pod also runs a `vpn-canary` native sidecar (a
+stock blackbox-exporter in the pod's netns, scraped every 2m by PodMonitor
+`download-vpn-exit-canary`) that asks Mullvad's checker whether the pod's own
+request left via a Mullvad exit: `probe_success{pod=...}` is 1 only when the
+checker returns `mullvad_exit_ip: true`. `DownloadVpnExitNotRelay` (critical,
+15m) fires when the checker answers 200 but says the exit is not a Mullvad
+relay (a leak signal); `DownloadVpnExitCanaryUnavailable` (warning, 15m) fires
+when the check cannot complete or a Ready gluetun sidecar has no canary series
+at all. The sidecar adds port 9115 to gluetun's `FIREWALL_INPUT_PORTS` so
+Prometheus can scrape it (the baseline CNP already admits the scrape). It
+tests the pod's default egress path, not each app process.
+
+**Guards for the log rule.** `DownloadVpnTunnelRestartLoop` is a LogQL match,
+so a log-pipeline gap or a format change would zero it silently.
+`DownloadVpnLogsMissing` (no namespace logs for an hour) and
+`DownloadVpnLogParseBroken` (gluetun lines arrive but no longer parse as
+`container_name="gluetun"`) cover those two. A reworded restart line is not
+assertable without triggering it; the exit canary above is the independent
+check, and the wording should be re-verified when gluetun is bumped.
+
 **Relay failover:** pick a relay that is in gluetun's baked server list
 *and* `active` on `api.mullvad.net/www/relays/wireguard/` (and 1:1-NAT
 DataPacket for an IP-capped upstream), then (1) PR the relay's
@@ -691,15 +735,17 @@ system-namespace lockdown in Phase 6.
    hubble observe --namespace <ns> --verdict DROPPED -f
    ```
 
-7. **`policy-enforcement: audit` mode.** Cilium supports a
-   per-endpoint audit mode via the `policy.cilium.io/audit-mode`
-   annotation. We will **use audit mode for one rollout cycle per
-   namespace** (apply baseline + default-deny with audit annotation,
-   tail Hubble for `DROPPED-AUDITED` verdicts for 48h, then flip
-   the annotation off). Cluster-wide
-   `policy-enforcement-mode: audit` is **not** proposed — too
-   coarse, and we'd have no signal of what's actually enforced
-   anywhere.
+7. **Audit mode (corrected 2026-12-08).** The original plan assumed
+   a per-policy `policy.cilium.io/audit-mode` annotation, with
+   `DROPPED-AUDITED` verdicts in Hubble. That annotation does not
+   exist in Cilium and did nothing. Cilium's real audit options are
+   the cluster-wide `policy-audit-mode` agent option and per-endpoint
+   `cilium-dbg endpoint config <id> PolicyAuditMode=Enabled`
+   (Hubble verdict `AUDIT`); see `cilium_operations.md` § Policy audit
+   mode and the Cilium docs
+   (<https://docs.cilium.io/en/stable/security/policy/intro/#policy-audit-mode>).
+   The cluster-wide option is not proposed: too coarse, and no signal
+   of what is actually enforced anywhere.
 
 ---
 
@@ -730,7 +776,8 @@ notes whether it falls inside NetworkPolicy scope.
 ### Phase 0 — Audit & instrumentation (1 week)
 
 - Stand up a Grafana dashboard sourced from Hubble metrics
-  filtering on `verdict=DROPPED` and `verdict=DROPPED-AUDITED`,
+  filtering on `verdict=DROPPED` (and `verdict=AUDIT` if per-endpoint
+  audit mode is used),
   bucketed by source/destination namespace. This is the rollout's
   primary feedback loop.
 - Write a Hubble query cheat-sheet into `docs/src/` for the
@@ -754,7 +801,7 @@ traffic per the Phase 0 Hubble survey. Not a system namespace.
 
 **Scope note (2026-05-17):** This canary proves the *mechanic* —
 the baseline component applies cleanly, CNPs land in the right
-namespace, audit-mode soak surfaces no surprises. It does **not**
+namespace, the soak surfaces no surprises. It does **not**
 exercise the Pattern A/B/C overlay surface meaningfully because
 `webhook` is idle. Real pattern coverage starts in Phase 2 across
 7 namespaces; don't gate the Phase 2 start on Phase 1 surfacing
@@ -770,13 +817,15 @@ Steps:
 2. PR 2: per-app overlays — Pattern A for each ingressed app,
    Pattern B for any app with a CNPG dep, Pattern C/G for any app
    touching Garage.
-3. PR 3: apply `default-deny` with
-   `policy.cilium.io/audit-mode: enabled` annotation on a single
-   pod first (the lowest-risk app, e.g. `glance`). Tail Hubble for
-   48h for `DROPPED-AUDITED` verdicts. Add allow rules for any
-   legitimate flow surfaced.
-4. PR 4: remove audit annotation, expand `default-deny` to the
-   whole namespace.
+3. PR 3: apply `default-deny` (namespace-wide, enforced on merge —
+   there is no per-policy audit annotation; the original plan assumed
+   one and applied it to a single canary pod). Tail Hubble for 48h for
+   `verdict=DROPPED`, with a revert ready. Add allow rules for any
+   legitimate flow surfaced. For a real dry run, enable Cilium's
+   per-endpoint audit mode on a canary pod first (see
+   `cilium_operations.md` § Policy audit mode).
+4. PR 4: follow-up fixes for anything the observation window
+   surfaced.
 
 Exit criteria: full namespace under default-deny, zero unexplained
 drops over 24h, all apps respond to smoke tests.
@@ -786,9 +835,9 @@ drops over 24h, all apps respond to smoke tests.
 Order by criticality, low-to-high: `ai`, `actions-runner-system`,
 `renovate`, `mcp-system`, `home`, `collab`, `media`.
 
-Same 4-PR pattern per namespace. Audit mode for each first app per
-namespace; once the pattern catalog stabilizes, audit mode becomes
-optional for low-risk additions.
+Same 4-PR pattern per namespace. Observe Hubble drops for each first
+app per namespace; once the pattern catalog stabilizes, the observation
+window can shrink for low-risk additions.
 
 ### Phase 3 — Stateful & ingress-critical namespaces (1-2 weeks)
 
@@ -801,7 +850,7 @@ every OIDC client's redirect URL still resolves and authenticates
 *before* default-deny lands.
 
 For `databases`: every CNPG cluster needs an explicit allow rule
-from its consumer namespace(s). Audit mode mandatory; tail for
+from its consumer namespace(s). Observation window mandatory; tail for
 72h.
 
 For `vpn` + `downloads` (pod-gateway server + clients) — these
@@ -811,7 +860,7 @@ WireGuard egress pod, host-net + VXLAN-terminating); `downloads`
 runs the client pods that route through it. The existing
 `downloads-gateway-pod-gateway` CNP on the gateway side must be
 preserved; the client side gets a *new* baseline-with-pod-gateway-allow.
-VXLAN encapsulation makes Hubble flow inspection trickier — audit
+VXLAN encapsulation makes Hubble flow inspection trickier — observe
 for 1 full week before flipping enforce. Added 2026-05-17 after
 the original plan missed `vpn` as a distinct namespace.
 
@@ -851,7 +900,7 @@ on metrics ports — this is the *opposite* direction from baseline
 enumerated.
 
 For `cilium-secrets`: minimal workload (mostly Secret consumers).
-Baseline + intra-namespace should suffice; audit 1 week. **Mechanic
+Baseline + intra-namespace should suffice; observe 1 week. **Mechanic
 note (2026-05-17):** this namespace is auto-managed by the cilium
 chart — there is no `kubernetes/apps/cilium-secrets/` directory.
 Adding policies requires either (a) cilium chart values that drop
@@ -899,12 +948,12 @@ not the same per-namespace PR pattern as the rest.
 
 | # | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|---|
-| 1 | Apiserver isolation via wrong egress rule (ipBlock footgun) | Medium | Critical (controller manager, kubelet, every operator wedges) | Use only `reserved:kube-apiserver` entity; baseline policy reviewed against `project_cilium_ipblock_apiserver.md`; audit mode for every first-pass policy |
+| 1 | Apiserver isolation via wrong egress rule (ipBlock footgun) | Medium | Critical (controller manager, kubelet, every operator wedges) | Use only `reserved:kube-apiserver` entity; baseline policy reviewed against `project_cilium_ipblock_apiserver.md`; Hubble observation of every first-pass policy |
 | 2 | DNS isolation (CoreDNS unreachable from a pod) | Medium | Critical (every name resolution fails, cascading app failures) | Baseline `allow-dns` ships with every namespace before default-deny; Hubble verify CoreDNS traffic flowing post-apply |
-| 3 | Ingress break for user-facing apps (Authelia, Immich, public-app stack) | Medium | High (user locked out of OIDC apps, external services down) | Phase 3 dedicated step for `auth`, audit mode mandatory, pre-flight smoke test of Authelia + 2 dependent OIDC clients |
-| 4 | CNPG → Garage backup target broken | Medium | High (no CNPG backups, but apps still serve) | Pattern C uses `toFQDNs`; verify `barman-cloud` log post-apply shows successful upload; Phase 4 audit window 72h |
-| 5 | VPN-gateway double-policy conflict | Medium | Medium (downloads stack offline, but easily reverted) | Phase 3 sub-step, audit for 1 week; preserve existing `downloads-gateway-pod-gateway` CNP unchanged |
-| 6 | Flux controllers lose GitHub/apiserver egress | Low (Phase 6) | Critical (no GitOps reconciliation, including the very revert that fixes it) | Phase 6 last; never enable Flux chart NPs; ship own CNP with `toFQDNs: github.com`; pre-validate with audit mode 2 weeks |
+| 3 | Ingress break for user-facing apps (Authelia, Immich, public-app stack) | Medium | High (user locked out of OIDC apps, external services down) | Phase 3 dedicated step for `auth`, observation window mandatory, pre-flight smoke test of Authelia + 2 dependent OIDC clients |
+| 4 | CNPG → Garage backup target broken | Medium | High (no CNPG backups, but apps still serve) | Pattern C uses `toFQDNs`; verify `barman-cloud` log post-apply shows successful upload; Phase 4 observation window 72h |
+| 5 | VPN-gateway double-policy conflict | Medium | Medium (downloads stack offline, but easily reverted) | Phase 3 sub-step, observe for 1 week; preserve existing `downloads-gateway-pod-gateway` CNP unchanged |
+| 6 | Flux controllers lose GitHub/apiserver egress | Low (Phase 6) | Critical (no GitOps reconciliation, including the very revert that fixes it) | Phase 6 last; never enable Flux chart NPs; ship own CNP with `toFQDNs: github.com`; pre-validate with a 2-week observation window |
 | 7 | External-secrets loses 1P Connect → secret rotation/refresh stalls | Low | Medium (existing secrets keep working; new/rotated ones fail to materialize) | Phase 5; explicit allow to 1P Connect Service in same cluster |
 | 8 | Hubble drop volume overwhelms metrics pipeline | Low | Low (dashboard signal degraded, not cluster impact) | Tune `hubble-metrics` sampling if needed; the `enable-non-default-deny-policies=true` setting reduces double-counting |
 | 9 | `toFQDNs` cache miss on first request → intermittent failures | Medium | Low (one retry resolves) | Baseline DNS L7 rule with `matchPattern: "*"`; long DNS TTL respected; document in runbook |

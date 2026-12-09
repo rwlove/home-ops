@@ -94,7 +94,7 @@ spec:
             env:
               # Inbound on eth0 is dropped unless listed: the web UI/API port
               # (envoy route, in-cluster callers, metrics scrape, probes).
-              FIREWALL_INPUT_PORTS: "9696"
+              FIREWALL_INPUT_PORTS: "9696,9115"
               # Pod + service CIDRs and the LAN stay off-tunnel so replies to
               # envoy and kubelet route via eth0. Does not overlap Mullvad's
               # 10.64.0.0/10 tunnel range.
@@ -156,11 +156,42 @@ spec:
               runAsGroup: 0
               runAsNonRoot: false
               runAsUser: 0
+          # Exit-IP canary (native sidecar, no probes: it must never gate pod
+          # Ready). A stock blackbox-exporter in the pod netns, so its egress
+          # takes the exact path the app's traffic takes (through gluetun's
+          # tunnel; the CNP admits only the WireGuard UDP). Prometheus scrapes
+          # /probe (PodMonitor vpn-exit-canary, observability ns) and the
+          # module asks Mullvad's own checker whether this request exited via
+          # a Mullvad relay: probe_success{pod=...} is 1 only if the response
+          # says mullvad_exit_ip=true. Alerts: DownloadVpnExitNotRelay /
+          # DownloadVpnExitCanaryUnavailable (prometheusrule-download-vpn-tunnel.yaml).
+          vpn-canary:
+            image:
+              repository: quay.io/prometheus/blackbox-exporter
+              tag: v0.30.0@sha256:d3ba6493692667093eba46635d7ab4ea31bc462825572990faac0bb824bdbd95
+            args:
+              - --config.file=/etc/vpn-canary/blackbox.yaml
+              - --web.listen-address=:9115
+            resources:
+              requests:
+                cpu: 5m
+                memory: 16Mi
+              limits:
+                memory: 64Mi
+            restartPolicy: Always
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+              seccompProfile:
+                type: RuntimeDefault
         containers:
           app:
             image:
               repository: ghcr.io/home-operations/prowlarr
-              tag: rolling@sha256:15b68a6e69f893a3ede6fed405594d3f5d9e9d13648246a0fefbafe4fd7f595b
+              tag: rolling@sha256:736df3c558c88ead5bcb132e7325855c58434ff3254a9dbc514a3501788a7a3c
 
             env:
               # UI auth is delegated to Authelia extAuth at the gateway
@@ -211,6 +242,15 @@ spec:
                 port: 9696
 
     persistence:
+      vpn-canary-config:
+        type: configMap
+        name: vpn-exit-canary-blackbox
+        advancedMounts:
+          prowlarr:
+            vpn-canary:
+              - path: /etc/vpn-canary/blackbox.yaml
+                subPath: blackbox.yaml
+                readOnly: true
       config:
         existingClaim: prowlarr-config-ext4-pvc
     externalSecrets:

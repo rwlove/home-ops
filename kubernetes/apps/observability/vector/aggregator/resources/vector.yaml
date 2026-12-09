@@ -44,6 +44,44 @@ transforms:
       - kubernetes_remap
     condition: '!(.custom_app_name == "gonic" && contains(to_string(.message) ?? "", "please provide a \"u\" parameter"))'
 
+  # Restricted-content redaction and field whitelist for EVERY journal that
+  # reaches :6002: the vector-agent DaemonSet (every cluster node) and the
+  # host vectors on brain, beast and security-storage. One copy here, so the
+  # three hosts that cannot be changed from the cluster get it too. The
+  # patterns are structural on purpose: this repo is public and the media
+  # stack's app names must not appear in it, so nothing here names an app.
+  # What they cover (found by scanning real node journals): the `media/<pod>`
+  # namespace/pod form in kubelet and CRI-O lines, pod and volume names in
+  # kubelet errors, the `<name>_<namespace>(<uid>)` pod form, image
+  # repositories, Longhorn iSCSI target names, NFS volume names, and CRI-O
+  # container names. The agent already dropped _CMDLINE/_EXE (command lines
+  # can carry secrets); the whitelist repeats that for the host vectors.
+  # Residual risk: a process name in a kernel OOM / segfault / coredump line
+  # is not rewritten. Those lines stay in Loki (internal); no alert annotation
+  # interpolates log text.
+  journald_classify:
+    type: remap
+    inputs:
+      - journald_source
+    source: |
+      msg = string(.message) ?? ""
+
+      msg = replace(msg, r'\bmedia/[A-Za-z0-9._-]+', "media/<redacted>")
+      msg = replace_with(msg, r'\bpod="([A-Za-z0-9._-]+)/[^"]*"') -> |m| { "pod=\"" + (string(m.captures[0]) ?? "") + "/<redacted>\"" }
+      msg = replace_with(msg, r'\b(pod|podName)="[^"/]*"') -> |m| { (string(m.captures[0]) ?? "pod") + "=\"<redacted>\"" }
+      msg = replace_with(msg, r'\bpod "([A-Za-z0-9._-]+)/[^"]*"') -> |m| { "pod \"" + (string(m.captures[0]) ?? "") + "/<redacted>\"" }
+      msg = replace(msg, r'\bpod "[^"/]*"', "pod \"<redacted>\"")
+      msg = replace(msg, r'\bvolumes=\[[^\]]*\]', "volumes=[<redacted>]")
+      msg = replace_with(msg, r'\b[A-Za-z0-9.-]+_([A-Za-z0-9.-]+)\(([0-9a-f-]{36})\)') -> |m| { "<redacted>_" + (string(m.captures[0]) ?? "") + "(" + (string(m.captures[1]) ?? "") + ")" }
+      msg = replace_with(msg, r'\b((?:ghcr|docker|quay|lscr|gcr)\.io|registry\.k8s\.io|[a-z0-9.-]+:5000)/[^\s"@]+') -> |m| { (string(m.captures[0]) ?? "") + "/<redacted>" }
+      msg = replace(msg, r'iqn\.[0-9]{4}-[0-9]{2}\.io\.longhorn:[^\s,\]]+', "iqn.longhorn:<redacted>")
+      msg = replace(msg, r'kubernetes\.io~nfs/[^\s/]+', "kubernetes.io~nfs/<redacted>")
+      msg = replace(msg, r'k8s_[^\s"_]+_[^\s"]+_media_[0-9a-f-]+_\d+', "k8s_<redacted>_media")
+      .message = msg
+
+      keep = ["message", "host", "timestamp", "source_type", "_SYSTEMD_UNIT", "SYSLOG_IDENTIFIER", "PRIORITY", "_TRANSPORT", "_COMM", "_PID"]
+      . = filter(.) -> |key, _value| { includes(keep, key) }
+
 # Sinks
 sinks:
   loki_kubernetes:
@@ -72,7 +110,7 @@ sinks:
     encoding:
       codec: json
     inputs:
-      - journald_source
+      - journald_classify
     out_of_order_action: rewrite_timestamp
     remove_label_fields: true
     remove_timestamp: true

@@ -1,0 +1,52 @@
+---
+# yaml-language-server: $schema=https://k8s-schemas.home-operations.com/monitoring.coreos.com/podmonitor_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: download-vpn-exit-canary
+spec:
+  # One blackbox-exporter per downloads pod, running in that pod's netns
+  # (the `vpn-canary` native sidecar). Each scrape makes the exporter fetch
+  # Mullvad's exit checker FROM INSIDE the pod, so probe_success{pod=...}
+  # says whether that pod's own egress currently exits via a Mullvad relay.
+  # A cluster-level blackbox Probe cannot do this: it would test the
+  # prober's exit, not the pod's.
+  #
+  # 2m cadence: the alerts are for:15m, and the checker is a third-party
+  # service (5 requests per 2m is negligible).
+  namespaceSelector:
+    matchNames:
+      - downloads
+  selector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - jdownloader2
+          - prowlarr
+          - qbittorrent
+          - sabnzbd
+          - slskd
+  podMetricsEndpoints:
+    # No port/portNumber: the operator turns those into a keep on a DECLARED
+    # containerPort, and the sidecar declares none (declaring one would change
+    # the pod templates and restart all five pods). Instead take the per-
+    # container target Prometheus emits for port-less containers, keep only
+    # the canary, and point it at <podIP>:9115.
+    - path: /probe
+      interval: 2m
+      scrapeTimeout: 30s
+      params:
+        module:
+          - mullvad_exit
+        target:
+          - https://am.i.mullvad.net/json
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_container_name]
+          regex: vpn-canary
+          action: keep
+        - sourceLabels: [__meta_kubernetes_pod_ip]
+          regex: (.+)
+          targetLabel: __address__
+          replacement: $1:9115
+          action: replace

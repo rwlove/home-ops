@@ -9,6 +9,13 @@ spec:
     kind: OCIRepository
     name: node-problem-detector
   interval: 30m
+  # Flux's default Helm timeout is 5m, and Helm waits for the DaemonSet. The
+  # rollout is one pod at a time (maxUnavailable 1) and each pod takes ~30-35s
+  # to terminate (30s grace) and become Ready, so 11 nodes need ~6-7 minutes.
+  # At 5m a config-only change (#16890, 2026-12-08) failed "InProgress" and
+  # Flux started a rollback of a healthy rollout. Applies to upgrade, rollback
+  # and install.
+  timeout: 15m
   values:
     # Overrides the chart default on purpose: the deliveryhero chart lags the
     # upstream image (chart 2.4.2 still ships v1.35.1). Renovate tracks this

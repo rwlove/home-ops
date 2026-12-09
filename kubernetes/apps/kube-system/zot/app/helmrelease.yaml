@@ -31,7 +31,9 @@ spec:
           # 1GbE NIC shared with osd.1/mon/control plane for ~35 min nightly
           # → Ceph slow ops, apiserver/kube-vip restarts, cluster DNS
           # timeouts (2026-11-18). Prefer the beast-hosted workers (10GbE
-          # uplink, Ceph OSDs local); worker8 is left out (P40 node).
+          # uplink, Ceph OSDs local) but not a GPU node (the P40 VM is on
+          # beast too). Matched by label, not hostname, so a VM rename on
+          # beast cannot point this at the GPU node.
           affinity:
             nodeAffinity:
               requiredDuringSchedulingIgnoredDuringExecution:
@@ -43,12 +45,12 @@ spec:
                 - weight: 100
                   preference:
                     matchExpressions:
-                      - key: kubernetes.io/hostname
+                      - key: topology.kubernetes.io/zone
                         operator: In
                         values:
-                          - worker5.thesteamedcrab.com
-                          - worker6.thesteamedcrab.com
-                          - worker7.thesteamedcrab.com
+                          - beast
+                      - key: nvidia.com/gpu.present
+                        operator: DoesNotExist
           securityContext:
             fsGroup: 568
             fsGroupChangePolicy: OnRootMismatch

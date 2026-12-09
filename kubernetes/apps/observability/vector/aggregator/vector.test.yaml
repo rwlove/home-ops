@@ -1,0 +1,102 @@
+---
+# Unit tests for resources/vector.yaml (journald_classify).
+#   tools/test-vector-config.sh
+# Samples are synthetic; "exampleapp" stands in for any application name.
+tests:
+  - name: kernel PCIe lines the Loki rules match are untouched
+    inputs:
+      - insert_at: journald_classify
+        type: log
+        log_fields:
+          host: beast.example.invalid
+          SYSLOG_IDENTIFIER: kernel
+          _TRANSPORT: kernel
+          message: "pcieport 0000:00:01.1: AER: Corrected error message received from 0000:01:00.0"
+      - insert_at: journald_classify
+        type: log
+        log_fields:
+          host: beast.example.invalid
+          SYSLOG_IDENTIFIER: kernel
+          message: "nvme nvme1: I/O 12 QID 3 timeout, reset controller"
+    outputs:
+      - extract_from: journald_classify
+        conditions:
+          - type: vrl
+            source: |
+              assert!(starts_with(string!(.message), "pcieport 0000:00:01.1: AER: Corrected error") || starts_with(string!(.message), "nvme nvme1: I/O 12 QID 3 timeout"))
+              assert!(.host == "beast.example.invalid")
+
+  - name: namespace/pod form is redacted, namespace kept
+    inputs:
+      - insert_at: journald_classify
+        type: log
+        log_fields:
+          message: 'E1208 10:00:00 1 pod_workers.go:1] "Error syncing pod" err="timeout" pod="media/exampleapp-5b7f9c-abcde" podUID="0123"'
+    outputs:
+      - extract_from: journald_classify
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.message, "E1208 10:00:00 1 pod_workers.go:1] \"Error syncing pod\" err=\"timeout\" pod=\"media/<redacted>\" podUID=\"0123\"")
+
+  - name: bare pod, podName and quoted pod forms are redacted
+    inputs:
+      - insert_at: journald_classify
+        type: log
+        log_fields:
+          message: 'failed podName="exampleapp-5b7f9c-abcde" pod="exampleapp-1" operationExecutor for pod "exampleapp-5b7f9c-abcde" (UID: "0123") volumes=[exampleapp-config] image'
+    outputs:
+      - extract_from: journald_classify
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.message, "failed podName=\"<redacted>\" pod=\"<redacted>\" operationExecutor for pod \"<redacted>\" (UID: \"0123\") volumes=[<redacted>] image")
+
+  - name: klog name_namespace(uid) form, image repository, iSCSI target, NFS volume, CRI-O name
+    inputs:
+      - insert_at: journald_classify
+        type: log
+        log_fields:
+          message: "start failed in pod exampleapp-5b7f9c-abcde_apps(01234567-89ab-cdef-0123-456789abcdef): pull docker://ghcr.io/exampleorg/exampleapp@sha256:abcd target iqn.2019-10.io.longhorn:exampleapp-config-xfs path /var/lib/kubelet/pods/u/volumes/kubernetes.io~nfs/exampleapp-media-pv/x name k8s_app_exampleapp-5b7f9c-abcde_media_01234567-89ab-cdef-0123-456789abcdef_0"
+    outputs:
+      - extract_from: journald_classify
+        conditions:
+          - type: vrl
+            source: |
+              m = string!(.message)
+              assert!(!contains(m, "exampleapp"))
+              assert!(!contains(m, "exampleorg"))
+              assert!(contains(m, "ghcr.io/<redacted>"))
+              assert!(contains(m, "iqn.longhorn:<redacted>"))
+              assert!(contains(m, "kubernetes.io~nfs/<redacted>"))
+              assert!(contains(m, "k8s_<redacted>_media"))
+              assert!(contains(m, "<redacted>_apps(01234567-89ab-cdef-0123-456789abcdef)"))
+
+  - name: only whitelisted fields reach Loki (no command line)
+    inputs:
+      - insert_at: journald_classify
+        type: log
+        log_fields:
+          host: brain.example.invalid
+          _SYSTEMD_UNIT: sshd.service
+          SYSLOG_IDENTIFIER: sshd
+          PRIORITY: "6"
+          _PID: "42"
+          _COMM: sshd
+          _CMDLINE: "/usr/bin/tool --token abc"
+          _EXE: /usr/bin/tool
+          _CAP_EFFECTIVE: "0"
+          _SYSTEMD_CGROUP: /system.slice/sshd.service
+          message: "Accepted publickey for root"
+    outputs:
+      - extract_from: journald_classify
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.message, "Accepted publickey for root")
+              assert_eq!(.host, "brain.example.invalid")
+              assert_eq!(._SYSTEMD_UNIT, "sshd.service")
+              assert!(!exists(._CMDLINE))
+              assert!(!exists(._EXE))
+              assert!(!exists(._CAP_EFFECTIVE))
+              assert!(!exists(._SYSTEMD_CGROUP))

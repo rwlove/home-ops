@@ -75,3 +75,17 @@ spec:
           annotations:
             summary: "{{ $labels.instance }} bulk storage volume is more than 85% full"
             description: "The bulk storage volume on {{ $labels.instance }} is {{ $value | printf \"%.1f\" }}% used. It takes bulk writes (the nightly age-move job moves aged files from brain to beast), and the generic HostOutOfDiskSpace rule only fires at 90% used. Review growth and free or extend space before it fills.\n  VALUE = {{ $value }}% used"
+        # Guard for the host-side prerequisite above: if a host's node-exporter
+        # is up but no longer exports the volume (exporter config reverted, e.g.
+        # by a reinstall), BulkStorageFilling and the generic disk/RAID rules go
+        # silent on it. Per host, so one blind host isn't masked by the other.
+        - alert: BulkStorageNotExported
+          expr: |
+            up{job="node-exporter", instance=~"(brain|beast)\\..*:9100"} == 1
+              unless on(instance) node_filesystem_size_bytes{mountpoint="/mnt/mass_storage"}
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.instance }} node-exporter does not export its bulk storage volume"
+            description: "node-exporter on {{ $labels.instance }} is up but exports no node_filesystem_* series for /mnt/mass_storage, so BulkStorageFilling and the disk-space rules cannot see it. Check --collector.filesystem.mount-points-exclude in /etc/default/prometheus-node-exporter on the host (the packaged default excludes /mnt) and that the volume is mounted. See the observability runbook, age-move section."

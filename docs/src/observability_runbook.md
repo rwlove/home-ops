@@ -811,7 +811,10 @@ validate` and the unit tests (`agent/vector.test.yaml`,
 `aggregator/vector.test.yaml`) in the pinned image. Add a test for any new
 drop or redaction.
 
-**Adding a node.** Add its short hostname to the list in
-`HostJournalNotShipped` (`loki/app/configmap.yaml`). A host missing from the list
-is silently unchecked. The agent needs no change: it tolerates the control-plane
+**Adding or renaming a node.** Add its short hostname to the list in
+`HostJournalNotShipped` (`loki/app/configmap.yaml`), and drop the old one on a
+rename. A host missing from the list is silently unchecked; a retired name left
+in it fires forever (worker8 after the 2026-12-09 rename). If the node has IoT
+and security VLAN legs, add `<node>-iot` and `<node>-security` to the `devices`
+Probe (`exporters/blackbox-exporter/app/probes.yaml`) too. The agent needs no change: it tolerates the control-plane
 and arm64 taints.

@@ -3,9 +3,13 @@
 #
 # All these PVCs are NFS subpaths of beast.${SECRET_DOMAIN}:/mnt/mass_storage,
 # so they all report the same fill % and trigger one alert each for a single
-# underlying signal. NodeFilesystemAlmostOutOfSpace on beast (default 5%/3%
-# free) remains in place to catch real saturation; remove this silence if
-# you ever migrate one of these PVCs off the shared NFS share.
+# underlying signal. Real saturation is caught on the host itself:
+# BulkStorageFilling (>85% used on /mnt/mass_storage) and HostOutOfDiskSpace
+# (<10% free), guarded by BulkStorageNotExported in case beast's node-exporter
+# stops exporting the volume (kube-prometheus-stack/addons/alerts/
+# prometheusrule-age-move.yaml, node-exporter.yaml). Remove a PVC from this
+# list if it ever migrates off the shared NFS share. The videodupfinder scan
+# PVCs on the same filesystem are in videodupfinder-scan-pvc.yaml.
 apiVersion: observability.giantswarm.io/v1alpha2
 kind: Silence
 metadata:
@@ -16,7 +20,7 @@ spec:
       value: KubePersistentVolumeFillingUp
     - matchType: "=~"
       name: persistentvolumeclaim
-      value: comfyui-output-pvc|frigate-exports-pvc|gonic-music-pvc|immich-external-library-pvc|immich-managed-library-pvc|jellyfin-movies-pvc|jellyfin-music-pvc|lidarr-media|music-assistant-music-pvc|radarr-media|soularr-music-pvc|stash-media-pvc|videodupfinder-scan-pvc
+      value: frigate-exports-pvc|gonic-music-pvc|immich-external-library-pvc|immich-managed-library-pvc|jellyfin-movies-pvc|jellyfin-music-pvc|lidarr-media|music-assistant-music-pvc|radarr-media|soularr-music-pvc|stash-media-pvc
 
 ---
 # yaml-language-server: $schema=https://k8s-schemas.home-operations.com/observability.giantswarm.io/silence_v1alpha2.json
@@ -30,4 +34,4 @@ spec:
       value: KubePersistentVolumeInodesFillingUp
     - matchType: "=~"
       name: persistentvolumeclaim
-      value: comfyui-output-pvc|frigate-exports-pvc|gonic-music-pvc|immich-external-library-pvc|immich-managed-library-pvc|jellyfin-movies-pvc|jellyfin-music-pvc|lidarr-media|music-assistant-music-pvc|radarr-media|soularr-music-pvc|stash-media-pvc|videodupfinder-scan-pvc
+      value: frigate-exports-pvc|gonic-music-pvc|immich-external-library-pvc|immich-managed-library-pvc|jellyfin-movies-pvc|jellyfin-music-pvc|lidarr-media|music-assistant-music-pvc|radarr-media|soularr-music-pvc|stash-media-pvc

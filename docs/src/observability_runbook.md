@@ -350,7 +350,7 @@ kubectl -n observability rollout restart deployment silence-operator
 ```
 
 Example — narrow, permanent silence for one specific noisy label
-combination (see `kubernetes/apps/observability/silence-operator/silences/ceph.yaml`
+combination (see `kubernetes/apps/observability/silence-operator/silences/ceph-pool-growth.yaml`
 for the live version):
 
 ```yaml

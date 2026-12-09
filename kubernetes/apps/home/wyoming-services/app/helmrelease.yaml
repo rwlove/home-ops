@@ -151,7 +151,17 @@ spec:
               PUID: "1000"
               PGID: "1000"
               TZ: America/New_York
-              WHISPER_MODEL: large-v3-turbo
+              # A model DIRECTORY (the whisper-model image volume below), not
+              # a model name. Given a name, faster-whisper calls
+              # snapshot_download(revision=None) on every start to resolve
+              # `main` even with a warm cache, and wyoming-faster-whisper
+              # 3.1.0 does not pass local_files_only to that backend
+              # (LOCAL_ONLY is a no-op there). The home ns has no internet
+              # egress and the policy-deny ICMP never reaches the pod, so
+              # that call hung ~9 min per start. A directory skips the hub.
+              WHISPER_MODEL: /models/large-v3-turbo
+              # Belt and braces: any other hub lookup fails fast, not hangs.
+              HF_HUB_OFFLINE: "1"
               WHISPER_BEAM: "5"
               WHISPER_LANG: en
 
@@ -159,6 +169,19 @@ spec:
               allowPrivilegeEscalation: false
               seccompProfile:
                 type: RuntimeDefault
+
+            # The Wyoming server binds 10300 only after the model is loaded
+            # onto the GPU, so an open port means "can transcribe". Without
+            # this, the Service routed to the pod during the whole load.
+            probes:
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  tcpSocket:
+                    port: 10300
+                  periodSeconds: 5
+                  failureThreshold: 3
 
             # Request trimmed to 14d max_over_time peak (686Mi) * 1.15;
             # limit unchanged at 4G.
@@ -225,6 +248,24 @@ spec:
           openwakeword:
             main:
               - path: /tmp
+
+      # Whisper large-v3-turbo (CTranslate2) model files, pinned to a Hugging
+      # Face commit, as a read-only Kubernetes image volume (ImageVolume is
+      # enabled cluster-wide). Built by rwlove/containers
+      # faster-whisper-large-v3-turbo: Renovate follows the HF repo there and
+      # each new revision republishes `latest`, which Renovate here picks up
+      # as a digest bump. The image's REVISION file and
+      # io.huggingface.revision label name the HF commit.
+      whisper-model:
+        type: image
+        image:
+          repository: ghcr.io/rwlove/faster-whisper-large-v3-turbo
+          tag: latest@sha256:0000000000000000000000000000000000000000000000000000000000000000
+        advancedMounts:
+          whisper:
+            main:
+              - path: /models/large-v3-turbo
+                readOnly: true
     networkpolicies:
       allow:
         type: cilium

@@ -44,6 +44,13 @@ spec:
         - action: replace
           sourceLabels: [__meta_kubernetes_pod_name]
           targetLabel: pod_name
+      # istio_request_bytes / istio_response_bytes histograms: ~11.8k series
+      # across the two PodMonitors that scrape the mcp gateway, unused by any
+      # rule or dashboard (the MCP System dashboard uses istio_requests_total).
+      metricRelabelings:
+        - action: drop
+          regex: istio_(request|response)_bytes_bucket
+          sourceLabels: [__name__]
   selector:
     matchExpressions:
       - key: istio-prometheus-ignore

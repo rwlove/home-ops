@@ -81,9 +81,16 @@ nodes going NotReady. So:
    Wait for `kubectl --server=https://<node-ip>:6443 get --raw /readyz` to
    answer `ok` before moving on.
 3. Move the VIP: delete the holder's kube-vip pod
-   (`kubectl -n kube-system delete pod <kube-vip-pod-on-holder>`). Another
-   master takes the Lease in about 1–2s, and the DaemonSet recreates the
-   deleted pod as a standby.
+   (`kubectl -n kube-system delete pod <kube-vip-pod-on-holder>`). Usually
+   another master takes the Lease in about 1–2s, and the DaemonSet
+   recreates the deleted pod as a standby. It is a race, though: the other
+   candidates retry every 2s (`vip_retryperiod`), and the replacement pod
+   on the same master can start in ~1s and take the Lease back (2026-12-09).
+   Re-read the holder after ~10s. If it is still the same master, delete
+   that master's new kube-vip pod again. Never restart the holder's
+   apiserver while it holds the Lease: kube-vip renews through the
+   in-cluster `kubernetes` Service, not its local apiserver, so it keeps the
+   VIP while its own apiserver is down.
 4. Apply on the former holder.
 
 Verify each apiserver individually with `--server=https://<node-ip>:6443`,

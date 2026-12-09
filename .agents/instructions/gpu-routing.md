@@ -123,13 +123,27 @@ automatic failover. Source of truth: `kubernetes/apps/ai/litellm/app/config.yaml
 |---|---|---|---|
 | `strong` | Spark vLLM `qwen3.6-35b-a3b` (`vllm-driver-spark`) | P40 Ollama `qwen2.5:7b` (6144-token input cap, pre-call checked; must track `OLLAMA_CONTEXT_LENGTH` 8192) | all 18 kagent agents (`ModelConfig` `strong`) |
 | `fast` | P40 Ollama `qwen2.5:7b` | Spark vLLM `qwen3.6-35b-a3b` | `ModelConfig` `fast` exists; no agent uses it today |
-| `decompile` | Spark vLLM `llm4decompile-9b-v2` (4096 ctx) | **none, deliberately** — a general model is not a safe substitute | re-toolbox |
+| `decompile` | Spark vLLM `llm4decompile-9b-v2` (4096 ctx) — **parked at 0 replicas by default** | **none, deliberately** — a general model is not a safe substitute | re-toolbox (`decai`, RE sessions only) |
 
 - New agents/consumers pick a **group**, not a backend. Default to
   `strong`; use `fast` only for short mechanical work.
 - Changing a group's model is a one-line `litellm` config edit; check
   the Spark memory budget against ComfyUI (shared GB10) before pinning
   anything bigger.
+- **`decompile` is parked by design (scale-to-zero since 2026-10-29).**
+  `vllm-llm4decompile-spark` rests at `replicas: 0` so its ~22 GiB is not
+  held on the shared GB10 pool between RE sessions. The group stays
+  defined on purpose: with no endpoints behind the Service, a call fails
+  fast (connection refused / 503 after litellm's 2 retries) instead of
+  silently degrading to a general model. Its only caller is re-toolbox
+  `decai`, used interactively, so nothing else sees the error. Unpark for a
+  session (weights are cached on the PVC; warm start ~2-3 min):
+  `kubectl scale statefulset vllm-llm4decompile-spark -n ai --replicas=1`,
+  wait for rollout, run the session, then scale back to 0. Check Spark
+  `MemAvailable` first (`vllm-driver-spark` is single-tenant at ~97 GiB).
+  A Flux upgrade of that HelmRelease mid-session resets it to 0. The
+  `SparkVllmDecompilePodDown` alert is expected to be quiet while parked.
+  `vllm-coder-spark` is likewise parked at 0 (the coder lives on the P40).
 - The fallback leg is the degraded path: an over-window prompt to the
   7B fallback is rejected (`ContextWindowExceededError`), not silently
   truncated.

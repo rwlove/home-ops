@@ -2410,6 +2410,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#failed-jobs-and-cronjobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Failed Jobs and CronJobs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#common-failure-triage--quick-index" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3071,6 +3082,17 @@
     <span class="md-ellipsis">
       
         Certificate expiry
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#failed-jobs-and-cronjobs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Failed Jobs and CronJobs
       
     </span>
   </a>
@@ -4006,6 +4028,42 @@ is the early warning for a failed renewal.</p>
   a static list kept equal to kube-prometheus-stack's
   <code>kubeApiServer.endpoints</code>; update both when a control plane changes.</li>
 </ul>
+<h2 id="failed-jobs-and-cronjobs">Failed Jobs and CronJobs<a class="headerlink" href="#failed-jobs-and-cronjobs" title="Permanent link">&para;</a></h2>
+<p>The upstream <code>KubeJobFailed</code> (<code>kube_job_failed &gt; 0</code>) has no recency bound: it
+fires for as long as a failed Job object exists, and CronJobs keep
+<code>failedJobsHistoryLimit: 3</code>, so one transient failure kept paging after later
+runs succeeded. It is disabled in the HelmRelease and replaced by two rules in
+<code>kubernetes/apps/observability/kube-prometheus-stack/app/prometheusrule-kube-job-failed.yaml</code>
+(promtool tests alongside):</p>
+<table>
+<thead>
+<tr>
+<th>Alert</th>
+<th>Covers</th>
+<th>Clears when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>KubeJobFailed</code></td>
+<td>Standalone Jobs only (no <code>CronJob</code> owner in <code>kube_job_owner</code>). Same name, <code>for: 15m</code> and severity as upstream, so routes and silences are unchanged</td>
+<td>The failed Job is removed</td>
+</tr>
+<tr>
+<td><code>CronJobLastRunFailed</code></td>
+<td>A CronJob whose most recent run is terminal and failed: <code>last_schedule_time &gt; last_successful_time</code> with no active Job, or a cron that has never succeeded but has a failed Job. Suspended CronJobs and crons that have never run are excluded. <code>warning</code>, <code>for: 15m</code></td>
+<td>The next run succeeds (up to 10m later, see below). No need to delete the failed Job</td>
+</tr>
+</tbody>
+</table>
+<p>A Job keeps <code>active &gt; 0</code> through its backoff retries, so a retrying run does not
+alert until it is terminal. The expression is wrapped in a 10m subquery so the
+short <code>active &gt; 0</code> window of each new run does not reset the 15m <code>for</code> on a cron
+that fails every run (e.g. <code>*/15</code>); the cost is that the alert resolves up to
+10m after the next good run.</p>
+<p>A silence or route that mutes CronJob failures must match both <code>KubeJobFailed</code>
+(standalone Jobs) and <code>CronJobLastRunFailed</code>. Neither has a route or <code>Silence</code>
+CR today.</p>
 <h2 id="common-failure-triage--quick-index">Common failure triage — quick index<a class="headerlink" href="#common-failure-triage--quick-index" title="Permanent link">&para;</a></h2>
 <table>
 <thead>

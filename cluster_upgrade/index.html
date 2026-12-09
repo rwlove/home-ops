@@ -1072,10 +1072,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#worker8-nvidia-extra-steps" class="md-nav__link">
+  <a href="#p40-node-worker7-formerly-worker8-extra-steps" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Worker8 (NVIDIA) extra steps
+        P40 node (worker7, formerly worker8) extra steps
       
     </span>
   </a>
@@ -3055,10 +3055,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#worker8-nvidia-extra-steps" class="md-nav__link">
+  <a href="#p40-node-worker7-formerly-worker8-extra-steps" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Worker8 (NVIDIA) extra steps
+        P40 node (worker7, formerly worker8) extra steps
       
     </span>
   </a>
@@ -3251,7 +3251,7 @@ operator's instruction.</p>
   <code>nvidia-driver-*</code>, <code>nvidia-kernel-*</code>, <code>linux-*-nvidia-hwe-*</code> and
   <code>nvidia-modprobe</code>/<code>nvidia-settings</code> packages; upgrade k8s + non-driver
   packages only; handle driver currency separately.</li>
-<li><strong>worker8 (P40) NVIDIA must stay on R580</strong> — <code>dnf upgrade</code> on worker8
+<li><strong>worker7 (P40; worker8 until 2026-12) NVIDIA must stay on R580</strong> — <code>dnf upgrade</code> on worker7
   runs with <code>--exclude='nvidia*,cuda*,libnvidia*,kmod-nvidia*'</code> (no
   versionlock is set; the cuda-rhel9 repo could otherwise jump the
   driver past Pascal's last branch).</li>
@@ -3752,9 +3752,9 @@ replacement.</p>
 <ol>
 <li>Smoke-test, uncordon, wait for <code>HEALTH_OK</code> — same as above.</li>
 </ol>
-<h3 id="worker8-nvidia-extra-steps">Worker8 (NVIDIA) extra steps<a class="headerlink" href="#worker8-nvidia-extra-steps" title="Permanent link">&para;</a></h3>
+<h3 id="p40-node-worker7-formerly-worker8-extra-steps">P40 node (worker7, formerly worker8) extra steps<a class="headerlink" href="#p40-node-worker7-formerly-worker8-extra-steps" title="Permanent link">&para;</a></h3>
 <p>After the standard procedure:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>ssh<span class="w"> </span>root@worker8.<span class="si">${</span><span class="nv">SECRET_DOMAIN</span><span class="si">}</span><span class="w"> </span><span class="s1">'cat &gt; /etc/crio/crio.conf.d/20-nvidia.conf &lt;&lt;EOF</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>ssh<span class="w"> </span>root@worker7.<span class="si">${</span><span class="nv">SECRET_DOMAIN</span><span class="si">}</span><span class="w"> </span><span class="s1">'cat &gt; /etc/crio/crio.conf.d/20-nvidia.conf &lt;&lt;EOF</span>
 </span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="s1">[crio.runtime.runtimes.nvidia]</span>
 </span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a><span class="s1">runtime_path = "/usr/bin/nvidia-container-runtime"</span>
 </span><span id="__span-12-4"><a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a><span class="s1">runtime_root = "/run/nvidia"</span>
@@ -3764,7 +3764,7 @@ replacement.</p>
 </span></code></pre></div>
 <p>Smoke-test before resuming ollama / comfyui:</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>kubectl<span class="w"> </span>run<span class="w"> </span>nvidia-smoke<span class="w"> </span>--rm<span class="w"> </span>-i<span class="w"> </span>--restart<span class="o">=</span>Never<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="w">  </span>--overrides<span class="o">=</span><span class="s1">'{"spec":{"runtimeClassName":"nvidia","nodeName":"worker8.${SECRET_DOMAIN}"}}'</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="w">  </span>--overrides<span class="o">=</span><span class="s1">'{"spec":{"runtimeClassName":"nvidia","nodeName":"worker7.${SECRET_DOMAIN}"}}'</span><span class="w"> </span><span class="se">\</span>
 </span><span id="__span-13-3"><a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a><span class="w">  </span>--image<span class="o">=</span>nvidia/cuda:12.0-base-ubuntu22.04<span class="w"> </span>--<span class="w"> </span>nvidia-smi
 </span></code></pre></div>
 <h3 id="failure-modes-seen-during-the-1342--1347-2026-05-02-and-1347--1354-2026-05-03-upgrades">Failure modes seen during the 1.34.2 → 1.34.7 (2026-05-02) and 1.34.7 → 1.35.4 (2026-05-03) upgrades<a class="headerlink" href="#failure-modes-seen-during-the-1342--1347-2026-05-02-and-1347--1354-2026-05-03-upgrades" title="Permanent link">&para;</a></h3>

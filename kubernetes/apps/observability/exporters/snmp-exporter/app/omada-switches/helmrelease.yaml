@@ -23,16 +23,24 @@ spec:
       retries: 3
       strategy: rollback
   values:
-    # Two config files, merged by snmp_exporter: the image's built-in
-    # /etc/snmp_exporter/snmp.yml (ships the standard `if_mib` module,
-    # so no MIB is vendored into Git) plus an ExternalSecret-rendered
-    # auth file holding only the SNMPv3 credential (so no secret lands
-    # in Git). Added to poll Omada switch per-port error counters after
+    # Three config files, merged by snmp_exporter: the image's built-in
+    # /etc/snmp_exporter/snmp.yml, a trimmed `if_mib_lite` module (only
+    # the IF-MIB columns the switch rules use; see resources/), plus an
+    # ExternalSecret-rendered auth file holding only the SNMPv3 credential
+    # (so no secret lands in Git). Added to poll Omada switch per-port error counters after
     # the 2026-09-27 inter-switch packet-loss incident, which had zero
     # switch-side telemetry to diagnose it.
     extraArgs:
       - --config.file=/etc/snmp_exporter/snmp.yml
+      - --config.file=/config/if-mib-lite.yaml
       - --config.file=/secret/auth/snmp.yaml
+    extraConfigmapMounts:
+      - configMap: omada-switches-if-mib-lite
+        defaultMode: 420
+        mountPath: /config/if-mib-lite.yaml
+        name: omada-switches-if-mib-lite
+        readOnly: true
+        subPath: if-mib-lite.yaml
     extraSecretMounts:
       - name: snmp-auth
         secretName: omada-switches-snmp-auth
@@ -51,30 +59,31 @@ spec:
       enabled: true
       params:
         - auth: ["omada_v3"]
-          module: ["if_mib"]
+          module: ["if_mib_lite"]
           name: switch-core
           target: 192.168.5.61
         - auth: ["omada_v3"]
-          module: ["if_mib"]
+          module: ["if_mib_lite"]
           name: switch-10
           target: 192.168.5.60
         - auth: ["omada_v3"]
-          module: ["if_mib"]
+          module: ["if_mib_lite"]
           name: switch-poe
           target: 192.168.5.48
         - auth: ["omada_v3"]
-          module: ["if_mib"]
+          module: ["if_mib_lite"]
           name: switch-familyroom
           target: 192.168.5.62
         - auth: ["omada_v3"]
-          module: ["if_mib"]
+          module: ["if_mib_lite"]
           name: switch-basement
           target: 192.168.5.2
         - auth: ["omada_v3"]
-          module: ["if_mib"]
+          module: ["if_mib_lite"]
           name: switch-office
           target: 192.168.5.3
       path: /snmp
       relabelings:
         - {sourceLabels: ["__param_target"], targetLabel: instance}
+      interval: 60s
       scrapeTimeout: 30s

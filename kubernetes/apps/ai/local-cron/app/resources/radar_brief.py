@@ -75,7 +75,7 @@ returned only one of two same-titled recurring events in the This-week window
 exactly the work a weak local model drifts on, so the runner now calls
 calendar-mcp's `list_events` directly (native MCP JSON-RPC, same transport
 as memory_mcp_client.py), keeps the events in the window, formats each line,
-and splices them into Today / This week. The agent is told to emit no
+and splices them into Today / the day sections. The agent is told to emit no
 calendar lines, and any it emits anyway are dropped. If calendar-mcp is
 unreachable the brief says so in one line instead of going silent.
 
@@ -155,7 +155,7 @@ _NARRATION_RE = re.compile(
 )
 
 def _day_heading(d):
-    """This-week day heading, e.g. "Thursday, Dec 10". The date keeps a
+    """Day section heading, e.g. "Thursday, Dec 10". The date keeps a
     Sunday brief's last day (the coming Sunday) unambiguous."""
     return "%s, %s %d" % (d.strftime("%A"), d.strftime("%b"), d.day)
 
@@ -344,11 +344,10 @@ def _section_name(heading):
 def build_brief(today_tasks, week_tasks, today_cal, week_cal, footer,
                 fell_back=False, todos_ok=True, cal_ok=True):
     """Assemble the brief from the runner's own lines plus the model's footer.
-    Today: task lines, then today's calendar events. This week: one bold
-    day heading per date that has anything, its task bullets before its
-    calendar bullets; the section is left out when empty. Day headings are
-    bold lines, not `####`: notify-mcp renders only `#`-`###` as headings.
-    Every item is a bullet so the email's markdown renderer never folds two
+    Today: task lines, then today's calendar events. Then one `###` day
+    section (same level as Today) per date through Sunday that has anything,
+    its task bullets before its calendar bullets; no day section for an
+    empty date. Every item is a bullet so the email's markdown renderer never folds two
     lines into one paragraph."""
     today = []
     if not todos_ok:
@@ -372,8 +371,7 @@ def build_brief(today_tasks, week_tasks, today_cal, week_cal, footer,
             if not days or days[-1][0] != d:
                 days.append((d, []))
             days[-1][1].append("- " + ln)
-        parts.append("### This week\n" + "\n\n".join(
-            "**%s**\n%s" % (_day_heading(d), "\n".join(items)) for d, items in days))
+        parts += ["### %s\n%s" % (_day_heading(d), "\n".join(items)) for d, items in days]
     if footer and footer.strip():
         parts.append(footer.strip())
     return "\n\n".join(parts)
@@ -468,7 +466,7 @@ def todo_lines(tasks, today, window_end, cap=FALLBACK_CAP, badges=None):
     """Split the open tasks into Today lines and This-week (date, item)
     pairs. Today holds every task due today or overdue (never cut). Only when
     there are none does it fall back to the top `cap` open tasks not already
-    under This week. Returns (today_lines, week_pairs, fell_back)."""
+    in a day section. Returns (today_lines, week_pairs, fell_back)."""
     open_tasks = [t for t in tasks if not t.get("done")]
     due_now, week, rest = [], [], []
     for t in open_tasks:

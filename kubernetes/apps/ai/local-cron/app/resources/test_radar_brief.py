@@ -158,38 +158,32 @@ class BuildBrief(unittest.TestCase):
 
     def test_1202_brief_shape(self):
         out = self.brief()
-        self.assertEqual(self.section(out, "This week"), [
-            "**Friday, Dec 4**",
-            "- Standing appointment (12:00 PM) · calendar · crusher",
-            "",
-            "**Saturday, Dec 5**",
-            "- Fix a false alert (P2) · observability-operator",
-            "",
-            "**Sunday, Dec 6**",
-            "- Read out a fix (P2) · tarantino",
-        ])
+        self.assertEqual(self.section(out, "Friday, Dec 4"),
+                         ["- Standing appointment (12:00 PM) · calendar · crusher"])
+        self.assertEqual(self.section(out, "Saturday, Dec 5"),
+                         ["- Fix a false alert (P2) · observability-operator"])
+        self.assertEqual(self.section(out, "Sunday, Dec 6"), ["- Read out a fix (P2) · tarantino"])
         self.assertEqual(len(self.section(out, "Today")), 5)
         self.assertTrue(out.endswith(self.FOOTER))
-        self.assertLess(out.index("### Today"), out.index("### This week"))
+        self.assertNotIn("This week", out)
+        self.assertNotIn("**", out)
+        heads = [ln for ln in out.splitlines() if ln.startswith("#")]
+        self.assertEqual(heads[:4], ["### Today", "### Friday, Dec 4",
+                                     "### Saturday, Dec 5", "### Sunday, Dec 6"])
 
     def test_tasks_before_events_same_day(self):
         ev = [{"id": "e", "start": "2026-12-05T08:00:00-05:00", "persona": "vila", "summary": "Visit"}]
         out = self.brief(events=ev)
-        self.assertEqual(self.section(out, "This week")[:3], [
-            "**Saturday, Dec 5**",
+        self.assertEqual(self.section(out, "Saturday, Dec 5"), [
             "- Fix a false alert (P2) · observability-operator",
             "- Visit · calendar · vila",
         ])
 
     def test_1129_same_title_events_both_kept(self):
         out = self.brief(today=SUN, end=SUN_END, tasks=[])
-        self.assertEqual(self.section(out, "This week"), [
-            "**Monday, Nov 30**",
-            "- Standing appointment (12:00 PM) · calendar · crusher",
-            "",
-            "**Friday, Dec 4**",
-            "- Standing appointment (12:00 PM) · calendar · crusher",
-        ])
+        for day in ("Monday, Nov 30", "Friday, Dec 4"):
+            self.assertEqual(self.section(out, day),
+                             ["- Standing appointment (12:00 PM) · calendar · crusher"])
 
     def test_today_events_follow_tasks(self):
         out = self.brief(today=datetime.date(2026, 11, 30), end=SUN_END)
@@ -202,7 +196,8 @@ class BuildBrief(unittest.TestCase):
         body = self.section(out, "Today")
         self.assertTrue(body[0].startswith("_Nothing due today or overdue"))
         self.assertEqual(body[-1], "- Undated big job (P4, robert-action) · storage-operator")
-        self.assertNotIn("### This week", out)
+        self.assertEqual([ln for ln in out.splitlines() if ln.startswith("#")],
+                         ["### Today", "### Open PRs awaiting you"])
 
     def test_nothing_at_all(self):
         out = rb.build_brief([], [], [], [], "", fell_back=True)

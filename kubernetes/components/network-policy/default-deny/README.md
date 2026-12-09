@@ -50,23 +50,20 @@ component lands. Minimum coverage:
 See `docs/src/networkpolicy_rollout_plan.md` for the full pattern
 catalog and which overlays each app needs.
 
-## Audit-mode → enforce-mode
+## Enforcement and dry runs
 
-This component intentionally has **no** `policy.cilium.io/audit-mode`
-annotation. Adding it lands the namespace in enforce mode immediately.
+This component is enforced as soon as it lands: adding it to a
+namespace puts that namespace into default-deny immediately. There is
+no per-policy audit annotation (`policy.cilium.io/audit-mode` is not a
+Cilium feature and was removed from this repo).
 
-For the audit-mode-first rollout pattern (per
-`networkpolicy_rollout_plan.md` Decision #3), either:
-
-1. **Per-pod audit (canary):** annotate one pod with
-   `policy.cilium.io/audit-mode: enabled` *before* this component
-   ships, watch Hubble for 48h, then remove the annotation.
-2. **Per-namespace patch:** add a `patches:` block in the namespace's
-   kustomization that adds the annotation to this CNP, then remove
-   the patch when the audit window passes clean.
-
-The canary path is what the rollout plan codifies. The patch path
-is the escape valve.
+For a dry run before applying, use Cilium's real audit mode (docs:
+<https://docs.cilium.io/en/stable/security/policy/intro/#policy-audit-mode>):
+`cilium-dbg endpoint config <endpoint-id> PolicyAuditMode=Enabled` on a
+canary pod's endpoint, then watch Hubble for `AUDIT` verdicts. This is
+runtime state, not Git-managed. See
+`docs/src/cilium_operations.md` § Policy audit mode and
+`docs/src/networkpolicy_rollout_plan.md`.
 
 ## What this is NOT
 

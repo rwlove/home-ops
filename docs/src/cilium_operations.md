@@ -9,7 +9,7 @@ restate them.
 Related docs, not duplicated here:
 
 - [NetworkPolicy Rollout Plan](networkpolicy_rollout_plan.md) —
-  per-namespace rollout status, the audit-mode → enforce lifecycle,
+  per-namespace rollout status, the rollout lifecycle and retrospective,
   the app-specific allow-pattern catalog (A–H), and the full Cilium
   gotchas list.
 - [Egress Restriction Design](egress_restriction_design.md) — the
@@ -158,28 +158,40 @@ there.
    is the single most common cause of "the allow rule is right there
    and it's still dropping."
 
-### Audit mode → enforce workflow
+### Policy audit mode
 
-Every new CNP in this cluster ships **audit-first**. The annotation
-`policy.cilium.io/audit-mode: "enabled"` makes Cilium log
-`DROPPED-AUDITED` verdicts in Hubble without actually dropping the
-packet — you get full visibility into what a policy *would* block
-before it can break anything.
+**Cilium has no per-policy audit mode.** The
+`policy.cilium.io/audit-mode: "enabled"` annotation that older versions of
+this repo put on the baseline CNPs was never a Cilium feature (it is absent
+from the cilium-agent binary as of v1.20.5). Policies carrying it were
+enforced as ordinary allows from day one, and nothing ever logged
+`DROPPED-AUDITED` (that is not a Hubble verdict). The annotation was removed
+on 2026-12-08. Do not add it back; a new CNP is enforced the moment it
+merges.
+
+What Cilium does offer (docs: "Policy Audit Mode",
+<https://docs.cilium.io/en/stable/security/policy/intro/#policy-audit-mode>):
+
+- **Cluster-wide:** the `policy-audit-mode` agent option. Every endpoint
+  allows traffic its policy would deny and reports it. Far too coarse for
+  this cluster, and in Cilium 1.19 it was observed to turn enforcement off
+  without capturing usable audit verdicts (see the rollout plan gotchas).
+- **Per endpoint:** `cilium-dbg endpoint config <endpoint-id>
+  PolicyAuditMode=Enabled` run in the cilium-agent pod on the pod's node.
+  This is runtime state, not managed by Git; confirm whether it persists
+  across agent restarts before relying on it.
 
 ```sh
-# Watch for audited-but-not-enforced drops in a namespace mid-rollout
+# Audited flows appear in Hubble with verdict AUDIT
 kubectl -n kube-system exec -it ds/cilium -- hubble observe \
-  --namespace <ns> --verdict DROPPED --last 200 | grep AUDITED
+  --namespace <ns> --verdict AUDIT --last 200
 ```
 
-Operationally: land the policy with the annotation, soak (24h for
-baseline-only, 48h–2 weeks for default-deny depending on namespace
-criticality per the rollout plan), confirm zero unexplained
-`DROPPED-AUDITED` flows, then strip the annotation via a
-namespace-level kustomize patch (see the `baseline` component
-README for the exact patch). **Do not flip a whole Component's
-source file** — that changes every namespace using it at once; the
-enforce transition is always a per-namespace patch.
+For a staged rollout of a new default-deny, prefer: (1) land the allow
+overlays first (they are additive), (2) enable per-endpoint audit mode on a
+canary pod before the deny reaches it, (3) watch for `AUDIT` verdicts, then
+(4) land the deny. Without a canary, treat the merge as the enforcement
+point and watch `verdict=DROPPED` with a revert ready.
 
 If you're debugging a namespace that's already enforcing and
 traffic is silently vanishing with no Hubble drop at all, suspect
@@ -317,7 +329,7 @@ cilium_bgp_session_state
 | Symptom | First checks |
 |---|---|
 | Pod can't reach a Service in another namespace | `hubble observe --verdict DROPPED` scoped to the destination namespace; confirm a CNP in that namespace actually has an ingress rule matching the source's identity/labels, not just that one *exists*. |
-| Pod can't reach anything external (egress blocked) | Check for `toFQDNs` without the DNS L7 proxy rule (see [Audit mode → enforce workflow](#audit-mode--enforce-workflow)); check `cilium policy get` for the pod's endpoint to confirm the expected egress CNP is actually selecting it; rule out the perimeter (brain firewalld) as a separate hop — see `egress_restriction_design.md` § egress inventory. |
+| Pod can't reach anything external (egress blocked) | Check for `toFQDNs` without the DNS L7 proxy rule (see the DNS L7 proxy note under [Policy audit mode](#policy-audit-mode)); check `cilium policy get` for the pod's endpoint to confirm the expected egress CNP is actually selecting it; rule out the perimeter (brain firewalld) as a separate hop — see `egress_restriction_design.md` § egress inventory. |
 | BGP session down / route not advertised | `cilium bgp peers` for session state; if not `Established`, this is very likely a `brain`-side config or reachability issue — hand off to the network-operator persona rather than iterating on the Cilium CRs. If `Established` but a specific Service's IP isn't advertised, check the `CiliumBGPAdvertisement` selector against that Service's labels. |
 | LB IP stuck `<pending>` | Pool exhaustion (`describe ciliumloadbalancerippool`) first, advertisement selector mismatch second. |
 | Everything in a namespace went Unready right after a netpol change | Missing `allow-host-probes` baseline policy — kubelet probes get denied under default-deny without it. Confirm the `baseline` Component is actually included in that namespace's `kustomization.yaml`. |

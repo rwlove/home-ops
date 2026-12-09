@@ -215,6 +215,48 @@ class BuildBrief(unittest.TestCase):
         self.assertIn(rb._CANNED_CAL_UNREACHABLE, body)
 
 
+BADGES = {"crusher": "🩺", "ledger": "🗂️", "network-operator": "🌐", "vila": "🏡"}
+
+
+class Badges(unittest.TestCase):
+    def test_today_lines_lead_with_badge(self):
+        today, week, _ = rb.todo_lines(TASKS, WED, WED_END, badges=BADGES)
+        self.assertEqual(today[:3], [
+            "🗂️ overdue — Renew a document (P3)",
+            "🌐 overdue — Late-evening check (P3)",
+            "🩺 overdue — Book an appointment (P3, robert-action)",
+        ])
+        # An owner with no badge keeps its trailing name.
+        self.assertEqual(today[3], "overdue — Headroom check (P2) · observability-operator")
+        self.assertEqual(week[1][1], "Read out a fix (P2) · tarantino")
+
+    def test_ownerless_line_unmarked(self):
+        today, _, _ = rb.todo_lines([task(1, "Orphan", "2026-11-30T14:00:00Z")], WED, WED_END,
+                                    badges=BADGES)
+        self.assertEqual(today, ["overdue — Orphan"])
+
+    def test_fallback_lines_badged(self):
+        today, _, _ = rb.todo_lines([TASKS[1]], WED, WED_END, badges=BADGES)
+        self.assertEqual(today, ["🌐 Undated chore (P3)"])
+
+    def test_calendar_lines_badged(self):
+        today, week = rb.calendar_lines(EVENTS, datetime.date(2026, 11, 30), SUN_END, BADGES)
+        self.assertEqual(today, ["🩺 12:00 ET — Standing appointment (12:00 PM) · calendar"])
+        self.assertEqual(week[0][1], "🩺 Standing appointment (12:00 PM) · calendar")
+
+    def test_legend_lists_only_badges_used(self):
+        tt, wt, fb = rb.todo_lines(TASKS[2:4], WED, WED_END, badges=BADGES)
+        out = rb.build_brief(tt, wt, [], [], "", fell_back=fb)
+        self.assertEqual(rb.legend_line(out, BADGES), "_Key: 🩺 crusher · 🗂️ ledger_")
+
+    def test_legend_ignores_badge_mid_line(self):
+        self.assertEqual(rb.legend_line("- title mentions 🩺 once", BADGES), "")
+        self.assertEqual(rb.legend_line("### Today\n- 🩺 a line", {}), "")
+
+    def test_themes_fetch_failure_falls_back(self):
+        self.assertEqual(rb.fetch_badges("http://127.0.0.1:9/themes"), {})
+
+
 class ModelReply(unittest.TestCase):
     # The model's actual 2026-12-02 reply, titles genericized: a malformed
     # end marker, plus Today / This-week sections it no longer owns.

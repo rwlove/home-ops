@@ -220,8 +220,11 @@ needs `activeDeadlineSeconds` raised by the delay plus one re-check call
   backlog (lead content, via vikunja-mcp), this week's concierge calendar, and
   open PRs as a footer. The runner also appends a deterministic count of
   completed todos still awaiting their Claude-persona follow-up review (reads
-  Vikunja on `collab` :3456 with its own token). Live on merge (Robert approved
-  shipping directly, 2026-11-16).
+  Vikunja on `collab` :3456 with its own token). Each todo and calendar line
+  leads with its owner persona's badge from notify-mcp's `GET /themes`, and a
+  closing key names only the badges that appear; a persona with no badge, or a
+  failed themes fetch, falls back to the trailing `· <persona>` name. Live on
+  merge (Robert approved shipping directly, 2026-11-16).
 - `vila-warranty-digest` — property warranty/expiry surfacing
 - `warren-plan-refresh` — finance plan refresh. The runner, not the agent, owns
   the memory entity name (`Owl Retirement Plan Solve YYYY-MM-01`, first of the

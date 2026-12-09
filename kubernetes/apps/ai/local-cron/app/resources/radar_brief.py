@@ -5,8 +5,10 @@ Invokes the in-cluster `radar` chief-of-staff agent over A2A (via the shared,
 poll-to-terminal a2a_client) and asks it for the open home-ops PRs footer.
 THIS RUNNER builds the rest of the brief itself: the Vikunja Fleet Todos
 lines (see `fetch_fleet_tasks` / `todo_lines` below) and today's + this
-week's concierge-calendar events (see `fetch_calendar_events` below). It then
-delivers the brief to
+week's concierge-calendar events (see `fetch_calendar_events` below). Each
+line leads with its owner persona's badge from notify-mcp's /themes registry
+(see `fetch_badges` / `_mark`), and a closing key names the badges used. It
+then delivers the brief to
 Robert as a themed HTML email via notify-mcp (`/send`), the same private
 sink the sibling local-cron digests use. notify-mcp holds the relay
 recipient-lock, so this can only ever email Robert.
@@ -102,6 +104,9 @@ AGENT_NAME = os.environ.get("AGENT_NAME", "radar")
 TITLE = os.environ.get("TITLE", "morning brief")
 BUDGET = int(os.environ.get("BUDGET_SECONDS", "800"))
 NOTIFY_URL = os.environ.get("NOTIFY_URL", "http://notify-mcp.mcp-system:8060/send")
+# notify-mcp's per-agent theme registry: the one persona -> badge map, so each
+# brief line can lead with its owner's icon instead of a trailing name.
+THEMES_URL = os.environ.get("THEMES_URL", "http://notify-mcp.mcp-system:8060/themes")
 CALENDAR_MCP_URL = os.environ.get(
     "CALENDAR_MCP_URL", "http://calendar-mcp.ai.svc.cluster.local:8080/mcp")
 
@@ -250,8 +255,42 @@ def _event_start(ev):
         return None
 
 
-def _event_item(ev):
-    """Summary with its leading [Persona] tag moved to a trailing owner."""
+def fetch_badges(url=None):
+    """{persona: badge emoji} from notify-mcp's /themes. Any failure returns
+    {} (logged), and every line then falls back to its trailing owner name, so
+    the brief never fails over icons."""
+    import json
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url or THEMES_URL, timeout=10) as r:
+            themes = json.load(r)
+        return {k.lower(): v["badge"] for k, v in themes.items()
+                if isinstance(v, dict) and v.get("badge")}
+    except Exception as e:
+        log("WARN: notify-mcp themes fetch failed, owners shown by name: %r" % e)
+        return {}
+
+
+def _mark(owner, text, badges):
+    """Lead the line with the owner's badge; an owner without one keeps the
+    trailing `· owner` so no line loses its owner."""
+    badge = (badges or {}).get(owner)
+    if badge:
+        return "%s %s" % (badge, text)
+    return text + (" · " + owner if owner else "")
+
+
+def legend_line(text, badges):
+    """The badges that actually lead a line in this brief, with their names,
+    e.g. `_Key: 🩺 crusher · 🔐 cypher_`. "" when none appear."""
+    used = sorted(o for o, b in (badges or {}).items() if "- %s " % b in text)
+    if not used:
+        return ""
+    return "_Key: %s_" % " · ".join("%s %s" % (badges[o], o) for o in used)
+
+
+def _event_owner(ev):
+    """(owner, summary): the leading [Persona] tag, else the persona field."""
     summary = (ev.get("summary") or "").strip() or "(untitled event)"
     m = _PERSONA_TAG_RE.match(summary)
     owner = ""
@@ -261,10 +300,15 @@ def _event_item(ev):
     if not owner:
         p = (ev.get("persona") or "").strip().lower()
         owner = "" if p in ("", "-") else p
-    return "%s · calendar%s" % (summary, (" · " + owner) if owner else "")
+    return owner, summary
 
 
-def calendar_lines(events, today, window_end):
+def _event_item(ev, badges=None, prefix=""):
+    owner, summary = _event_owner(ev)
+    return _mark(owner, "%s%s · calendar" % (prefix, summary), badges)
+
+
+def calendar_lines(events, today, window_end, badges=None):
     """Split events into Today lines and This-week (date, item) pairs. Every
     event in the window is kept: same-titled events on different days are
     different sessions, so nothing is merged."""
@@ -276,9 +320,9 @@ def calendar_lines(events, today, window_end):
             continue
         d, hhmm = st
         if d == today:
-            today_lines.append("%s — %s" % (hhmm or "all day", _event_item(ev)))
+            today_lines.append(_event_item(ev, badges, "%s — " % (hhmm or "all day")))
         elif today < d <= window_end:
-            week.append((d, _event_item(ev)))
+            week.append((d, _event_item(ev, badges)))
     return today_lines, week
 
 
@@ -390,9 +434,9 @@ def _task_labels(task):
     return {(lb.get("title") or "").strip().lower() for lb in (task.get("labels") or [])} - {""}
 
 
-def _task_item(task):
-    """`<title> (P3, robert-action) · <owner>`: the leading [Persona] tag is
-    moved to a trailing owner, falling back to the task's persona label."""
+def _task_item(task, badges=None, prefix=""):
+    """`<badge> <prefix><title> (P3, robert-action)`: the owner is the leading
+    [Persona] tag, falling back to the task's persona label; see _mark."""
     title = (task.get("title") or "").strip() or "(untitled task)"
     m = _PERSONA_TAG_RE.match(title)
     owner = ""
@@ -409,7 +453,7 @@ def _task_item(task):
         meta.append("robert-action")
     if meta:
         title += " (%s)" % ", ".join(meta)
-    return title + (" · " + owner if owner else "")
+    return _mark(owner, prefix + title, badges)
 
 
 def _rank(task):
@@ -420,7 +464,7 @@ def _rank(task):
             "robert-action" not in _task_labels(task), task.get("id") or 0)
 
 
-def todo_lines(tasks, today, window_end, cap=FALLBACK_CAP):
+def todo_lines(tasks, today, window_end, cap=FALLBACK_CAP, badges=None):
     """Split the open tasks into Today lines and This-week (date, item)
     pairs. Today holds every task due today or overdue (never cut). Only when
     there are none does it fall back to the top `cap` open tasks not already
@@ -435,13 +479,13 @@ def todo_lines(tasks, today, window_end, cap=FALLBACK_CAP):
             week.append(t)
         else:
             rest.append(t)
-    week_pairs = [(_task_due(t), _task_item(t))
+    week_pairs = [(_task_due(t), _task_item(t, badges))
                   for t in sorted(week, key=lambda t: (_task_due(t), _rank(t)))]
     if due_now:
-        lines = ["%s — %s" % ("today" if _task_due(t) == today else "overdue", _task_item(t))
+        lines = [_task_item(t, badges, "%s — " % ("today" if _task_due(t) == today else "overdue"))
                  for t in sorted(due_now, key=_rank)]
         return lines, week_pairs, False
-    return [_task_item(t) for t in sorted(rest, key=_rank)[:cap]], week_pairs, True
+    return [_task_item(t, badges) for t in sorted(rest, key=_rank)[:cap]], week_pairs, True
 
 
 def model_footer(text):
@@ -594,12 +638,14 @@ def main():
 
     footer = model_footer(text)
 
+    badges = fetch_badges()
+
     # Todo lines come from the runner, never the model (see module doc).
     tasks, todos_ok = None, True
     today_tasks, week_tasks, fell_back = [], [], False
     try:
         tasks = fetch_fleet_tasks()
-        today_tasks, week_tasks, fell_back = todo_lines(tasks, today, window_end)
+        today_tasks, week_tasks, fell_back = todo_lines(tasks, today, window_end, badges=badges)
         log("RADAR_BRIEF_TODOS=%d open=%d today=%d week=%d fallback=%s" % (
             len(tasks), sum(1 for t in tasks if not t.get("done")),
             len(today_tasks), len(week_tasks), fell_back))
@@ -613,7 +659,7 @@ def main():
     cal_ok, today_cal, week_cal = True, [], []
     try:
         events = fetch_calendar_events((window_end - today).days + 2)
-        today_cal, week_cal = calendar_lines(events, today, window_end)
+        today_cal, week_cal = calendar_lines(events, today, window_end, badges)
         log("RADAR_BRIEF_CALENDAR=%d today=%d week=%d" % (len(events), len(today_cal), len(week_cal)))
     except Exception as e:
         cal_ok = False
@@ -633,6 +679,9 @@ def main():
     review = awaiting_review_line(tasks)
     if review:
         text = text.rstrip() + "\n\n" + review
+    legend = legend_line(text, badges)
+    if legend:
+        text = text.rstrip() + "\n\n" + legend
 
     log("----- %s (state=%s) -----" % (TITLE, state))
     log("brief %s" % a2a_client.fingerprint(text))

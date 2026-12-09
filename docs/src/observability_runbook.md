@@ -753,18 +753,21 @@ Every host's systemd journal (kernel included) is in Loki under the label
 
 | Hosts | Path |
 |---|---|
-| master1-3, worker1-3, worker5-8, spark | vector-agent `journald_source`, then `journald_noise`, `journald_throttle`, the `journald` sink to the aggregator `:6002` (in-cluster Service) |
+| master1-3, worker1-7, spark | vector-agent `journald_source`, then `journald_noise`, `journald_throttle`, the `journald` sink to the aggregator `:6002` (in-cluster Service) |
 | beast, brain, security-storage | host Vector (not in this repo's Flux) to the aggregator's external LoadBalancer `:6002` |
 
 Both paths meet at the aggregator's `journald_source`, then
 `journald_classify`, then the `loki_journal` sink.
 
-**Where the agent reads the journal.** The nodes keep a volatile journal in
-`/run/log/journal` (no `/var/log/journal`), so the DaemonSet mounts that path
-read-only; `/var/log` was already mounted and covers a persistent journal if one
-is ever enabled. Mounting is the whole change: no node edit, no ordering against
-ansible. The agent reads with `journalctl` from the image (systemd 257, newer
-than the nodes', which is the safe direction).
+**Where the agent reads the journal.** The CentOS nodes keep a volatile
+journal in `/run/log/journal` (no `/var/log/journal`), so the DaemonSet mounts
+that path read-only. spark keeps a persistent journal, which `/var/log` covers.
+The agent reads with `journalctl` from the image (systemd 257, newer than the
+nodes', which is the safe direction). Without `--merge`, journalctl reads only
+the journal directory named for the local machine-id, so the DaemonSet also
+mounts the host's `/etc/machine-id` read-only. Without it, spark's persistent
+journal under `/var/log/journal/<machine-id>` matched nothing and shipped no
+lines. No node edit and no ordering against ansible is needed.
 
 **Restarts and gaps.** The agent checkpoints the journal cursor under
 `/var/lib/vector-agent` (the same hostPath as the pod-log checkpoints), so a pod

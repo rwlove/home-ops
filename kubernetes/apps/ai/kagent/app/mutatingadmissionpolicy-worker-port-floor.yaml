@@ -44,28 +44,47 @@ spec:
         operations: ["CREATE"]
         resources: ["pods"]
   matchConditions:
-    # sysctls is an atomic list, so an apply would replace it. Step aside if
-    # the pod already sets any (e.g. a future substrate that sets this itself).
+    # Step aside if the pod already sets any sysctls (e.g. a future substrate
+    # that sets this itself) rather than overwrite them.
     - name: no-sysctls-set
       expression: >-
         !has(object.spec.securityContext) ||
         !has(object.spec.securityContext.sysctls)
   mutations:
-    - patchType: ApplyConfiguration
-      applyConfiguration:
+    # JSONPatch, not ApplyConfiguration: sysctls is an atomic list, and the
+    # apiserver rejects an ApplyConfiguration that mutates one ("may not
+    # mutate atomic arrays, maps or structs"). Under failurePolicy Ignore that
+    # rejection is silent: the pod is admitted unmutated.
+    #
+    # Create the list empty, then append one typed item at "/-". A patch value
+    # that is itself a list of typed Object.* entries panics the apiserver
+    # request handler on 1.36 (cel-go ConvertToNative: *structpb.Struct not
+    # assignable to *structpb.Value), and a handler panic fails the pod create
+    # regardless of failurePolicy. Verified on a kind v1.36.4 cluster.
+    - patchType: JSONPatch
+      jsonPatch:
         expression: >-
-          Object{
-            spec: Object.spec{
-              securityContext: Object.spec.securityContext{
-                sysctls: [
-                  Object.spec.securityContext.sysctls{
-                    name: "net.ipv4.ip_unprivileged_port_start",
-                    value: "0"
-                  }
-                ]
+          (has(object.spec.securityContext) ? [] : [
+            JSONPatch{
+              op: "add",
+              path: "/spec/securityContext",
+              value: Object.spec.securityContext{}
+            }
+          ]) + [
+            JSONPatch{
+              op: "add",
+              path: "/spec/securityContext/sysctls",
+              value: []
+            },
+            JSONPatch{
+              op: "add",
+              path: "/spec/securityContext/sysctls/-",
+              value: Object.spec.securityContext.sysctls{
+                name: "net.ipv4.ip_unprivileged_port_start",
+                value: "0"
               }
             }
-          }
+          ]
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/mutatingadmissionpolicybinding-admissionregistration-v1.json
 apiVersion: admissionregistration.k8s.io/v1

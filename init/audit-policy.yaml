@@ -1,0 +1,149 @@
+---
+# TODO: apply schema
+# kube-apiserver audit policy. Installed on every control-plane node at
+# /etc/kubernetes/audit-policy.yaml by sync_audit_policy (init/nodes.sh), and
+# wired into the apiserver by the --audit-* extraArgs and the audit-policy /
+# audit-log extraVolumes in clusterconfiguration.yaml (live copy: the
+# kube-system/kubeadm-config ConfigMap). See docs/src/apiserver_audit_logging.md.
+#
+# The file must be on the node before kubeadm renders the apiserver manifest
+# (init, join, upgrade, or a `kubeadm init phase control-plane apiserver`
+# re-render): the hostPath is type File, so a missing file holds the static
+# pod in ContainerCreating. The apiserver reads the policy only at start, so
+# a policy change takes effect when each node's apiserver restarts.
+#
+# Purpose: accountability for cluster-state changes (who scaled, patched or
+# deleted what), RBAC/CRD/namespace/network-policy history, PSA visibility on
+# pod admission, and who read which secret. Not a full security-monitoring
+# policy.
+#
+# Volume: the first version of this policy logged every read and ran at
+# ~127 MB/h per master (~3 GB/day). Reads were 57% of the bytes; goldilocks'
+# VPA updates (20%), the flux substitution webhook's kustomization patches
+# (7%) and lease heartbeats (8%) were most of the rest. The None rules below
+# drop those, which takes it to roughly 10 MB/h per master. Rules are
+# first-match, so the None rules and the secrets rule come before the rest.
+
+apiVersion: audit.k8s.io/v1
+kind: Policy
+
+omitStages:
+  - RequestReceived
+
+rules:
+  # ---- Drops (None) ----
+
+  # Health, version, metrics and OpenAPI scrapes.
+  - level: None
+    nonResourceURLs:
+      - "/healthz*"
+      - "/readyz*"
+      - "/livez*"
+      - "/version"
+      - "/metrics"
+      - "/openapi/*"
+
+  # Leader election and node heartbeats, from every controller and kubelet.
+  - level: None
+    resources:
+      - group: "coordination.k8s.io"
+        resources: ["leases"]
+
+  # Event objects themselves.
+  - level: None
+    resources:
+      - group: ""
+        resources: ["events"]
+      - group: "events.k8s.io"
+        resources: ["events"]
+
+  # Authentication and authorization reviews (webhooks, proxies, kubectl auth
+  # checks): one create per request they gate.
+  - level: None
+    resources:
+      - group: "authentication.k8s.io"
+      - group: "authorization.k8s.io"
+
+  # Kubelet self-status updates.
+  - level: None
+    userGroups: ["system:nodes"]
+    resources:
+      - group: ""
+        resources: ["nodes/status", "pods/status"]
+
+  # goldilocks rewrites every VPA it manages on each resync.
+  - level: None
+    users: ["system:serviceaccount:observability:goldilocks-controller"]
+    resources:
+      - group: "autoscaling.k8s.io"
+        resources: ["verticalpodautoscalers"]
+
+  # The flux substitution webhook re-patches every Kustomization it mutates.
+  - level: None
+    users: ["system:serviceaccount:flux-system:kustomize-mutating-webhook"]
+    resources:
+      - group: "kustomize.toolkit.fluxcd.io"
+        resources: ["kustomizations"]
+
+  # ---- Secrets: every verb, Metadata only ----
+
+  # Who read or changed which secret. Placed before the read drop so secret
+  # reads are kept. Never RequestResponse: the value would land in the log.
+  - level: Metadata
+    resources:
+      - group: ""
+        resources: ["secrets"]
+
+  # All other reads.
+  - level: None
+    verbs: ["get", "list", "watch"]
+
+  # ---- Full request/response for security-relevant mutations ----
+
+  # Pod admission: PSA violations show up as a
+  # `pod-security.kubernetes.io/audit-violations` annotation on these.
+  - level: RequestResponse
+    verbs: ["create", "update"]
+    resources:
+      - group: ""
+        resources: ["pods"]
+
+  # RBAC changes, with the full payload so the permission change is visible.
+  - level: RequestResponse
+    verbs: ["create", "update", "patch", "delete"]
+    resources:
+      - group: "rbac.authorization.k8s.io"
+        resources:
+          - "roles"
+          - "rolebindings"
+          - "clusterroles"
+          - "clusterrolebindings"
+
+  # CRD lifecycle.
+  - level: RequestResponse
+    verbs: ["create", "update", "delete"]
+    resources:
+      - group: "apiextensions.k8s.io"
+        resources: ["customresourcedefinitions"]
+
+  # Namespace lifecycle.
+  - level: RequestResponse
+    verbs: ["create", "delete"]
+    resources:
+      - group: ""
+        resources: ["namespaces"]
+
+  # Network policy changes.
+  - level: RequestResponse
+    verbs: ["create", "update", "patch", "delete"]
+    resources:
+      - group: "networking.k8s.io"
+        resources: ["networkpolicies"]
+      - group: "cilium.io"
+        resources:
+          - "ciliumnetworkpolicies"
+          - "ciliumclusterwidenetworkpolicies"
+
+  # ---- Everything else (all remaining mutations, including workload
+  # scale/patch/delete and their /scale subresources): Metadata ----
+  - level: Metadata

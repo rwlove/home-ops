@@ -25,6 +25,9 @@
 #     on containerd nodes. Packages pre-downloaded (predownload.sh).
 #   - `kubeadm upgrade apply v$KVER --yes --ignore-preflight-errors=CoreDNSUnsupportedPlugins,CoreDNSMigration --skip-phases=addon`
 #     ALREADY RUN on the first control plane (this script does `upgrade node` only).
+#     Run `just cluster audit-policy-sync` before it: `upgrade apply` re-renders
+#     the apiserver, which mounts git's audit policy (this script syncs it on the
+#     other control planes itself).
 #   - descheduler suspended (avoids rebalance churn fighting drains).
 #   - Longhorn (LIVE, restore after — Phase 5):
 #       node-drain-policy = allow-if-replica-is-stopped
@@ -64,7 +67,7 @@ die(){ echo "!!!!! ABORT: $* !!!!!"; exit 1; }
 ts(){ date '+%H:%M:%S'; }
 ROOT=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel) || die "run from the home-ops repo"
 # shellcheck source=../../init/nodes.sh
-source "$ROOT/init/nodes.sh"   # sync_kubelet_patches
+source "$ROOT/init/nodes.sh"   # sync_kubelet_patches, sync_audit_policy
 
 verify_quorum(){ # require 3/3 etcd members healthy (adjust count for your CP size)
   local out h
@@ -224,6 +227,7 @@ upgrade_master_light(){ # control-plane node with no OSD/mon/CNPG/Longhorn workl
   local m=$1; echo ">>> [$(ts)] MASTER $m"
   already_done $m && { echo "  [$(ts)] $m already $VER, ensuring uncordoned"; kc uncordon $m.$D >/dev/null 2>&1; return 0; }
   verify_quorum; kc cordon $m.$D >/dev/null 2>&1; drain_node $m
+  ( cd "$ROOT" && sync_audit_policy "$m" ) || die "$m audit policy sync failed"  # `kubeadm upgrade node` re-renders the apiserver, which mounts it
   pkg_upgrade_reboot $m; wait_ready $m; kc uncordon $m.$D >/dev/null 2>&1; verify_quorum
   echo ">>> [$(ts)] MASTER $m DONE"
 }

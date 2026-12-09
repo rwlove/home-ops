@@ -1,197 +1,110 @@
-# Apiserver Audit Logging — Phase 5.P operator runbook
+# Apiserver Audit Logging
 
-**Rob present.** Per Inv 9, control-plane static-pod manifests are only
-changed with Rob present and approving the specific change, one node at
-a time. Agents prep the policy file + Vector pipeline.
+Every kube-apiserver writes an audit log to `/var/log/kubernetes/audit.log`
+on its node. Vector ships it to Loki as `{app="kube-apiserver-audit"}`.
 
-Step 3 below edits the manifest by hand. The next `kubeadm upgrade`
-re-renders the manifest from the `kubeadm-config` ConfigMap and drops a
-hand edit, so also put the same flags, volumes and mounts in the
-ConfigMap (`apiServer.extraArgs` / `apiServer.extraVolumes`), or
-apply them only through it, per
-[Changing kube-apiserver Flags](control_plane_flags.md).
+It answers "who changed this": who scaled, patched or deleted a workload,
+changed RBAC, a CRD, a namespace or a network policy, and who read which
+secret. Pod admissions also carry the Pod Security Admission
+`audit-violations` annotation (see [Pod Security Audit](pod_security_audit.md)).
 
-## What this gives us
+## Where it is configured
 
-Per PSA labels shipped in PR #11615 plus the analysis in
-`docs/src/pod_security_audit.md`, the cluster currently has
-Pod-Security-Admission targeting per-namespace BUT no apiserver
-`--audit-log-path` configured. Violations are computed and discarded;
-the labels are inert.
+| Piece | Source of truth |
+|---|---|
+| Policy | `init/audit-policy.yaml`, installed at `/etc/kubernetes/audit-policy.yaml` on each control-plane node by `sync_audit_policy` (`init/nodes.sh`) |
+| Flags + volumes | `apiServer.extraArgs` / `apiServer.extraVolumes` in the `kube-system/kubeadm-config` ConfigMap, mirrored in `init/clusterconfiguration.yaml` |
+| Shipping | `kube_apiserver_audit_source` → `kube_apiserver_audit_label` in the vector agent (`kubernetes/apps/observability/vector/agent/resources/vector.yaml`) |
 
-After this runbook:
+| Flag | Value |
+|---|---|
+| `audit-policy-file` | `/etc/kubernetes/audit-policy.yaml` |
+| `audit-log-path` | `/var/log/kubernetes/audit.log` |
+| `audit-log-maxsize` | `200` (MB per file) |
+| `audit-log-maxbackup` | `3` |
+| `audit-log-maxage` | `14` (days) |
 
-- PSA `audit-violations` and `enforce-policy` annotations appear in
-  the audit log on every pod admission decision
-- RBAC changes are recorded at RequestResponse level
-- Namespace lifecycle events pair with the Kyverno 5.O3 enforce policy
-  for blast-radius traceability
-- Vector ships `/var/log/kubernetes/audit.log` to Loki for query
+`kubeadm init`, `kubeadm join` and `kubeadm upgrade` render the apiserver
+manifest from that config. `create-cluster.sh` and
+`tools/cluster-upgrade/rolling-upgrade.sh` sync the policy first. The
+policy is mounted as a hostPath of type `File`, so an apiserver rendered on
+a node without the file stays in `ContainerCreating`.
 
-## Prerequisites
+Until 2026-12 the flags were a hand edit to the static manifest on master1
+only. The 2026-08-22 `kubeadm upgrade` re-rendered the manifest and dropped
+them, and nothing logged for three and a half months. That is why they now
+live in the kubeadm config. Never hand-edit the manifest.
 
-1. Audit policy committed at `kubernetes/control-plane-config/audit-policy.yaml`
-   (already in the repo as of Phase 5.P prep PR)
-2. Vector pipeline already shipping `/var/log/kubernetes/audit.log` to
-   Loki (also in the Phase 5.P prep PR — gets it on each node via the
-   agent DaemonSet that already mounts `/var/log` host path)
+## What the policy logs
 
-## Per-node procedure
+Rules are first-match. In order:
 
-**Run on ONE control-plane node at a time. Never two on the same day.**
+1. **Dropped (`None`):** health/version/metrics/OpenAPI URLs, leases, event
+   objects, authentication/authorization reviews, kubelet node and pod status
+   updates, goldilocks' VPA rewrites, the flux substitution webhook's
+   Kustomization patches.
+2. **Secrets, every verb, `Metadata`:** who read or changed which secret,
+   never its value.
+3. **Dropped:** all other reads (`get`, `list`, `watch`).
+4. **`RequestResponse`:** pod create/update, RBAC, CRD and namespace
+   lifecycle, `NetworkPolicy` / `CiliumNetworkPolicy` /
+   `CiliumClusterwideNetworkPolicy` changes.
+5. **Everything else, `Metadata`:** every remaining mutation, including
+   workload scale/patch/delete.
 
-### Step 1 — Copy the audit policy to the node
+The first version logged every read and ran at ~127 MB/h per master
+(~3 GB/day). Replaying its last log through the current policy kept 7.6% of
+the bytes, roughly 10 MB/h on the busiest master. At that rate a 200 MB file
+rotates in about 20 hours, so a node keeps ~3 days locally; Loki keeps 30.
+
+## Querying
+
+```logql
+# Who scaled a deployment
+{app="kube-apiserver-audit"} | json
+  | objectRef_resource="deployments" and objectRef_subresource="scale"
+  | line_format "{{.stageTimestamp}} {{.user_username}} {{.verb}} {{.objectRef_namespace}}/{{.objectRef_name}}"
+
+# Everything one identity changed
+{app="kube-apiserver-audit"} | json | user_username="system:serviceaccount:<ns>:<sa>"
+```
+
+The `node` label is the apiserver that served the request. Requests
+through the VIP all land on the VIP holder, so most events come from one
+master at a time.
+
+## Changing the flags
+
+Follow [Changing kube-apiserver Flags](control_plane_flags.md): patch the
+ConfigMap, mirror `init/clusterconfiguration.yaml`, dry-run render and diff
+on each master, then apply one master at a time with the VIP holder last.
+Run `just cluster audit-policy-sync` before the first render.
+
+## Changing the policy
+
+The apiserver reads the policy only when it starts.
+
+1. Edit `init/audit-policy.yaml` and merge it.
+2. `just cluster audit-policy-sync` copies it to every control-plane node.
+3. Restart each apiserver in the order from
+   [Changing kube-apiserver Flags](control_plane_flags.md#3-apply-one-master-at-a-time-the-vip-holder-last)
+   (non-holders first, move the VIP, then the former holder). The manifest
+   does not change, so restart the container:
+   `crictl stop $(crictl ps --name kube-apiserver -q)`. The kubelet starts
+   it again with the new policy, ~45s.
+
+An invalid policy stops the apiserver from starting: its log shows a
+policy parse error. Fix the file, sync it, and stop the container again.
+The other two apiservers keep serving while one is down, which is why the
+restart goes one master at a time.
+
+## Verify
+
+On each master after a change:
 
 ```sh
-scp kubernetes/control-plane-config/audit-policy.yaml \
-    root@masterN.${SECRET_DOMAIN}:/etc/kubernetes/audit-policy.yaml
+ssh root@masterN.${SECRET_DOMAIN} 'tail -n 2 /var/log/kubernetes/audit.log'
 ```
 
-Verify:
-
-```sh
-ssh root@masterN.${SECRET_DOMAIN} 'ls -la /etc/kubernetes/audit-policy.yaml'
-```
-
-### Step 2 — Create the audit log directory
-
-```sh
-ssh root@masterN.${SECRET_DOMAIN} 'mkdir -p /var/log/kubernetes && touch /var/log/kubernetes/audit.log'
-```
-
-### Step 3 — Patch the kube-apiserver static manifest
-
-Open an SSH session, leave it open the whole time. If apiserver fails
-to restart cleanly, this session is your rollback path.
-
-```sh
-ssh root@masterN.${SECRET_DOMAIN}
-```
-
-Then on the node:
-
-```sh
-cp /etc/kubernetes/manifests/kube-apiserver.yaml \
-   /root/kube-apiserver.yaml.pre-audit
-```
-
-Edit `/etc/kubernetes/manifests/kube-apiserver.yaml` and add to the
-`spec.containers[0].command` array (insert anywhere after `kube-apiserver`):
-
-```yaml
-- --audit-policy-file=/etc/kubernetes/audit-policy.yaml
-- --audit-log-path=/var/log/kubernetes/audit.log
-- --audit-log-maxage=14
-- --audit-log-maxbackup=3
-- --audit-log-maxsize=200
-```
-
-Add these volume + mount entries to the same Pod spec:
-
-```yaml
-# Under spec.volumes:
-- name: audit-policy
-  hostPath:
-    path: /etc/kubernetes/audit-policy.yaml
-    type: File
-- name: audit-log
-  hostPath:
-    path: /var/log/kubernetes
-    type: DirectoryOrCreate
-
-# Under spec.containers[0].volumeMounts:
-- name: audit-policy
-  mountPath: /etc/kubernetes/audit-policy.yaml
-  readOnly: true
-- name: audit-log
-  mountPath: /var/log/kubernetes
-```
-
-### Step 4 — Wait for kubelet to restart the apiserver
-
-Kubelet watches the manifest file and restarts the apiserver pod
-automatically when the file changes (mtime-based).
-
-```sh
-# Watch the apiserver pod restart
-crictl ps --name kube-apiserver --all
-# OR via journalctl
-journalctl -u kubelet -f
-```
-
-Expected: `kube-apiserver` pod enters `Stopped` → new pod
-`Running`. Total downtime ~30-60s on this one apiserver. The other 2
-control-plane apiservers keep serving during this window.
-
-### Step 5 — Verify the audit log is being written
-
-```sh
-ssh root@masterN.${SECRET_DOMAIN} 'tail -n 5 /var/log/kubernetes/audit.log'
-```
-
-You should see JSON audit events. If empty after 30s, something is
-wrong — see Recovery below.
-
-### Step 6 — Confirm Loki is receiving
-
-From any host with kubectl access:
-
-```sh
-# Vector should be shipping; logs land with label app=kube-apiserver-audit
-# or similar. Query Loki:
-logcli query '{filename="/var/log/kubernetes/audit.log"}' --limit 5 --tail
-```
-
-### Step 7 — Wait at least 24 hours before doing the next node
-
-This gives the audit log time to accumulate; if anything's off,
-you'll see it before instrumenting the next master.
-
-## Recovery — apiserver won't restart
-
-If kubelet logs show the new apiserver crashlooping:
-
-```sh
-# Restore the pre-audit manifest:
-cp /root/kube-apiserver.yaml.pre-audit /etc/kubernetes/manifests/kube-apiserver.yaml
-
-# Kubelet picks up the change within ~10s. Apiserver returns to its
-# pre-audit config.
-```
-
-Then debug from the logs. Common gotchas:
-
-- **Audit policy YAML invalid** — apiserver rejects the policy file at
-  startup; kubelet shows the apiserver pod stuck in CrashLoopBackOff
-  with an error message about audit policy parse failure.
-- **Audit log directory not writable** — apiserver fails to open the
-  log file. Check ownership on `/var/log/kubernetes/`.
-- **Volume mount missing** — apiserver can't read the policy file.
-  Check the `volumes` + `volumeMounts` entries in the manifest.
-
-## Schedule
-
-| Step | Node | Earliest |
-|---|---|---|
-| 5.P1 | master1 | Any low-traffic evening |
-| 5.P2 | master2 | ≥1 day after 5.P1 lands cleanly |
-| 5.P3 | master3 | ≥1 day after 5.P2 lands cleanly |
-
-Skip the next step if any prior step was anything other than
-uneventful.
-
-## Disk pressure
-
-Audit log defaults: 200MB max per file, 3 backups, 14d retention.
-That's up to 800MB per master = ~2.4GB across 3 masters. Tune via
-the `maxage`/`maxbackup`/`maxsize` flags if disk pressure shows up.
-
-## See also
-
-- `kubernetes/control-plane-config/audit-policy.yaml` — the policy
-- `docs/src/pod_security_audit.md` — what PSA already labels
-- `~/vaults/claude/runbooks/home-ops/cluster_rebuild.md` — adjacent
-  control-plane procedure
-- `~/vaults/claude/runbooks/home-ops/master1_etcd_disk_swap.md` —
-  prior precedent for master1-first instrumentation
-- Memory: `project_psa_audit_privileged_is_noop` — the gap this closes
+Then in Loki, `count_over_time({app="kube-apiserver-audit"}[5m])` by
+`node` should be non-zero for the VIP holder at least.

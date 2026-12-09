@@ -15,7 +15,8 @@ NotReady.
 `kubeadm upgrade` re-renders the manifests from the ConfigMap, so a flag
 that only exists in a hand-edited manifest disappears on the next upgrade.
 That nearly happened to the kagent pod-certificate feature gates, which
-were hand edits on all three components until 2026-12-05. Never hand-edit the manifest. Change the
+were hand edits on all three components until 2026-12-05, and it did happen
+to the audit log flags on 2026-08-22. Never hand-edit the manifest. Change the
 ConfigMap, mirror it in `init/clusterconfiguration.yaml`, then render.
 
 The controller-manager and scheduler have the same layout
@@ -29,6 +30,7 @@ The controller-manager and scheduler have the same layout
 | apiserver, controller-manager, scheduler | `feature-gates=ClusterTrustBundle,ClusterTrustBundleProjection,PodCertificateRequest` | APIs the kagent substrate's pod mTLS certificates use |
 | apiserver | `runtime-config=certificates.k8s.io/v1alpha1,v1beta1` | Serves those APIs |
 | apiserver | `kubelet-certificate-authority=/etc/kubernetes/pki/ca.crt` | Verifies kubelet serving certificates on logs/exec/port-forward (see [Kubelet Tuning](kubelet_tuning.md#serving-certificates)) |
+| apiserver | `audit-policy-file`, `audit-log-path`, `audit-log-maxage`, `audit-log-maxbackup`, `audit-log-maxsize` (+ `audit-policy` / `audit-log` extraVolumes) | Audit log (see [Apiserver Audit Logging](apiserver_audit_logging.md)). The policy file must be on the node before rendering: `just cluster audit-policy-sync` |
 
 ## Rolling a change out
 

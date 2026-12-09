@@ -38,7 +38,23 @@ apiServer:
   # - kubelet-certificate-authority: verify kubelet serving certificates
   #   (cluster-CA-signed via serverTLSBootstrap, see kubelet_tuning.md) on
   #   logs/exec/port-forward instead of trusting any certificate.
+  # - audit-*: the audit log (docs/src/apiserver_audit_logging.md). The
+  #   policy is init/audit-policy.yaml, copied to each control-plane node by
+  #   sync_audit_policy (init/nodes.sh) BEFORE kubeadm renders this manifest:
+  #   the audit-policy hostPath is type File, so a missing file holds the
+  #   apiserver in ContainerCreating. Until 2026-12 the flags were a hand edit,
+  #   and the 2026-08-22 kubeadm upgrade silently dropped them.
   extraArgs:
+  - name: audit-log-maxage
+    value: "14"
+  - name: audit-log-maxbackup
+    value: "3"
+  - name: audit-log-maxsize
+    value: "200"
+  - name: audit-log-path
+    value: /var/log/kubernetes/audit.log
+  - name: audit-policy-file
+    value: /etc/kubernetes/audit-policy.yaml
   - name: feature-gates
     value: ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true
   - name: kubelet-certificate-authority
@@ -55,6 +71,16 @@ apiServer:
   extraEnvs:
   - name: GOMEMLIMIT
     value: 4GiB
+  extraVolumes:
+  - hostPath: /etc/kubernetes/audit-policy.yaml
+    mountPath: /etc/kubernetes/audit-policy.yaml
+    name: audit-policy
+    pathType: File
+    readOnly: true
+  - hostPath: /var/log/kubernetes
+    mountPath: /var/log/kubernetes
+    name: audit-log
+    pathType: DirectoryOrCreate
 caCertificateValidityPeriod: 87600h0m0s
 certificateValidityPeriod: 8760h0m0s
 certificatesDir: /etc/kubernetes/pki
@@ -128,7 +154,7 @@ etcd:
       value: "2500"
 imageRepository: registry.k8s.io
 kind: ClusterConfiguration
-kubernetesVersion: v1.36.4
+kubernetesVersion: v1.36.7
 networking:
   dnsDomain: cluster.local
   podSubnet: 10.42.0.0/16

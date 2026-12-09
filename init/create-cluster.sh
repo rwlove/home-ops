@@ -53,6 +53,7 @@ rendered=$(mktemp -t clusterconfiguration.XXXXXX.yaml)
 trap 'rm -f "$rendered"' EXIT
 envsubst < ./init/clusterconfiguration.yaml > "$rendered"
 scp "$rendered" "${m1}:/tmp/clusterconfiguration.yaml"
+sync_audit_policy "${MASTER_INIT}"
 ssh "$m1" "kubeadm init --skip-phases=addon/kube-proxy,addon/coredns --config /tmp/clusterconfiguration.yaml"
 
 echo "#### [3/6] Pull kubeconfig to laptop ####"
@@ -78,6 +79,7 @@ for cp_host in "${JOIN_MASTERS[@]}" ; do
     prep_netfilter "$cp_host"
     ssh "root@${cp_host}.${SECRET_DOMAIN}" "mkdir -p /etc/kubernetes/manifests"
     sync_kubelet_patches "$cp_host"
+    sync_audit_policy "$cp_host"
     scp -q "$join_rendered" "root@${cp_host}.${SECRET_DOMAIN}:/tmp/joinconfiguration.yaml"
     ssh "root@${cp_host}.${SECRET_DOMAIN}" "kubeadm join --config /tmp/joinconfiguration.yaml; status=\$?; rm -f /tmp/joinconfiguration.yaml; exit \$status"
 done

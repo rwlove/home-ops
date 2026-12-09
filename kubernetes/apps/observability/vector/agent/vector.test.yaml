@@ -125,3 +125,37 @@ tests:
             source: |
               assert!(!exists(._throttle_key))
               assert_eq!(.message, "x")
+
+  - name: audit event becomes the line, labelled for Loki
+    inputs:
+      - insert_at: kube_apiserver_audit_label
+        type: log
+        log_fields:
+          file: /var/log/kubernetes/audit.log
+          message: '{"kind":"Event","apiVersion":"audit.k8s.io/v1","level":"Metadata","auditID":"0123","verb":"patch","user":{"username":"system:serviceaccount:example:exampleapp"},"objectRef":{"resource":"deployments","subresource":"scale","namespace":"example","name":"exampleapp","apiGroup":"apps"}}'
+    outputs:
+      - extract_from: kube_apiserver_audit_label
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.verb, "patch")
+              assert_eq!(.objectRef.subresource, "scale")
+              assert_eq!(.pod_labels.app, "kube-apiserver-audit")
+              assert_eq!(.kubernetes.pod_namespace, "kube-system")
+              assert_eq!(.kubernetes.pod_node_name, "test")
+              assert!(!exists(.message))
+              assert!(exists(.timestamp))
+
+  - name: torn audit line is kept as-is with the labels
+    inputs:
+      - insert_at: kube_apiserver_audit_label
+        type: log
+        log_fields:
+          message: '{"kind":"Event","apiVersion":"audit.k8s.io/v1","lev'
+    outputs:
+      - extract_from: kube_apiserver_audit_label
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.message, "{\"kind\":\"Event\",\"apiVersion\":\"audit.k8s.io/v1\",\"lev")
+              assert_eq!(.pod_labels.app, "kube-apiserver-audit")

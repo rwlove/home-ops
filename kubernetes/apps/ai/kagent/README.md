@@ -17,14 +17,13 @@ Kuadrant mcp-gateway: `docs/src/kagent_mcp_gateway_migration.md`.
 | `app/ocirepository-crds.yaml` + `helmrelease-crds.yaml` | `kagent-crds` chart (CRDs) — installed first |
 | `app/ocirepository.yaml` + `helmrelease.yaml` | `kagent` controller chart (dependsOn crds) |
 | `app/values.yaml` | local-model config + guardrails (fed via `configMapGenerator`) |
-| `app/agent-*.yaml` (22) | the operator + concierge `Agent` CRDs, plus the `canary-amd64` probe |
+| `app/agent-*.yaml` (21) | the operator + concierge `Agent` CRDs |
 | `app/agenttemplate-<op>-operator.yaml` (5) | full `AgentTemplate` per operator persona (ml, network, smart-home, storage, infra) — the one source of truth its standalone `Agent` references via `template.ref` |
 | `app/agenttemplate-<op>-operator-consult.yaml` (5) | read-only consult variant of each operator (same method text, no notify/PR tools) — the observability-operator's sub-agents |
 | `app/resources/*.md` | prompt fragments, built into the `kagent-prompt-fragments` ConfigMap and pulled into prompts with `{{include}}` |
 | `app/modelconfig-litellm.yaml` / `modelconfig-vllm-spark.yaml` | `ModelConfig`s pointing at the local model router / Spark |
 | `app/remotemcpserver-mcp-gateway.yaml` | the **single** `RemoteMCPServer` every agent uses (tools federated through the gateway) |
 | `app/harness-kagent.yaml` / `workerpool-kagent-default.yaml` | the 1.0 Agentic-Tooling-Engine execution substrate (pinned to the Spark) |
-| `app/*-canary-amd64.yaml` + `mutatingadmissionpolicy-worker-port-floor.yaml` | CRI-O amd64 worker-pool canary (#16809): its own pool/Harness/probe Agent, plus the admission policy that lets its worker bind :443 on CRI-O (substrate#206 workaround) |
 | `app/rotator-cronjob.yaml` + `rotator-rbac.yaml` | mints/rotates the gateway bearer the agents present |
 | `app/httproute*.yaml` / `securitypolicy.yaml` / `servicemonitor.yaml` / `prometheusrule.yaml` | ingress, auth, and observability |
 
@@ -35,7 +34,7 @@ Chart version **1.0.1** (pinned, CRDs + controller; Renovate bumps the
 
 - **Local inference only.** Agents route through `litellm` (`ai/litellm`) to
   Ollama (P40) and vLLM (Spark) — no cloud provider keys, zero Claude tokens.
-- **Tools via the federated gateway.** All 22 agents consume the single
+- **Tools via the federated gateway.** All 21 agents consume the single
   `mcp-gateway` `RemoteMCPServer`; there are no per-backend `RemoteMCPServer`s
   (that migration completed — see the migration doc above). Egress is granted in
   three layers (substrate `credentialProvider` namespace policies +

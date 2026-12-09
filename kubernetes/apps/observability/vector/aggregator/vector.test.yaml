@@ -100,3 +100,21 @@ tests:
               assert!(!exists(._EXE))
               assert!(!exists(._CAP_EFFECTIVE))
               assert!(!exists(._SYSTEMD_CGROUP))
+
+  - name: apiserver audit events get app=kube-apiserver-audit
+    inputs:
+      - insert_at: kubernetes_remap
+        type: log
+        log_fields:
+          verb: patch
+          pod_labels.app: kube-apiserver-audit
+          kubernetes.pod_namespace: kube-system
+          kubernetes.pod_node_name: master1.example.invalid
+    outputs:
+      - extract_from: kubernetes_remap
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.custom_app_name, "kube-apiserver-audit")
+              assert!(!exists(.pod_labels))
+              assert_eq!(.verb, "patch")

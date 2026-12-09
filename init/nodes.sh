@@ -29,6 +29,18 @@ sync_kubelet_patches() {
     fi
 }
 
+# Install init/audit-policy.yaml as the node's kube-apiserver audit policy.
+# Run on every control-plane node before kubeadm renders its apiserver
+# manifest (init, join, upgrade): the manifest mounts the file as a hostPath of
+# type File, so without it the apiserver never starts. The apiserver reads the
+# policy only at start, so a changed policy needs a per-node apiserver restart
+# (docs/src/apiserver_audit_logging.md). Needs SECRET_DOMAIN.
+sync_audit_policy() {
+    local host="root@${1}.${SECRET_DOMAIN}"
+    scp -q ./init/audit-policy.yaml "${host}:/etc/kubernetes/audit-policy.yaml.new"
+    ssh "$host" "chmod 600 /etc/kubernetes/audit-policy.yaml.new && mv -f /etc/kubernetes/audit-policy.yaml.new /etc/kubernetes/audit-policy.yaml"
+}
+
 # Worker nodes joined to the cluster.
 WORKERS=(worker1 worker2 worker3 worker4 worker5 worker6 worker7)
 

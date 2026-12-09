@@ -52,11 +52,9 @@ sources:
     node_annotation_fields:
       node_labels: ""
 
-  # Phase 5.P — apiserver audit log. The file only exists on
-  # control-plane nodes (after the operator follows
-  # `~/vaults/claude/runbooks/home-ops/apiserver_audit_logging.md`
-  # per node); on worker nodes the file is absent and Vector's
-  # file source quietly tails nothing.
+  # kube-apiserver audit log (docs/src/apiserver_audit_logging.md). The
+  # file only exists on control-plane nodes; on the others Vector's file
+  # source quietly tails nothing.
   kube_apiserver_audit_source:
     type: file
     include:
@@ -67,6 +65,25 @@ sources:
 
 # Transformations
 transforms:
+  # Audit events carry no pod metadata, so without this they reach Loki as
+  # app="unknown" with no namespace or node. Tag them app=kube-apiserver-audit
+  # (via pod_labels.app, which the aggregator's kubernetes_remap reads),
+  # namespace=kube-system, node=<this node>, and make the stored line the
+  # audit event itself so `| json` works on it directly. A line that is not a
+  # JSON object (a torn write) is shipped as-is under the same labels.
+  kube_apiserver_audit_label:
+    type: remap
+    inputs: ["kube_apiserver_audit_source"]
+    source: |
+      ts = .timestamp
+      parsed, err = parse_json(.message)
+      if err == null && is_object(parsed) {
+        . = object!(parsed)
+        .timestamp = ts
+      }
+      .pod_labels = {"app": "kube-apiserver-audit"}
+      .kubernetes = {"pod_namespace": "kube-system", "pod_node_name": get_env_var("VECTOR_SELF_NODE_NAME") ?? "unknown"}
+
   # Per-node noise and field pruning. The restricted-content redaction runs in
   # the aggregator (journald_classify), where it also covers the three
   # non-cluster hosts' journals; this stage keeps the node's bulk and its
@@ -208,7 +225,7 @@ sinks:
     # request with "tls_validate_record_header: wrong version number"
     # (surfaced as "client error (Connect)") and no pod logs reached Loki.
     address: http://vector-aggregator-app.observability.svc.cluster.local:6000
-    inputs: ["kube_apiserver_audit_source"]
+    inputs: ["kube_apiserver_audit_label"]
     # Same backpressure caps as the kubernetes sink above.
     batch:
       max_bytes: 1048576

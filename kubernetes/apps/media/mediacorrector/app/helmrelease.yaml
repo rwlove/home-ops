@@ -64,9 +64,10 @@ spec:
           # No retry: a failed night is picked up by the next one, and a retry
           # would restart a fresh 6h window on top of the first.
           backoffLimit: 0
-          # Above --max-runtime 6h, so the script's own clean stop (exit 0)
-          # always wins over the Job deadline.
-          activeDeadlineSeconds: 22500 # 6h15m
+          # Well above --max-runtime 6h, so the script's own clean stop (exit 0)
+          # always wins. The deadline also counts time spent Pending, which a
+          # busy Spark can add before the pod starts.
+          activeDeadlineSeconds: 25200 # 7h
           ttlSecondsAfterFinished: 86400
         type: cronjob
         containers:
@@ -101,6 +102,9 @@ spec:
                 memory: 1Gi
                 nvidia.com/gpu: 1
               limits:
+                # The decode-verify software-decodes AV1/VC-1 on every Grace
+                # core it can get; cap it so vLLM/TEI keep CPU headroom.
+                cpu: 6
                 memory: 4Gi
                 nvidia.com/gpu: 1
             securityContext:

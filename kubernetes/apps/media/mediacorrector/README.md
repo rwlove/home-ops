@@ -14,16 +14,33 @@ only how the cluster runs it.
 | | |
 |---|---|
 | Schedule | 23:00 America/New_York, `concurrencyPolicy: Forbid` |
-| Window | `--max-runtime 6h`; the Job deadline is 6h15m so the script's own clean stop always wins |
+| Window | `--max-runtime 6h`; the Job deadline is 7h (it also counts Pending time) so the script's own clean stop always wins |
 | Node | the Spark (arm64, GB10): one time-sliced `nvidia.com/gpu` slot for NVENC |
 | Priority | default (0): evicted before the inference path under memory pressure |
 | Library | direct NFS PV, `${NFS_HOST}` / `${NFS_PATH}` from the 1Password item `av1corrector` |
 | Cache | 2Gi `ceph-block` PVC at `/cache` (probe, verify and encode-speed caches) |
 
-The job **deletes each source** once its HEVC copy has passed a full decode
-verify. An interrupted run (deadline, eviction, node loss) keeps the original
+The job **deletes each source** once its HEVC copy has passed a full verify
+(stream layout, dimensions, frame rate, durations, and a complete decode). A
+source whose copy can't be fully checked, or that changed since the scan, is
+kept. An interrupted run (deadline, eviction, node loss) keeps the original
 and leaves no partial output; the next night resumes. The log is redacted to
 formats only (`--redact`): no file names, paths or sizes.
+
+## Failures and paging
+
+The script exits 0 for a normal night, including its own `--max-runtime`
+stop, so `KubeJobFailed` fires only when a night needs a look:
+
+- **exit 1**: the run aborted (e.g. the library is out of space) or another
+  run holds the tree lock;
+- **exit 2**: every encode failed, i.e. NVENC or the GPU slot is broken;
+- **eviction or the 7h deadline**: Kubernetes fails the Job regardless of
+  exit code. Nothing is lost (the in-flight encode is discarded and its
+  source kept), but it means the Spark was under pressure or the pod sat
+  Pending.
+
+One bad file is reported in the log summary and does not fail the night.
 
 The first night after a fresh cache probes the whole library over NFS before
 encoding anything, so expect it to encode little. The probe cache is

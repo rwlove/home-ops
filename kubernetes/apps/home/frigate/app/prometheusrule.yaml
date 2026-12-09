@@ -80,33 +80,35 @@ spec:
         # trigger went to an API endpoint that doesn't show in the nginx
         # access log. Burst was one-shot but we haven't pinned the cause.
         #
-        # This alert fires on any policy-denied egress from a home-ns pod
-        # on worker1 to a `world` destination over TCP. worker1 is where
-        # frigate-0 lives; the only other home-ns pods there
-        # (emqx-1 / smtp-relay-0 / ntfy / windmill-oauth2-proxy) don't
-        # have policy-denied egress paths in steady state. When this
-        # fires, grab Hubble flows on cilium-8nxm5 within the next ~30s
-        # before the ring buffer ages out:
+        # This alert fires on policy-denied TCP egress to a `world`
+        # destination from any frigate-N pod, wherever it is scheduled
+        # (matched on the hubble source_pod label, not a node name, so a
+        # reschedule off worker1 doesn't blind it). Other home-ns pods are
+        # deliberately out of scope: several have policy-denied egress in
+        # steady state and would make this a standing page. When this
+        # fires, grab Hubble flows on the cilium agent of the node named in
+        # the alert within the next ~30s before the ring buffer ages out:
         #   kubectl -n kube-system exec ds/cilium -c cilium-agent -- \
         #     hubble observe --since 5m --from-pod home/frigate-0 --verdict DROPPED
         - alert: FrigateUnauthorizedEgressAttempt
           annotations:
-            summary: home-ns pod on worker1 attempted policy-denied TCP egress to world
+            summary: Frigate pod {{ $labels.source_pod }} on {{ $labels.node }} attempted policy-denied TCP egress to world
             description: |
-              Frigate (or another home-ns pod on worker1) tried a TCP connection
-              that Cilium denied at the egress policy. Most likely candidate is
-              frigate-0 probing an unauthorized destination — this is the same
-              shape as the 2026-05-21 22:10 UTC burst to wled-bush. Pull Hubble
-              flows on cilium-8nxm5 within ~30s to capture the destination
-              before the ring buffer rotates: `kubectl -n kube-system exec ds/cilium
-              -c cilium-agent -- hubble observe --since 5m --from-pod home/frigate-0
-              --verdict DROPPED`. Save the output before responding.
+              {{ $labels.source_pod }} tried a TCP connection that Cilium
+              denied at the egress policy. Most likely candidate is Frigate
+              probing an unauthorized destination, the same shape as the
+              2026-05-21 22:10 UTC burst to wled-bush. Pull Hubble flows on
+              the cilium agent for {{ $labels.node }} within ~30s to capture
+              the destination before the ring buffer rotates: `kubectl -n
+              kube-system exec ds/cilium -c cilium-agent -- hubble observe
+              --since 5m --from-pod home/{{ $labels.source_pod }} --verdict
+              DROPPED`. Save the output before responding.
           expr: |
-            sum by (node) (
+            sum by (node, source_pod) (
               rate(hubble_drop_total{
                 source_namespace="home",
+                source_pod=~"frigate-[0-9]+",
                 destination_namespace="",
-                node="worker1.thesteamedcrab.com",
                 protocol="TCP",
                 reason="POLICY_DENIED"
               }[5m])

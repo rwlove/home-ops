@@ -270,7 +270,7 @@ verify_quorum
 upgrade_master_light master2
 upgrade_master_light master3
 # Workers (hardware-pinned / GPU last; pass a dnf --exclude to hold a pinned GPU driver):
-upgrade_worker worker7
+upgrade_worker worker4   # the beast VM that was worker7 (2026-12 rename)
 upgrade_worker worker3
 upgrade_worker worker2
 upgrade_worker worker6

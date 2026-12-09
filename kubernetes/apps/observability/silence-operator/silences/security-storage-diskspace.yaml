@@ -15,11 +15,12 @@
 # this one instance only — every other node still alerts normally.
 #
 # The real "GC actually broke and it's heading to true zero" event is still
-# caught: our own KubeNFSExportFillingUp predict_linear variant
-# (kube-prometheus-stack/app/prometheusrule-pv.yaml, 6h window, severity:warning)
-# does NOT exclude security-storage — its short window stays flat during a
-# healthy sawtooth and goes negative only on a real decline. So this silence
-# mutes redundant noise, not the backstop.
+# caught by HostOutOfDiskSpace (kube-prometheus-stack/addons/alerts/
+# node-exporter.yaml, <10% free, no instance exclusion), which reads the host
+# filesystem directly. KubeNFSExportFillingUp is NOT the backstop here: its
+# predictive variant is silenced below, and its <3%-free critical variant
+# excludes security-storage. Measured 2026-12-09: /mnt/frigate-media peaked at
+# 75% used over 14 days and frigate-recordings-pvc at 85% of its quota.
 #
 # Permanent fix is the NAS rebuild (project_todo_security_storage_new_build).
 # Remove this silence when that box is replaced.

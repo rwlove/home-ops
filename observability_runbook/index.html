@@ -3909,6 +3909,11 @@ gauges. Rules:
 <td><code>BulkStorageFilling</code></td>
 <td><code>for: 1h</code>, warning. Earlier than the generic <code>HostOutOfDiskSpace</code> (90%). Needs the relaxed exporter exclude below.</td>
 </tr>
+<tr>
+<td>brain's or beast's node-exporter is up but no longer exports <code>/mnt/mass_storage</code></td>
+<td><code>BulkStorageNotExported</code></td>
+<td><code>for: 1h</code>, warning. Guards the exporter prerequisite below; per host.</td>
+</tr>
 </tbody>
 </table>
 <p>Things that are easy to get wrong:</p>
@@ -3925,8 +3930,10 @@ gauges. Rules:
   <code>/etc/default/prometheus-node-exporter</code> on both hosts was set to the same
   exclude minus <code>mnt</code>, and NFS is dropped by <code>--collector.filesystem.fs-types-exclude</code>
   instead (backup alongside as <code>.bak-20261209</code>). This is host-side and not in
-  Git; a package update that rewrites the file brings the gap back, and the
-  <code>node_filesystem_*</code> series for <code>/mnt</code> disappear.</li>
+  Git. The file is <code>%config(noreplace)</code> in the <code>node-exporter</code> RPM, so an
+  upgrade keeps the edit (the new default lands as <code>.rpmnew</code>); a reinstall or
+  hand edit loses it. <code>BulkStorageNotExported</code> fires if either host stops
+  exporting the volume.</li>
 </ul>
 <h2 id="tempo-traces">Tempo (traces)<a class="headerlink" href="#tempo-traces" title="Permanent link">&para;</a></h2>
 <p>Single-binary Tempo, local <code>ceph-block</code> storage (deliberately not

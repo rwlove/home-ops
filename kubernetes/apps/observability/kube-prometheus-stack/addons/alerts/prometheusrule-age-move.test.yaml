@@ -1,0 +1,136 @@
+---
+# promtool unit test for prometheusrule-age-move.yaml.
+# Not a Kubernetes manifest: deliberately absent from kustomization.yaml.
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # --- AgeMoveStale ---
+  # Sample interval 5m: a coarser one falls outside the 5m staleness lookback.
+  # Run timestamp is written every night. Case 1: timeout nights with
+  # success==0 but a fresh timestamp -> silent (the accepted backlog-drain
+  # state). Case 2: timestamp frozen at t=0 -> fires after 3d + 1h.
+  - interval: 5m
+    input_series:
+      - series: 'age_move_last_run_timestamp_seconds{instance="brain.example:9100",job="node-exporter"}'
+        # refreshed every 24h (288 samples): value = run time in seconds
+        values: "0x287 86400x288 172800x288 259200x288 345600x288 432000x288 518400x288"
+      - series: 'age_move_last_run_success{instance="brain.example:9100",job="node-exporter"}'
+        values: "0x2100"
+      - series: 'up{instance="brain.example:9100",job="node-exporter"}'
+        values: "1x2100"
+    alert_rule_test:
+      - eval_time: 168h
+        alertname: AgeMoveStale
+        exp_alerts: []
+
+  - interval: 5m
+    input_series:
+      - series: 'age_move_last_run_timestamp_seconds{instance="brain.example:9100",job="node-exporter"}'
+        values: "0x1000"
+      - series: 'up{instance="brain.example:9100",job="node-exporter"}'
+        values: "1x1000"
+    alert_rule_test:
+      - eval_time: 72h
+        alertname: AgeMoveStale
+        exp_alerts: []
+      - eval_time: 74h
+        alertname: AgeMoveStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: "brain.example:9100"
+              job: node-exporter
+            exp_annotations:
+              summary: The brain to beast aged-file move job (age-move) has not run in over 3 days
+              description: "age-move records a run timestamp every night whether it succeeds or times out, so no run for 3+ days (or no metric at all while brain's node-exporter is up) means the timer or service has stopped. On brain check `systemctl status age-move.timer age-move.service`, `systemctl list-timers age-move.timer`, and `journalctl -u age-move.service`, and that the textfile collector file is still being written."
+
+  # Series absent while the target is up -> fires; target down -> silent.
+  - interval: 5m
+    input_series:
+      - series: 'up{instance="brain.example:9100",job="node-exporter"}'
+        values: "1x100"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: AgeMoveStale
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: AgeMoveStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: The brain to beast aged-file move job (age-move) has not run in over 3 days
+              description: "age-move records a run timestamp every night whether it succeeds or times out, so no run for 3+ days (or no metric at all while brain's node-exporter is up) means the timer or service has stopped. On brain check `systemctl status age-move.timer age-move.service`, `systemctl list-timers age-move.timer`, and `journalctl -u age-move.service`, and that the textfile collector file is still being written."
+  - interval: 5m
+    input_series:
+      - series: 'up{instance="brain.example:9100",job="node-exporter"}'
+        values: "0x100"
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: AgeMoveStale
+        exp_alerts: []
+
+  # --- AgeMoveConflicts ---
+  # a: conflicts>0 + success=1 held -> fires only after 30h.
+  # b: conflicts>0 but success=0 (timeout night) -> silent.
+  # c: conflicts==0 + success=1 -> silent.
+  - interval: 5m
+    input_series:
+      - series: 'age_move_conflicts{instance="brain.a:9100",job="node-exporter"}'
+        values: "2x400"
+      - series: 'age_move_last_run_success{instance="brain.a:9100",job="node-exporter"}'
+        values: "1x400"
+      - series: 'age_move_conflicts{instance="brain.b:9100",job="node-exporter"}'
+        values: "2x400"
+      - series: 'age_move_last_run_success{instance="brain.b:9100",job="node-exporter"}'
+        values: "0x400"
+      - series: 'age_move_conflicts{instance="brain.c:9100",job="node-exporter"}'
+        values: "0x400"
+      - series: 'age_move_last_run_success{instance="brain.c:9100",job="node-exporter"}'
+        values: "1x400"
+    alert_rule_test:
+      - eval_time: 29h
+        alertname: AgeMoveConflicts
+        exp_alerts: []
+      - eval_time: 31h
+        alertname: AgeMoveConflicts
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: "brain.a:9100"
+              job: node-exporter
+            exp_annotations:
+              summary: age-move left 2 file(s) on brain because they already exist on beast
+              description: "The last two successful age-move runs reported 2 name conflict(s): files were left on brain because the same name already exists on beast, so they will never move on their own. A human must compare and resolve them. On brain see `journalctl -u age-move.service` for the conflict list.\n  VALUE = 2 conflicts"
+
+  # --- BeastBulkStorageFilling ---
+  # a: 90% used -> fires after 1h; b: 73% -> silent; c: no series -> silent.
+  - interval: 5m
+    input_series:
+      - series: 'node_filesystem_size_bytes{instance="beast.a:9100",mountpoint="/mnt/mass_storage"}'
+        values: "100x40"
+      - series: 'node_filesystem_avail_bytes{instance="beast.a:9100",mountpoint="/mnt/mass_storage"}'
+        values: "10x40"
+      - series: 'node_filesystem_size_bytes{instance="beast.b:9100",mountpoint="/mnt/mass_storage"}'
+        values: "100x40"
+      - series: 'node_filesystem_avail_bytes{instance="beast.b:9100",mountpoint="/mnt/mass_storage"}'
+        values: "27x40"
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: BeastBulkStorageFilling
+        exp_alerts: []
+      - eval_time: 65m
+        alertname: BeastBulkStorageFilling
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: "beast.a:9100"
+              mountpoint: /mnt/mass_storage
+            exp_annotations:
+              summary: beast's bulk storage volume is more than 85% full
+              description: "beast's bulk storage volume is 90.0% used. It receives the nightly age-move job and other writers, and the generic HostOutOfDiskSpace rule only fires at 90% used. Review growth and free or extend space before it fills.\n  VALUE = 90% used"

@@ -568,6 +568,34 @@ proxy), replay it over the retained range and compare the longest true run to
 its `for:`, and add a promtool test. `tools/test-prometheusrules.sh kubernetes`
 runs them all.
 
+## Aged-file move job (age-move) alerts
+
+`age-move.timer` on brain runs nightly (about 03:30 ET plus up to 15 minutes
+of jitter) and moves aged files from brain to beast's bulk storage volume. It
+reports through brain's node-exporter textfile collector as `age_move_*`
+gauges. Rules:
+`kubernetes/apps/observability/kube-prometheus-stack/addons/alerts/prometheusrule-age-move.yaml`.
+
+| Condition | Alert | Notes |
+|---|---|---|
+| No run for 3+ days, or the series is absent while brain's node-exporter is up | `AgeMoveStale` | `for: 1h`, warning. `age_move_last_run_timestamp_seconds` is written on every run, success or timeout, so this means the timer or service stopped. |
+| A successful run left name conflicts for two nights running | `AgeMoveConflicts` | `age_move_conflicts > 0 and age_move_last_run_success == 1`, `for: 30h`, warning. A file was left on brain because the same name exists on beast; a human resolves it. |
+| beast's bulk storage volume over 85% used | `BeastBulkStorageFilling` | `for: 1h`, warning. Inert until beast's node-exporter exports the volume (see below). |
+
+Things that are easy to get wrong:
+
+- **A single `age_move_last_run_success == 0` is not alerted.** While the
+  initial backlog drains the job times out nightly; that is accepted.
+  `age_move_conflicts` is only meaningful when the run succeeded, since a
+  failed or timed-out run writes 0.
+- **beast's node-exporter does not export the bulk volume.** The packaged
+  default `--collector.filesystem.mount-points-exclude` excludes everything
+  under `/mnt`, so `node_filesystem_*` for it is absent and neither
+  `BeastBulkStorageFilling` nor the generic `HostOutOfDiskSpace` /
+  `HostDiskWillFillIn24Hours` can see it. The fix is host-side (relax the
+  exclude in `/etc/default/prometheus-node-exporter` on beast, then restart
+  the exporter); it is not in Git.
+
 ## Tempo (traces)
 
 Single-binary Tempo, local `ceph-block` storage (deliberately not

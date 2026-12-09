@@ -1,0 +1,82 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  labels:
+    prometheus: k8s
+    role: alert-rules
+  name: age-move-rules
+spec:
+  groups:
+    - name: age-move.rules
+      rules:
+        # age-move is the nightly brain -> beast aged-file move job
+        # (age-move.timer, ~03:30 ET + up to 15m jitter). It writes
+        # age_move_* gauges through brain's node-exporter textfile collector.
+        #
+        # Deliberately NOT alerted: age_move_last_run_success == 0 on its own.
+        # While the initial backlog drains the job hits its systemd timeout
+        # every night (expected, accepted until ~2026-12-11). A single failure
+        # signal would page nightly; staleness (below) catches a job that has
+        # actually stopped running.
+        - alert: AgeMoveStale
+          # age_move_last_run_timestamp_seconds is written on EVERY run, success
+          # or timeout, so it only goes stale when the timer/service stops
+          # running at all. The second arm covers the series disappearing
+          # (textfile removed, collector broken) while brain's node-exporter is
+          # still up; a down target is HostDown / target-down territory, not
+          # this alert, hence `up == 1`.
+          expr: |
+            (time() - age_move_last_run_timestamp_seconds{instance=~"brain\\..*:9100"} > 3 * 86400)
+            or
+            (absent(age_move_last_run_timestamp_seconds{instance=~"brain\\..*:9100"}) and on() (up{job="node-exporter", instance=~"brain\\..*:9100"} == 1))
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: The brain to beast aged-file move job (age-move) has not run in over 3 days
+            description: "age-move records a run timestamp every night whether it succeeds or times out, so no run for 3+ days (or no metric at all while brain's node-exporter is up) means the timer or service has stopped. On brain check `systemctl status age-move.timer age-move.service`, `systemctl list-timers age-move.timer`, and `journalctl -u age-move.service`, and that the textfile collector file is still being written."
+
+        - alert: AgeMoveConflicts
+          # age_move_conflicts is only meaningful when the run succeeded: a
+          # failed or timed-out run writes 0. Gate on last_run_success == 1.
+          # The gauge is rewritten once a night, so for: 30h means two
+          # consecutive successful runs both reported conflicts (one night's
+          # transient does not alert; a failed night in between resets it, which
+          # is the safe direction). A conflict means a file was left on brain
+          # because the same name already exists on beast; it needs a human.
+          expr: |
+            age_move_conflicts{instance=~"brain\\..*:9100"} > 0
+            and on (instance, job)
+            age_move_last_run_success{instance=~"brain\\..*:9100"} == 1
+          for: 30h
+          labels:
+            severity: warning
+          annotations:
+            summary: age-move left {{ $value }} file(s) on brain because they already exist on beast
+            description: "The last two successful age-move runs reported {{ $value }} name conflict(s): files were left on brain because the same name already exists on beast, so they will never move on their own. A human must compare and resolve them. On brain see `journalctl -u age-move.service` for the conflict list.\n  VALUE = {{ $value }} conflicts"
+
+    - name: beast-bulk-storage.rules
+      rules:
+        # age-move's destination: beast's bulk storage volume (/mnt/mass_storage,
+        # RAID6 XFS). Used% for the generic HostOutOfDiskSpace (>90% used) and
+        # HostDiskWillFillIn24Hours rules would also cover it, but only once the
+        # volume is exported.
+        #
+        # PREREQUISITE (host-side, outside git): beast's prometheus-node-exporter
+        # runs with the packaged default --collector.filesystem.mount-points-exclude
+        # which excludes anything under /mnt, so node_filesystem_* for this volume
+        # is NOT exported today. Until that exclude is relaxed on beast this rule
+        # selects no series and cannot fire (same inert-until-rollout pattern as
+        # BrainTime*). Absence is deliberately not alerted here.
+        - alert: BeastBulkStorageFilling
+          expr: |
+            100 * (1 - node_filesystem_avail_bytes{instance=~"beast\\..*:9100", mountpoint="/mnt/mass_storage"}
+                     / node_filesystem_size_bytes{instance=~"beast\\..*:9100", mountpoint="/mnt/mass_storage"}) > 85
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: beast's bulk storage volume is more than 85% full
+            description: "beast's bulk storage volume is {{ $value | printf \"%.1f\" }}% used. It receives the nightly age-move job and other writers, and the generic HostOutOfDiskSpace rule only fires at 90% used. Review growth and free or extend space before it fills.\n  VALUE = {{ $value }}% used"

@@ -57,12 +57,24 @@ spec:
         - ports:
             - port: "1883"
               protocol: TCP
-    # emqx inter-node clustering (Erlang distribution 4370, gen_rpc 5369,
-    # MQTT 1883 between the 3 StatefulSet pods) is same-namespace traffic
-    # allowed by the baseline allow-intra-namespace policy (any port).
-    # Verified live 2026-12-09: each emqx endpoint's realized policy holds
-    # an ANY-port ingress entry for the emqx identity from that policy. The
-    # former explicit emqx -> emqx rule was removed as redundant.
+    # emqx inter-node clustering: Erlang distribution (4370), gen_rpc (5369)
+    # and MQTT (1883) between the 3 StatefulSet pods. The baseline
+    # allow-intra-namespace policy also allows this today (verified live
+    # 2026-12-09: each emqx endpoint holds an ANY-port ingress entry for the
+    # emqx identity from it). This explicit rule is kept on purpose so that
+    # clustering, which zigbee2mqtt -> Home Assistant depends on, does not
+    # break if the baseline is ever narrowed.
+    - fromEndpoints:
+        - matchLabels:
+            app.kubernetes.io/name: emqx
+      toPorts:
+        - ports:
+            - port: "4370"
+              protocol: TCP
+            - port: "5369"
+              protocol: TCP
+            - port: "1883"
+              protocol: TCP
     # zigbee2mqtt (home ns) connects to emqx:1883.
     - fromEndpoints:
         - matchLabels:

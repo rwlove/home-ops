@@ -15,16 +15,18 @@ the first step of the NetworkPolicy rollout. See the full plan:
 | `allow-monitoring-scrape` | Ingress from the `observability` namespace's Prometheus pod (`app.kubernetes.io/name: prometheus`). |
 | `allow-host-probes` | Ingress from `reserved:host` + `reserved:remote-node` so kubelet liveness/readiness/startup probes work after default-deny lands. Without this, every pod under default-deny goes Unready and restarts in a loop. |
 
-All four ship with:
+All five ship with `enableDefaultDeny.{ingress,egress}: false` — additive only.
+These policies do **not** by themselves trigger default-deny.
+That happens when the separate `default-deny` companion policy
+lands, ~24h later per the rollout plan.
 
-- `enableDefaultDeny.{ingress,egress}: false` — additive only.
-  These policies do **not** by themselves trigger default-deny.
-  That happens when the separate `default-deny` companion policy
-  lands, ~24h later per the rollout plan.
-- `policy.cilium.io/audit-mode: "enabled"` — drops are logged as
-  `DROPPED-AUDITED` but **not** enforced. This means including the
-  component in a namespace is non-disruptive even if a flow these
-  policies don't yet cover would be denied later.
+These are ordinary, **enforced** allow policies. Cilium has no
+per-policy audit mode, so there is nothing to soak or flip: an allow
+policy is non-disruptive because it only adds permitted flows, and
+because `enableDefaultDeny: false` stops it from putting a namespace
+into default-deny by itself. (An earlier version of this component
+carried a `policy.cilium.io/audit-mode` annotation; it was inert and
+was removed.)
 
 ## How a namespace includes it
 
@@ -44,53 +46,48 @@ resources:
 
 Adjust the relative path to match the namespace's actual depth.
 
-## Audit-mode → enforce-mode lifecycle
+## Rollout lifecycle
 
-The intended progression for a namespace adopting this component:
+The intended progression for a namespace adopting this component.
+Every step is enforced from the moment it merges; staged rollouts get
+their safety from ordering and Hubble observation, not an audit flag.
 
 1. **PR 1 (this component).** Add the `components:` reference. The
-   four allow-policies are created with audit-mode annotations.
-   Hubble starts emitting `DROPPED-AUDITED` flows for anything that
-   *would* be denied by these rules — but nothing is actually
-   denied because every policy is `enableDefaultDeny: false` and
-   nothing is denying by default in the namespace yet.
-2. **Soak (24h minimum).** Watch Hubble drops dashboard filtered to
-   the namespace. Zero `DROPPED-AUDITED` from the baseline
-   policies is the expected steady state.
+   allow-policies are created and enforced. Because every policy is
+   `enableDefaultDeny: false` and nothing denies by default in the
+   namespace yet, no traffic changes.
+2. **Soak (24h minimum).** Watch the Hubble drops dashboard filtered to
+   the namespace. Zero drops attributable to these policies is the
+   expected steady state.
 3. **PR 2.** Add app-specific overlays (Pattern A/B/C/etc. per the
    rollout plan) for ingress, cross-namespace DB connections,
-   external FQDN egress, etc. Each overlay also carries the
-   audit-mode annotation initially.
+   external FQDN egress, etc.
 4. **PR 3 (`default-deny` companion).** Apply the separate
    `default-deny` CNP. **This is when traffic actually starts
-   being dropped.** Apply with audit-mode annotation on a single
-   pod first, tail Hubble 48h for unexpected drops, expand to
-   namespace-wide once clean.
-5. **PR 4.** Remove `policy.cilium.io/audit-mode` annotations from
-   all CNPs in the namespace. Enforcement is now live.
+   being dropped.** For a real dry run first, use Cilium's audit mode
+   (see below); otherwise watch Hubble `verdict=DROPPED` closely and
+   be ready to revert.
 
-The component itself does **not** auto-flip. Removing the audit
-annotation requires editing the source files in this component (or
-overlaying with a patch) — which deliberately changes behavior for
-*every* namespace using the component at once. The intended
-operational pattern is per-namespace patching: when a namespace is
-ready to enforce, the namespace's `kustomization.yaml` adds a
-`patches:` block stripping the annotation.
+The component is shared by every namespace that includes it, so
+editing a source file here changes all of them at once. Per-namespace
+differences belong in the namespace's own `kustomization.yaml`
+`patches:`.
 
-Example per-namespace enforce patch (do not add this to a namespace
-until its audit window passes clean):
+### Real Cilium audit options
 
-```yaml
-patches:
-  - target:
-      group: cilium.io
-      version: v2
-      kind: CiliumNetworkPolicy
-      name: ".*"
-    patch: |
-      - op: remove
-        path: /metadata/annotations/policy.cilium.io~1audit-mode
-```
+Cilium audit mode is per endpoint or cluster-wide, never per policy
+(see the Cilium docs, "Policy Audit Mode":
+<https://docs.cilium.io/en/stable/security/policy/intro/#policy-audit-mode>):
+
+- Cluster-wide: the `policy-audit-mode` agent option. Too coarse for
+  this cluster, and in Cilium 1.19 it was observed not to emit usable
+  audit verdicts (see the rollout plan gotchas).
+- Per endpoint: `cilium-dbg endpoint config <endpoint-id>
+  PolicyAuditMode=Enabled` on the agent hosting the pod. It is runtime
+  state, not managed by Git; confirm whether it persists across agent
+  restarts before relying on it.
+
+Audited flows show up in Hubble with verdict `AUDIT`.
 
 ## Dropping the L7 DNS proxy per-namespace
 
@@ -127,8 +124,8 @@ to match anything — re-add the L7 proxy first.
 ## The `default-deny` companion
 
 `default-deny` is intentionally **not** in this component. Bundling
-them would defeat the entire audit-mode workflow — namespaces
-would default-deny on day one and the audit window would be useless.
+them would put every namespace into default-deny on day one,
+before its per-app overlays exist.
 
 The default-deny CNP lives as a separate manifest, applied via a
 separate PR in the per-namespace Kustomization, after the baseline

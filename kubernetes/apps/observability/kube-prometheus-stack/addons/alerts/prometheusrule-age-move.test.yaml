@@ -108,29 +108,49 @@ tests:
               summary: age-move left 2 file(s) on brain because they already exist on beast
               description: "The last two successful age-move runs reported 2 name conflict(s): files were left on brain because the same name already exists on beast, so they will never move on their own. A human must compare and resolve them. On brain see `journalctl -u age-move.service` for the conflict list.\n  VALUE = 2 conflicts"
 
-  # --- BeastBulkStorageFilling ---
-  # a: 90% used -> fires after 1h; b: 73% -> silent; c: no series -> silent.
+  # --- BulkStorageFilling ---
+  # beast.a 90% -> fires; brain.a 88% -> fires; beast.b 73% -> silent;
+  # worker.a 95% -> silent (host not matched); brain.b other mount 95% -> silent.
   - interval: 5m
     input_series:
       - series: 'node_filesystem_size_bytes{instance="beast.a:9100",mountpoint="/mnt/mass_storage"}'
         values: "100x40"
       - series: 'node_filesystem_avail_bytes{instance="beast.a:9100",mountpoint="/mnt/mass_storage"}'
         values: "10x40"
+      - series: 'node_filesystem_size_bytes{instance="brain.a:9100",mountpoint="/mnt/mass_storage"}'
+        values: "100x40"
+      - series: 'node_filesystem_avail_bytes{instance="brain.a:9100",mountpoint="/mnt/mass_storage"}'
+        values: "12x40"
       - series: 'node_filesystem_size_bytes{instance="beast.b:9100",mountpoint="/mnt/mass_storage"}'
         values: "100x40"
       - series: 'node_filesystem_avail_bytes{instance="beast.b:9100",mountpoint="/mnt/mass_storage"}'
         values: "27x40"
+      - series: 'node_filesystem_size_bytes{instance="worker.a:9100",mountpoint="/mnt/mass_storage"}'
+        values: "100x40"
+      - series: 'node_filesystem_avail_bytes{instance="worker.a:9100",mountpoint="/mnt/mass_storage"}'
+        values: "5x40"
+      - series: 'node_filesystem_size_bytes{instance="brain.b:9100",mountpoint="/mnt/downloads"}'
+        values: "100x40"
+      - series: 'node_filesystem_avail_bytes{instance="brain.b:9100",mountpoint="/mnt/downloads"}'
+        values: "5x40"
     alert_rule_test:
       - eval_time: 55m
-        alertname: BeastBulkStorageFilling
+        alertname: BulkStorageFilling
         exp_alerts: []
       - eval_time: 65m
-        alertname: BeastBulkStorageFilling
+        alertname: BulkStorageFilling
         exp_alerts:
           - exp_labels:
               severity: warning
               instance: "beast.a:9100"
               mountpoint: /mnt/mass_storage
             exp_annotations:
-              summary: beast's bulk storage volume is more than 85% full
-              description: "beast's bulk storage volume is 90.0% used. It receives the nightly age-move job and other writers, and the generic HostOutOfDiskSpace rule only fires at 90% used. Review growth and free or extend space before it fills.\n  VALUE = 90% used"
+              summary: "beast.a:9100 bulk storage volume is more than 85% full"
+              description: "The bulk storage volume on beast.a:9100 is 90.0% used. It takes bulk writes (the nightly age-move job moves aged files from brain to beast), and the generic HostOutOfDiskSpace rule only fires at 90% used. Review growth and free or extend space before it fills.\n  VALUE = 90% used"
+          - exp_labels:
+              severity: warning
+              instance: "brain.a:9100"
+              mountpoint: /mnt/mass_storage
+            exp_annotations:
+              summary: "brain.a:9100 bulk storage volume is more than 85% full"
+              description: "The bulk storage volume on brain.a:9100 is 88.0% used. It takes bulk writes (the nightly age-move job moves aged files from brain to beast), and the generic HostOutOfDiskSpace rule only fires at 90% used. Review growth and free or extend space before it fills.\n  VALUE = 88% used"

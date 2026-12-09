@@ -57,26 +57,21 @@ spec:
             summary: age-move left {{ $value }} file(s) on brain because they already exist on beast
             description: "The last two successful age-move runs reported {{ $value }} name conflict(s): files were left on brain because the same name already exists on beast, so they will never move on their own. A human must compare and resolve them. On brain see `journalctl -u age-move.service` for the conflict list.\n  VALUE = {{ $value }} conflicts"
 
-    - name: beast-bulk-storage.rules
+    - name: bulk-storage.rules
       rules:
-        # age-move's destination: beast's bulk storage volume (/mnt/mass_storage,
-        # RAID6 XFS). Used% for the generic HostOutOfDiskSpace (>90% used) and
-        # HostDiskWillFillIn24Hours rules would also cover it, but only once the
-        # volume is exported.
-        #
-        # PREREQUISITE (host-side, outside git): beast's prometheus-node-exporter
-        # runs with the packaged default --collector.filesystem.mount-points-exclude
-        # which excludes anything under /mnt, so node_filesystem_* for this volume
-        # is NOT exported today. Until that exclude is relaxed on beast this rule
-        # selects no series and cannot fire (same inert-until-rollout pattern as
-        # BrainTime*). Absence is deliberately not alerted here.
-        - alert: BeastBulkStorageFilling
+        # The RAID6 bulk storage volumes (/mnt/mass_storage) on brain (age-move
+        # source) and beast (age-move destination). The generic
+        # HostOutOfDiskSpace rule only fires at 90% used; this gives earlier
+        # warning on the two volumes that take bulk writes. Both hosts'
+        # node-exporters run with a relaxed mount-points-exclude so /mnt
+        # volumes are exported (host-side config, not in Git; see the runbook).
+        - alert: BulkStorageFilling
           expr: |
-            100 * (1 - node_filesystem_avail_bytes{instance=~"beast\\..*:9100", mountpoint="/mnt/mass_storage"}
-                     / node_filesystem_size_bytes{instance=~"beast\\..*:9100", mountpoint="/mnt/mass_storage"}) > 85
+            100 * (1 - node_filesystem_avail_bytes{instance=~"(brain|beast)\\..*:9100", mountpoint="/mnt/mass_storage"}
+                     / node_filesystem_size_bytes{instance=~"(brain|beast)\\..*:9100", mountpoint="/mnt/mass_storage"}) > 85
           for: 1h
           labels:
             severity: warning
           annotations:
-            summary: beast's bulk storage volume is more than 85% full
-            description: "beast's bulk storage volume is {{ $value | printf \"%.1f\" }}% used. It receives the nightly age-move job and other writers, and the generic HostOutOfDiskSpace rule only fires at 90% used. Review growth and free or extend space before it fills.\n  VALUE = {{ $value }}% used"
+            summary: "{{ $labels.instance }} bulk storage volume is more than 85% full"
+            description: "The bulk storage volume on {{ $labels.instance }} is {{ $value | printf \"%.1f\" }}% used. It takes bulk writes (the nightly age-move job moves aged files from brain to beast), and the generic HostOutOfDiskSpace rule only fires at 90% used. Review growth and free or extend space before it fills.\n  VALUE = {{ $value }}% used"

@@ -580,7 +580,7 @@ gauges. Rules:
 |---|---|---|
 | No run for 3+ days, or the series is absent while brain's node-exporter is up | `AgeMoveStale` | `for: 1h`, warning. `age_move_last_run_timestamp_seconds` is written on every run, success or timeout, so this means the timer or service stopped. |
 | A successful run left name conflicts for two nights running | `AgeMoveConflicts` | `age_move_conflicts > 0 and age_move_last_run_success == 1`, `for: 30h`, warning. A file was left on brain because the same name exists on beast; a human resolves it. |
-| beast's bulk storage volume over 85% used | `BeastBulkStorageFilling` | `for: 1h`, warning. Inert until beast's node-exporter exports the volume (see below). |
+| brain's or beast's bulk storage volume (`/mnt/mass_storage`) over 85% used | `BulkStorageFilling` | `for: 1h`, warning. Earlier than the generic `HostOutOfDiskSpace` (90%). Needs the relaxed exporter exclude below. |
 
 Things that are easy to get wrong:
 
@@ -588,13 +588,16 @@ Things that are easy to get wrong:
   initial backlog drains the job times out nightly; that is accepted.
   `age_move_conflicts` is only meaningful when the run succeeded, since a
   failed or timed-out run writes 0.
-- **beast's node-exporter does not export the bulk volume.** The packaged
-  default `--collector.filesystem.mount-points-exclude` excludes everything
-  under `/mnt`, so `node_filesystem_*` for it is absent and neither
-  `BeastBulkStorageFilling` nor the generic `HostOutOfDiskSpace` /
-  `HostDiskWillFillIn24Hours` can see it. The fix is host-side (relax the
-  exclude in `/etc/default/prometheus-node-exporter` on beast, then restart
-  the exporter); it is not in Git.
+- **brain's and beast's node-exporters need a relaxed mount exclude.** The
+  packaged default `--collector.filesystem.mount-points-exclude` excludes
+  everything under `/mnt`, which hides the bulk volumes from
+  `BulkStorageFilling` and from the generic `HostOutOfDiskSpace` /
+  `HostDiskWillFillIn24Hours`. On 2026-12-09 `ARGS` in
+  `/etc/default/prometheus-node-exporter` on both hosts was set to the same
+  exclude minus `mnt`, and NFS is dropped by `--collector.filesystem.fs-types-exclude`
+  instead (backup alongside as `.bak-20261209`). This is host-side and not in
+  Git; a package update that rewrites the file brings the gap back, and the
+  `node_filesystem_*` series for `/mnt` disappear.
 
 ## Tempo (traces)
 

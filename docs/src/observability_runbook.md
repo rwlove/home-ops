@@ -581,6 +581,7 @@ gauges. Rules:
 | No run for 3+ days, or the series is absent while brain's node-exporter is up | `AgeMoveStale` | `for: 1h`, warning. `age_move_last_run_timestamp_seconds` is written on every run, success or timeout, so this means the timer or service stopped. |
 | A successful run left name conflicts for two nights running | `AgeMoveConflicts` | `age_move_conflicts > 0 and age_move_last_run_success == 1`, `for: 30h`, warning. A file was left on brain because the same name exists on beast; a human resolves it. |
 | brain's or beast's bulk storage volume (`/mnt/mass_storage`) over 85% used | `BulkStorageFilling` | `for: 1h`, warning. Earlier than the generic `HostOutOfDiskSpace` (90%). Needs the relaxed exporter exclude below. |
+| brain's or beast's node-exporter is up but no longer exports `/mnt/mass_storage` | `BulkStorageNotExported` | `for: 1h`, warning. Guards the exporter prerequisite below; per host. |
 
 Things that are easy to get wrong:
 
@@ -596,8 +597,10 @@ Things that are easy to get wrong:
   `/etc/default/prometheus-node-exporter` on both hosts was set to the same
   exclude minus `mnt`, and NFS is dropped by `--collector.filesystem.fs-types-exclude`
   instead (backup alongside as `.bak-20261209`). This is host-side and not in
-  Git; a package update that rewrites the file brings the gap back, and the
-  `node_filesystem_*` series for `/mnt` disappear.
+  Git. The file is `%config(noreplace)` in the `node-exporter` RPM, so an
+  upgrade keeps the edit (the new default lands as `.rpmnew`); a reinstall or
+  hand edit loses it. `BulkStorageNotExported` fires if either host stops
+  exporting the volume.
 
 ## Tempo (traces)
 

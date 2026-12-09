@@ -69,7 +69,7 @@ consistent with its siblings rather than introducing a one-off mechanism.
 Calendar lines are deterministic, not model output. The model used to pull
 `calendar_list_events` itself and filter/label the result; on 2026-11-29 it
 returned only one of two same-titled recurring events in the This-week window
-(the Monday one vanished). Date-window filtering and weekday labelling are
+(the Monday one vanished). Date-window filtering and day grouping are
 exactly the work a weak local model drifts on, so the runner now calls
 calendar-mcp's `list_events` directly (native MCP JSON-RPC, same transport
 as memory_mcp_client.py), keeps the events in the window, formats each line,
@@ -149,11 +149,10 @@ _NARRATION_RE = re.compile(
     re.IGNORECASE,
 )
 
-def _week_label(today, d):
-    """This-week label for date d: the bare weekday name, or "next <Weekday>"
-    for a day a week out that shares today's weekday name (Sunday briefs)."""
-    name = d.strftime("%A")
-    return "next " + name if (d - today).days >= 7 else name
+def _day_heading(d):
+    """This-week day heading, e.g. "Thursday, Dec 10". The date keeps a
+    Sunday brief's last day (the coming Sunday) unambiguous."""
+    return "%s, %s %d" % (d.strftime("%A"), d.strftime("%b"), d.day)
 
 
 _SECTION_RE = re.compile(r"^\s*#{1,6}\s*(.+?)\s*$")
@@ -266,7 +265,7 @@ def _event_item(ev):
 
 
 def calendar_lines(events, today, window_end):
-    """Split events into Today lines and This-week (date, line) pairs. Every
+    """Split events into Today lines and This-week (date, item) pairs. Every
     event in the window is kept: same-titled events on different days are
     different sessions, so nothing is merged."""
     today_lines, week = [], []
@@ -279,7 +278,7 @@ def calendar_lines(events, today, window_end):
         if d == today:
             today_lines.append("%s — %s" % (hhmm or "all day", _event_item(ev)))
         elif today < d <= window_end:
-            week.append((d, "%s — %s" % (_week_label(today, d), _event_item(ev))))
+            week.append((d, _event_item(ev)))
     return today_lines, week
 
 
@@ -301,10 +300,12 @@ def _section_name(heading):
 def build_brief(today_tasks, week_tasks, today_cal, week_cal, footer,
                 fell_back=False, todos_ok=True, cal_ok=True):
     """Assemble the brief from the runner's own lines plus the model's footer.
-    Today: task lines, then today's calendar events. This week: task and
-    calendar lines merged by date, tasks before events on the same day, the
-    section left out when empty. Every line is a bullet so the email's
-    markdown renderer never folds two lines into one paragraph."""
+    Today: task lines, then today's calendar events. This week: one bold
+    day heading per date that has anything, its task bullets before its
+    calendar bullets; the section is left out when empty. Day headings are
+    bold lines, not `####`: notify-mcp renders only `#`-`###` as headings.
+    Every item is a bullet so the email's markdown renderer never folds two
+    lines into one paragraph."""
     today = []
     if not todos_ok:
         today.append(_CANNED_TODOS_UNREACHABLE)
@@ -322,7 +323,13 @@ def build_brief(today_tasks, week_tasks, today_cal, week_cal, footer,
     week = sorted([(d, 0, i, ln) for i, (d, ln) in enumerate(week_tasks)]
                   + [(d, 1, i, ln) for i, (d, ln) in enumerate(week_cal)])
     if week:
-        parts.append("### This week\n" + "\n".join("- " + ln for _, _, _, ln in week))
+        days = []
+        for d, _, _, ln in week:
+            if not days or days[-1][0] != d:
+                days.append((d, []))
+            days[-1][1].append("- " + ln)
+        parts.append("### This week\n" + "\n\n".join(
+            "**%s**\n%s" % (_day_heading(d), "\n".join(items)) for d, items in days))
     if footer and footer.strip():
         parts.append(footer.strip())
     return "\n\n".join(parts)
@@ -414,7 +421,7 @@ def _rank(task):
 
 
 def todo_lines(tasks, today, window_end, cap=FALLBACK_CAP):
-    """Split the open tasks into Today lines and This-week (date, line)
+    """Split the open tasks into Today lines and This-week (date, item)
     pairs. Today holds every task due today or overdue (never cut). Only when
     there are none does it fall back to the top `cap` open tasks not already
     under This week. Returns (today_lines, week_pairs, fell_back)."""
@@ -428,7 +435,7 @@ def todo_lines(tasks, today, window_end, cap=FALLBACK_CAP):
             week.append(t)
         else:
             rest.append(t)
-    week_pairs = [(_task_due(t), "%s — %s" % (_week_label(today, _task_due(t)), _task_item(t)))
+    week_pairs = [(_task_due(t), _task_item(t))
                   for t in sorted(week, key=lambda t: (_task_due(t), _rank(t)))]
     if due_now:
         lines = ["%s — %s" % ("today" if _task_due(t) == today else "overdue", _task_item(t))
@@ -546,8 +553,8 @@ def main():
     # "This week" runs TOMORROW through Sunday: anything dated today is
     # Today-only, and the week ends where the calendar week does (a Monday
     # brief covers Tue-Sun). A Sunday brief would otherwise have an empty
-    # week, so it covers the coming Mon-Sun instead; that window's last day
-    # shares today's weekday, hence the "next Sunday" label.
+    # week, so it covers the coming Mon-Sun instead; each day heading carries
+    # its date, so that window's last day reads as the coming Sunday.
     window_end = today + datetime.timedelta(days=(6 - today.weekday()) or 7)
     date_context = (
         "Today's actual date is %s (America/New_York). Do NOT assume, guess, "

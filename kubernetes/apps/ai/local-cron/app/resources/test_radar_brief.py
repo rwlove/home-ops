@@ -32,8 +32,8 @@ class CalendarLines(unittest.TestCase):
         today, week = rb.calendar_lines(EVENTS, SUN, SUN_END)
         self.assertEqual(today, [])
         self.assertEqual([d for d, _ in week], [datetime.date(2026, 11, 30), datetime.date(2026, 12, 4)])
-        self.assertEqual(week[0][1], "Monday — Standing appointment (12:00 PM) · calendar · crusher")
-        self.assertEqual(week[1][1], "Friday — Standing appointment (12:00 PM) · calendar · crusher")
+        self.assertEqual(week[0][1], "Standing appointment (12:00 PM) · calendar · crusher")
+        self.assertEqual(week[1][1], "Standing appointment (12:00 PM) · calendar · crusher")
 
     def test_today_event_gets_et_time(self):
         today, week = rb.calendar_lines(EVENTS, datetime.date(2026, 11, 30), SUN_END)
@@ -44,17 +44,18 @@ class CalendarLines(unittest.TestCase):
         # 03:30 UTC Dec 1 is 22:30 ET Nov 30 -> Monday, not Tuesday.
         ev = [{"id": "x", "start": "2026-12-01T03:30:00Z", "persona": "-", "summary": "Late thing"}]
         _, week = rb.calendar_lines(ev, SUN, SUN_END)
-        self.assertEqual(week, [(datetime.date(2026, 11, 30), "Monday — Late thing · calendar")])
+        self.assertEqual(week, [(datetime.date(2026, 11, 30), "Late thing · calendar")])
 
     def test_all_day_and_persona_fallback(self):
         ev = [{"id": "y", "start": "2026-11-29", "persona": "vila", "summary": "Trash night"}]
         today, _ = rb.calendar_lines(ev, SUN, SUN_END)
         self.assertEqual(today, ["all day — Trash night · calendar · vila"])
 
-    def test_sunday_brief_labels_next_sunday(self):
+    def test_sunday_brief_keeps_coming_sunday(self):
         ev = [{"id": "z", "start": "2026-12-06T09:00:00-05:00", "persona": "-", "summary": "X"}]
         _, week = rb.calendar_lines(ev, SUN, SUN_END)
-        self.assertEqual(week[0][1], "next Sunday — X · calendar")
+        self.assertEqual(week, [(datetime.date(2026, 12, 6), "X · calendar")])
+        self.assertEqual(rb._day_heading(week[0][0]), "Sunday, Dec 6")
 
 
 def task(tid, title, due=None, prio=0, labels=(), done=False, done_at=None):
@@ -99,8 +100,8 @@ class TodoLines(unittest.TestCase):
     def test_week_window_and_labels(self):
         _, week, _ = rb.todo_lines(TASKS, WED, WED_END)
         self.assertEqual(week, [
-            (datetime.date(2026, 12, 5), "Saturday — Fix a false alert (P2) · observability-operator"),
-            (datetime.date(2026, 12, 6), "Sunday — Read out a fix (P2) · tarantino"),
+            (datetime.date(2026, 12, 5), "Fix a false alert (P2) · observability-operator"),
+            (datetime.date(2026, 12, 6), "Read out a fix (P2) · tarantino"),
         ])
 
     def test_due_today_leads_with_today(self):
@@ -158,9 +159,14 @@ class BuildBrief(unittest.TestCase):
     def test_1202_brief_shape(self):
         out = self.brief()
         self.assertEqual(self.section(out, "This week"), [
-            "- Friday — Standing appointment (12:00 PM) · calendar · crusher",
-            "- Saturday — Fix a false alert (P2) · observability-operator",
-            "- Sunday — Read out a fix (P2) · tarantino",
+            "**Friday, Dec 4**",
+            "- Standing appointment (12:00 PM) · calendar · crusher",
+            "",
+            "**Saturday, Dec 5**",
+            "- Fix a false alert (P2) · observability-operator",
+            "",
+            "**Sunday, Dec 6**",
+            "- Read out a fix (P2) · tarantino",
         ])
         self.assertEqual(len(self.section(out, "Today")), 5)
         self.assertTrue(out.endswith(self.FOOTER))
@@ -169,17 +175,20 @@ class BuildBrief(unittest.TestCase):
     def test_tasks_before_events_same_day(self):
         ev = [{"id": "e", "start": "2026-12-05T08:00:00-05:00", "persona": "vila", "summary": "Visit"}]
         out = self.brief(events=ev)
-        self.assertEqual(self.section(out, "This week")[:2], [
-            "- Saturday — Fix a false alert (P2) · observability-operator",
-            "- Saturday — Visit · calendar · vila",
+        self.assertEqual(self.section(out, "This week")[:3], [
+            "**Saturday, Dec 5**",
+            "- Fix a false alert (P2) · observability-operator",
+            "- Visit · calendar · vila",
         ])
 
     def test_1129_same_title_events_both_kept(self):
         out = self.brief(today=SUN, end=SUN_END, tasks=[])
-        wk = [ln for ln in self.section(out, "This week") if "Standing" in ln]
-        self.assertEqual(wk, [
-            "- Monday — Standing appointment (12:00 PM) · calendar · crusher",
-            "- Friday — Standing appointment (12:00 PM) · calendar · crusher",
+        self.assertEqual(self.section(out, "This week"), [
+            "**Monday, Nov 30**",
+            "- Standing appointment (12:00 PM) · calendar · crusher",
+            "",
+            "**Friday, Dec 4**",
+            "- Standing appointment (12:00 PM) · calendar · crusher",
         ])
 
     def test_today_events_follow_tasks(self):

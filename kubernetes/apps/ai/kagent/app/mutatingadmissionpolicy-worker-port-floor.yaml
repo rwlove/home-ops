@@ -1,0 +1,76 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/mutatingadmissionpolicy-admissionregistration-v1.json
+# workaround: https://github.com/kagent-dev/substrate/pull/206 — remove when a substrate release carrying it is deployed
+#
+# The Substrate worker runs atunnel on :443 as UID 0 with every capability
+# dropped except the gVisor set, which has no NET_BIND_SERVICE. The bind works
+# only where the runtime lowers net.ipv4.ip_unprivileged_port_start in the pod
+# netns: containerd 2.x does (the Spark), CRI-O does not, so a worker on a
+# CRI-O node crash-loops "listen tcp :443: bind: permission denied"
+# (kagent-dev/kagent#3355). The WorkerPool spec has no securityContext/sysctls
+# field and ate-controller owns the Deployment, so set the sysctl on the worker
+# POD at admission instead. Mutating the Pod (not the Deployment) never fights
+# the controller's apply.
+#
+# Scope: this is a per-pod, network-namespaced "safe" sysctl, not a node-wide
+# CRI-O default_sysctls change. Value 0 matches what containerd gives the Spark
+# pool and what substrate#206 sets; the worker is already root with SYS_ADMIN,
+# so a 443 floor would not be a meaningful boundary.
+#
+# Matched to the CRI-O canary pool ONLY while it is a canary: the Spark pool
+# is the fleet's runtime SPOF and does not need this. Widen the selector when
+# the whole pool moves to amd64 (home-ops#16809).
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: ate-worker-unprivileged-port-floor
+spec:
+  # Ignore: a policy error admits the pod unmutated, which on CRI-O is the
+  # crash-loop we already have, never a blocked pod create elsewhere.
+  failurePolicy: Ignore
+  reinvocationPolicy: Never
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: ai
+    objectSelector:
+      matchExpressions:
+        - key: ate.dev/worker-pool
+          operator: In
+          values: ["kagent-canary-amd64"]
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    # sysctls is an atomic list, so an apply would replace it. Step aside if
+    # the pod already sets any (e.g. a future substrate that sets this itself).
+    - name: no-sysctls-set
+      expression: >-
+        !has(object.spec.securityContext) ||
+        !has(object.spec.securityContext.sysctls)
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          Object{
+            spec: Object.spec{
+              securityContext: Object.spec.securityContext{
+                sysctls: [
+                  Object.spec.securityContext.sysctls{
+                    name: "net.ipv4.ip_unprivileged_port_start",
+                    value: "0"
+                  }
+                ]
+              }
+            }
+          }
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/mutatingadmissionpolicybinding-admissionregistration-v1.json
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: ate-worker-unprivileged-port-floor
+spec:
+  policyName: ate-worker-unprivileged-port-floor

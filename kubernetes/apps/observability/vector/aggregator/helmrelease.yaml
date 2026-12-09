@@ -172,34 +172,15 @@ spec:
               - ports:
                   - port: "6002"
                     protocol: TCP
-          # vector-agent → aggregator on 6000 (kubernetes_source) was
-          # DOCUMENTED as "intra-ns, covered by baseline allow-intra-
-          # namespace" but was NOT actually being allowed — confirmed live
-          # 2026-11-14 via continuous "client error (Connect)" retries on
-          # vector-agent's `kubernetes` + `kube_apiserver_audit` sinks (both
-          # target this port) and zero `namespace`/`app`/`node`-labeled
-          # streams ever reaching Loki (only the world-sourced :6002
-          # journald path, labeled `hostname` only, was getting through).
-          # `allow-intra-namespace` carried a `policy.cilium.io/audit-mode`
-          # annotation, which was suspected of leaving it unenforced. It was
-          # later verified inert (Cilium has no per-policy audit mode; the
-          # baseline policies enforce as ordinary allows) and has been
-          # removed, so the root cause of this gap was not the annotation.
-          # This explicit rule closes the ONE confirmed gap — the Kubernetes
-          # pod-log pipeline. It is kept; whether the baseline
-          # also covers this path was not re-verified. See
-          # project_loki_namespace_label_missing in memory.
-          - fromEndpoints:
-              - matchLabels:
-                  app.kubernetes.io/name: vector-agent
-            toPorts:
-              - ports:
-                  - port: "6000"
-                    protocol: TCP
-                  # Node journals (journald_source on the agent) use the same
-                  # vector->vector protocol on 6002 via the in-cluster Service.
-                  - port: "6002"
-                    protocol: TCP
+          # vector-agent → aggregator (6000 kubernetes_source, 6002 journald)
+          # is intra-namespace and allowed by the baseline allow-intra-
+          # namespace policy (any port, same-namespace identities). Verified
+          # live 2026-12-09: the aggregator endpoints' realized policy holds
+          # an ANY-port ingress entry for the vector-agent identity derived
+          # from allow-intra-namespace. An earlier explicit rule here (added
+          # 2026-11-14 after sink connect errors) was removed as redundant.
+          # The world:6002 rule above is NOT redundant: brain/beast ship
+          # journald from outside the cluster.
           # Prometheus scrape of :8686 covered by allow-monitoring-scrape
           # baseline.
         egress:

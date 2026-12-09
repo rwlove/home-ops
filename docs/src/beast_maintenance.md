@@ -126,7 +126,7 @@ If it answers `ok_to_stop: true`, delete those OSD pods
 they go `Pending` on the cordoned node and the drain proceeds. If it answers
 false, stop and read the PG states instead of forcing anything. The pools use
 the `chassis` failure domain with `beast` as one chassis ; its OSDs are
-the ones worker5-8 carry.
+the ones worker4-7 carry.
 
 ### `kubectl drain` blocked by a Longhorn `instance-manager` PDB
 

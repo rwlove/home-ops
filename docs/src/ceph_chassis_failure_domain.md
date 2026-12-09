@@ -2,7 +2,7 @@
 
 Moves every Rook-Ceph pool from CRUSH failure domain `host` to `chassis`,
 so no placement group keeps more than one copy on the machine that hosts
-the worker5-8 VMs. **Done 2026-12-06**: the data move ran from 16:30 to
+the beast worker VMs (worker5-8 then, worker4-7 after the 2026-12 renames). **Done 2026-12-06**: the data move ran from 16:30 to
 02:16 ET (about 9 h 45 min). Afterwards all 265 PGs were `active+clean`
 and none had more than one copy on `beast`. The procedure below is the
 one that worked, with what was measured along the way.

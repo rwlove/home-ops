@@ -2,8 +2,12 @@
 
 > **This is a retrospective.** Successive upgrades (1.34 → 1.34.7 patch
 > and 1.34 → 1.35 on 2026-05-02/03, then **1.35.4 → 1.36.4 on
-> 2026-08-22**) were all executed against the Phase 3 procedure below;
-> the cluster is now on **v1.36.4** across all 11 nodes. The **next**
+> 2026-08-22**, then 1.36.4 → 1.36.7 on 2026-12-08/09) were all executed
+> against the Phase 3 procedure below; the cluster is now on **v1.36.7**
+> across all 11 nodes. Node names below are as they were at the time of
+> each run: on 2026-12-08/09 the beast VM worker7 became **worker4** and
+> worker8 (the P40 node) became **worker7**, and every node except spark
+> moved to CentOS Stream 10. The **next**
 > minor (1.37) is on HOLD — gated on Cilium 1.21.0 GA (~2027-02), since
 > Cilium 1.20.x never tests against k8s 1.37. Phase 3 (per-node
 > procedure) is the reusable part — apply it verbatim for future minor
@@ -272,7 +276,7 @@ opens with **0 migrations**, no corruption warnings).
 `replica-replenishment-wait-interval` → `600`; resume descheduler; etcd defrag;
 then the deferred Longhorn engine upgrade + old-IM GC.
 
-## State at the start of the upgrade
+## State at the start of the upgrade (2026-05, pre-rename)
 
 | Aspect | Reality |
 |--------|---------|

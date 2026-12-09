@@ -30,15 +30,15 @@ below; nothing was migrated because there was nothing left to migrate.
 
 ## Runtime split matters for gpu-operator
 
-- The cluster is mostly CRI-O on CentOS Stream 9; Spark is the lone
-  containerd outlier.
+- Every node except Spark runs CRI-O on CentOS Stream 10; Spark is the
+  lone containerd (Ubuntu) outlier.
 - gpu-operator's `container-toolkit` DaemonSet is containerd-only.
 - PR #11760 installed a `NodeFeatureRule` that auto-labels CRI-O nodes
   (`OS ID = centos/fedora/rhel`) with
   `nvidia.com/gpu.deploy.container-toolkit=false`, skipping the
   toolkit DS on those nodes.
-- When the OS migration completes (everything on Ubuntu/containerd),
-  the NFD rule flips off naturally — no manual cleanup.
+- The CRI-O nodes are staying on CentOS Stream (the 2026-12 migration
+  went CS9 → CS10, not to Ubuntu), so the rule is permanent.
 
 ## DCGM counters on GB10
 

@@ -16,9 +16,9 @@ step.
   (`kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph …`).
   If it is down, use a mon pod — see `storage_operations.md` →
   *Ceph CLI — the toolbox* for the mon-pod recipe.
-- **Failure domain.** Moving from CRUSH `host` to `chassis`, because
-  worker5-8 are VMs on one physical machine. Check `ceph osd tree` for
-  the current state, and `ceph_chassis_failure_domain.md` for the plan.
+- **Failure domain.** CRUSH `chassis` (since 2026-12-06), because
+  worker4-7 are VMs on one physical machine. Check `ceph osd tree` for
+  the current state, and `ceph_chassis_failure_domain.md` for the history.
 
 ## Tier 1 — Single OSD loss
 

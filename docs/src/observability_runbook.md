@@ -511,7 +511,7 @@ Longhorn volume raised nothing. What watches what:
 | CPU machine check / fatal hardware error record | `HostMachineCheckException` | Loki ruler (kernel, mcelog) | critical, Pushover |
 | Host NVMe controller reset, timeout, removal | `HostNvmeControllerError` | Loki ruler | warning, Pushover |
 | A host's journal stopped reaching Loki (the rules above go blind for it) | `HostJournalNotShipped` | Loki ruler, per-host static list, 1h window | warning, Pushover |
-| NVMe controller fault inside a worker VM (worker5-8 passthrough drives) | `NodeNvmeControllerFault` | node-problem-detector condition | warning, email (latched) |
+| NVMe controller fault inside a worker VM (worker4-7 passthrough drives) | `NodeNvmeControllerFault` | node-problem-detector condition | warning, email (latched) |
 | Uncorrectable ECC memory error | `HostEdacUncorrectableErrors` | node-exporter EDAC | critical, Pushover |
 | iDRAC component critical or nonCritical, redundancy lost | `DellIdracComponentCritical`, `DellIdracComponentNonCritical`, `DellIdracRedundancyLost` | snmp-exporter | critical or warning |
 | NVMe SMART disappears (drive off the bus) | `SmartDeviceDisappeared` | smartctl-exporter, serial-aware | warning |
@@ -538,7 +538,7 @@ Things that are easy to get wrong:
 - **Loki sees every host's journal.** The k8s nodes ship through the
   vector-agent DaemonSet, the three non-k8s hosts through their own host
   Vector ([Journal shipping](#journal-shipping-to-loki)). `NodeNvmeControllerFault`
-  (a node-problem-detector condition for the worker5-8 passthrough drives) is
+  (a node-problem-detector condition for the worker4-7 passthrough drives) is
   still useful: it latches until the NPD pod restarts or the node reboots, so it
   routes to email like `NodeXfsShutdown`. Clear it with
   `kubectl -n kube-system rollout restart ds/node-problem-detector` after

@@ -1,0 +1,49 @@
+# promtool unit tests for prometheusrule.yaml (FrigateUnauthorizedEgressAttempt).
+# Not a Kubernetes manifest: deliberately absent from kustomization.yaml.
+#
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+# Locally, from the repo root (needs yq + docker or podman):
+#
+#   tools/test-prometheusrules.sh kubernetes/apps/home/frigate
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Frigate is rescheduled from w1 to w3 at t=20m and keeps getting denied
+  # egress: the alert follows the pod (labelled with the new node) and does not
+  # depend on w1. An unrelated home pod (emqx-1) with steady denied egress, a
+  # UDP drop, and an in-cluster destination (destination_namespace set) all
+  # stay silent.
+  - interval: 1m
+    input_series:
+      - series: 'hubble_drop_total{source_namespace="home",source_pod="frigate-0",destination_namespace="",protocol="TCP",reason="POLICY_DENIED",node="w1"}'
+        values: "0+60x20 _x40"
+      - series: 'hubble_drop_total{source_namespace="home",source_pod="frigate-0",destination_namespace="",protocol="TCP",reason="POLICY_DENIED",node="w3"}'
+        values: "_x21 0+60x39"
+      - series: 'hubble_drop_total{source_namespace="home",source_pod="emqx-1",destination_namespace="",protocol="TCP",reason="POLICY_DENIED",node="w1"}'
+        values: "0+60x60"
+      - series: 'hubble_drop_total{source_namespace="home",source_pod="frigate-0",destination_namespace="",protocol="UDP",reason="POLICY_DENIED",node="w1"}'
+        values: "0+60x60"
+      - series: 'hubble_drop_total{source_namespace="home",source_pod="frigate-0",destination_namespace="media",protocol="TCP",reason="POLICY_DENIED",node="w1"}'
+        values: "0+60x60"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: FrigateUnauthorizedEgressAttempt
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: FrigateUnauthorizedEgressAttempt
+        exp_alerts:
+          - exp_labels: {severity: warning, node: w1, source_pod: frigate-0}
+            exp_annotations:
+              summary: "Frigate pod frigate-0 on w1 attempted policy-denied TCP egress to world"
+              description: "frigate-0 tried a TCP connection that Cilium\ndenied at the egress policy. Most likely candidate is Frigate\nprobing an unauthorized destination, the same shape as the\n2026-05-21 22:10 UTC burst to wled-bush. Pull Hubble flows on\nthe cilium agent for w1 within ~30s to capture\nthe destination before the ring buffer rotates: `kubectl -n\nkube-system exec ds/cilium -c cilium-agent -- hubble observe\n--since 5m --from-pod home/frigate-0 --verdict\nDROPPED`. Save the output before responding.\n"
+      - eval_time: 50m
+        alertname: FrigateUnauthorizedEgressAttempt
+        exp_alerts:
+          - exp_labels: {severity: warning, node: w3, source_pod: frigate-0}
+            exp_annotations:
+              summary: "Frigate pod frigate-0 on w3 attempted policy-denied TCP egress to world"
+              description: "frigate-0 tried a TCP connection that Cilium\ndenied at the egress policy. Most likely candidate is Frigate\nprobing an unauthorized destination, the same shape as the\n2026-05-21 22:10 UTC burst to wled-bush. Pull Hubble flows on\nthe cilium agent for w3 within ~30s to capture\nthe destination before the ring buffer rotates: `kubectl -n\nkube-system exec ds/cilium -c cilium-agent -- hubble observe\n--since 5m --from-pod home/frigate-0 --verdict\nDROPPED`. Save the output before responding.\n"

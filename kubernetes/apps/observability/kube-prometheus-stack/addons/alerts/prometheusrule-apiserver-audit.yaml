@@ -1,0 +1,34 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: apiserver-audit-rules
+spec:
+  groups:
+    - name: apiserver-audit.rules
+      rules:
+        # The audit log died silently on 2026-08-22, when a kubeadm upgrade
+        # re-rendered the apiserver manifest without the audit flags, and
+        # stayed dead until 2026-12-09 (docs/src/apiserver_audit_logging.md).
+        # apiserver_audit_event_total counts events the policy keeps, so a
+        # flat counter means auditing is off on that apiserver. 6h, not 1h: an
+        # apiserver that just restarted holds few long-lived connections and
+        # can go 5m+ with no audited write (master2 at ~190 events/h on
+        # 2026-12-09). Backtest: 0 on every apiserver for the whole outage,
+        # non-zero on all three since the rollout.
+        - alert: KubeApiserverAuditLogSilent
+          expr: |
+            sum by (instance) (rate(apiserver_audit_event_total{job="apiserver"}[6h])) == 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Apiserver {{ $labels.instance }} has written no audit events for 6h"
+            description: >-
+              Audit logging is probably off on this apiserver, so changes it
+              serves can't be attributed. Check the static manifest on that
+              control-plane node for the --audit-* flags and the audit-policy /
+              audit-log volumes. If they're missing, the manifest was rendered
+              from a kubeadm-config ConfigMap without them: re-apply per
+              docs/src/apiserver_audit_logging.md.

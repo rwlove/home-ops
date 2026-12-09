@@ -108,3 +108,10 @@ ssh root@masterN.${SECRET_DOMAIN} 'tail -n 2 /var/log/kubernetes/audit.log'
 
 Then in Loki, `count_over_time({app="kube-apiserver-audit"}[5m])` by
 `node` should be non-zero for the VIP holder at least.
+
+`KubeApiserverAuditLogSilent` (warning) fires when an apiserver's
+`apiserver_audit_event_total` hasn't moved for 6h. That is the regression
+that went unnoticed from 2026-08-22 to 2026-12-09: a manifest re-render
+without the audit flags. The window is long because an apiserver that just
+restarted holds few connections and can go minutes without an audited
+write.

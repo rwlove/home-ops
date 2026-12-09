@@ -142,9 +142,10 @@ persona):
 triage watchers) passes subject and body through `resources/scrub.py` after the
 finding gate: RFC1918 IPv4 addresses become `<internal-ip>` and internal FQDNs
 (`*.cluster.local`, `*.svc`, `*.local`, `*.lan`, `*.internal`, `*.home.arpa`, plus
-`SCRUB_DOMAINS` from `${SECRET_DOMAIN}`) become `<host>`. Only the count is
-logged. Other senders (digests, doers) have their own send paths and are not
-covered. Tests: `cd resources && PYTHONPATH=. python3 -m unittest test_scrub`.
+`SCRUB_DOMAINS` from `${SECRET_DOMAIN}`) are cut to their short host name
+(`brain.<domain>:9100` → `brain:9100`), so the domain stays private but the
+finding still names the host. Only the count is logged. Other senders
+(digests, doers) have their own send paths and are not covered. Tests: `cd resources && PYTHONPATH=. python3 -m unittest test_scrub`.
 
 **Single-paragraph findings.** `triage_run.is_empty_finding` keeps an unmarked
 (no bullet/bold-lead/heading) PROBLEM body, including text on the tag line, when

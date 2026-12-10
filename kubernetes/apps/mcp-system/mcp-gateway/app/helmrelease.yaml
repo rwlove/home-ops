@@ -10,6 +10,61 @@ spec:
     name: mcp-gateway
   interval: 30m
 
+  # Least-privilege controller RBAC. The chart renders one unconditional
+  # ClusterRole that grants cluster-wide create/update/delete on Deployments,
+  # Secrets, ServiceAccounts, Services, NetworkPolicies, EnvoyFilters and
+  # HTTPRoutes, which is cluster-admin in practice. The chart has no value to
+  # scope it, so this patch cuts the ClusterRole down to the reads the
+  # controller-runtime cache needs (its informers are cluster-wide, label
+  # selected, so list/watch must stay cluster-scoped). Every write moves to
+  # the namespaced Role in rbac-controller.yaml, bound in mcp-system only,
+  # which is where all MCP CRs, the Gateway and the managed broker objects
+  # live (checked against the apiserver audit log: every controller write
+  # targets mcp-system).
+  # TODO(upstream): no Kuadrant/mcp-gateway issue exists yet for a namespaced
+  # RBAC/cache option in the chart; convert this to a `# workaround:` line
+  # with its URL once one is filed (filing is Rob-gated).
+  postRenderers:
+    - kustomize:
+        patches:
+          - patch: |-
+              - op: replace
+                path: /rules
+                value:
+                  - apiGroups: [""]
+                    resources: ["namespaces"]
+                    verbs: ["get"]
+                  - apiGroups: [""]
+                    resources: ["secrets", "serviceaccounts", "services"]
+                    verbs: ["get", "list", "watch"]
+                  - apiGroups: ["apiextensions.k8s.io"]
+                    resources: ["customresourcedefinitions"]
+                    verbs: ["get", "list", "watch"]
+                  - apiGroups: ["apps"]
+                    resources: ["deployments"]
+                    verbs: ["get", "list", "watch"]
+                  - apiGroups: ["gateway.networking.k8s.io"]
+                    resources: ["gateways", "httproutes"]
+                    verbs: ["get", "list", "watch"]
+                  - apiGroups: ["gateway.networking.k8s.io"]
+                    resources: ["referencegrants"]
+                    verbs: ["list", "watch"]
+                  - apiGroups: ["mcp.kuadrant.io"]
+                    resources:
+                      - mcpgatewayextensions
+                      - mcpserverregistrations
+                      - mcpvirtualservers
+                    verbs: ["get", "list", "watch"]
+                  - apiGroups: ["networking.istio.io"]
+                    resources: ["envoyfilters"]
+                    verbs: ["get", "list", "watch"]
+                  - apiGroups: ["networking.k8s.io"]
+                    resources: ["networkpolicies"]
+                    verbs: ["get", "list", "watch"]
+            target:
+              kind: ClusterRole
+              name: mcp-gateway-controller
+
   values:
     # Default values for mcp-gateway.
     # This is a YAML-formatted file.

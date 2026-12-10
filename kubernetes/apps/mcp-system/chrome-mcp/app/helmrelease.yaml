@@ -129,12 +129,31 @@ spec:
         enableDefaultDeny:
           egress: false
           ingress: false
+        # A browser driven by model output is the pod most likely to be
+        # pointed somewhere it shouldn't. The namespace's allow-intra-namespace
+        # policy would let it open connections to every other MCP backend
+        # (each holding its own app credentials), so deny that outright (deny
+        # beats any allow). Replies to mcp-gateway's inbound calls are
+        # conntrack return traffic and are not affected.
+        egressDeny:
+          - toEndpoints:
+              - matchLabels:
+                  io.kubernetes.pod.namespace: mcp-system
         egress:
           # True-external HTTPS — Chromium hits public sites (example.com)
           # AND traverses the Cloudflared tunnel back to the cluster for
-          # apps whose public DNS doesn't resolve to a LAN address.
-          - toEntities:
-              - world
+          # apps whose public DNS doesn't resolve to a LAN address. Public
+          # space only: the `world` entity also covers the LAN, which would
+          # let the browser reach device and management UIs on :443.
+          # Internal apps come in through the envoy rule below.
+          - toCIDRSet:
+              - cidr: 0.0.0.0/0
+                except:
+                  - 10.0.0.0/8
+                  - 100.64.0.0/10
+                  - 169.254.0.0/16
+                  - 172.16.0.0/12
+                  - 192.168.0.0/16
             toPorts:
               - ports:
                   - port: "443"

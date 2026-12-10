@@ -14,19 +14,33 @@ spec:
     egress: false
     ingress: false
   ingress:
-    # 400+ LAN devices publish MQTT to this broker via the LoadBalancer
-    # VIP (SVC_EMQX_ADDR). Devices originate from the LAN (host /
-    # remote-node identities after kube-proxy/LB SNAT) and from the
-    # public Internet (world) in the ESPHome over-VPN case. The
-    # dashboard (18083) is also fronted by an internal HTTPRoute via
-    # envoy on the headless service.
+    # LAN / IoT MQTT clients reach the broker via the LoadBalancer VIP
+    # (SVC_EMQX_ADDR). The bulk of the smart home (Zigbee, Z-Wave, HA) does
+    # NOT use this path: zigbee2mqtt, zwave-js-ui and HA are pods, admitted
+    # by the endpoint rules below / allow-intra-namespace. The VIP path
+    # carries only the few Wi-Fi devices that speak MQTT themselves.
     #
-    # MQTT (1883), MQTT-TLS (8883), MQTT-WS (8083), MQTT-WSS (8084),
-    # dashboard (18083).
-    - fromEntities:
-        - world
-        - host
-        - remote-node
+    # Source IP, verified live 2026-12-10 (emqx `clients list` peernames +
+    # Cilium conntrack on every emqx node): Cilium preserves the client IP
+    # (kube-proxy replacement, DSR, native routing), but the gateway
+    # masquerades everything it forwards into the LAN zone, so every routed
+    # client (trusted LAN and IoT VLAN alike) arrives as the gateway's LAN
+    # address, inside 192.168.0.0/16. 10.10.20.0/24 (IoT VLAN, the only
+    # VLAN the gateway's iot-policy forwards to this VIP) is listed so
+    # this rule keeps working if the gateway ever stops masquerading IoT.
+    # The VPN never presents its own range: wg-easy masquerades peers to
+    # its pod IP, so VPN clients are the wg-easy identity, not admitted
+    # here (and were not admitted by the old world/host/remote-node rule
+    # either).
+    #
+    # host / remote-node (kubelet probes) are covered by the baseline
+    # allow-host-probes policy. The dashboard (18083) is deliberately not
+    # LB-facing: it is served via the internal HTTPRoute (envoy rule below).
+    #
+    # MQTT (1883), MQTT-TLS (8883), MQTT-WS (8083), MQTT-WSS (8084).
+    - fromCIDR:
+        - 192.168.0.0/16
+        - 10.10.20.0/24
       toPorts:
         - ports:
             - port: "1883"
@@ -36,8 +50,6 @@ spec:
             - port: "8083"
               protocol: TCP
             - port: "8084"
-              protocol: TCP
-            - port: "18083"
               protocol: TCP
     # Internal HTTPRoute dashboard ingress (envoy → emqx-headless:18083).
     - fromEndpoints:

@@ -15,9 +15,9 @@ Three check types:
   Check A -- catalog scan (one tools/list per consumer profile). The prefix-presence sub-check (did a whole backend silently
     vanish from the served catalog -- the single-version
     supportedProtocolVersions regression class, home-ops#15975/#16001) only
-    runs against the 'open-webui' profile, since it is the one profile with
+    runs against the 'unscoped' profile, since it is the one profile with
     no VirtualServer scoping -- every registered backend's prefix MUST
-    appear there. kagent/laptop intentionally curate a subset, so an absent
+    appear there. kagent/laptop/open-webui curate a subset, so an absent
     prefix on those profiles is by design, not a finding. (A former
     schema-dialect sub-check -- flag any pre-2020-12 `$schema` because
     Claude Code dropped such tools, anthropics/claude-code#88882 -- was
@@ -114,7 +114,7 @@ CANARY_FILE = os.environ.get("CANARY_FILE", "/app/canary-tools.yaml")
 AGENT_NAME = "mcp-platform"
 HTTP_TIMEOUT = 15
 INIT_TIMEOUT = 20
-FULL_AGGREGATE_PROFILE = "open-webui"  # the one profile with no VS header
+FULL_AGGREGATE_PROFILE = "unscoped"  # the one profile with no VS header
 CONFIRM_DELAY_S = 5  # wait before the one in-run confirm retry of a failed canary
 # Cap on confirm retries per run: each costs up to ~CONFIRM_DELAY_S + INIT_TIMEOUT
 # + HTTP_TIMEOUT, and a multi-backend outage must still report inside the
@@ -141,6 +141,7 @@ CONSUMER_LABELS = {
     "kagent": "the kagent agents",
     "laptop": "Claude Code on the laptop",
     "open-webui": "Open WebUI chats",
+    "unscoped": "any client using the general route with no virtual server",
 }
 
 
@@ -344,6 +345,37 @@ def vanished_backends(tools, backends):
     """Backends with no tool at all in the full-aggregate catalog."""
     live_names = [t.get("name", "") for t in tools]
     return [b for b in backends if not any(n.startswith(b["prefix"]) for n in live_names)]
+
+
+def virtualserver_fail_open_findings(tool_counts, profiles):
+    """The broker FAILS OPEN on a virtual server it doesn't know: an unknown
+    X-Mcp-Virtualserver value (typo, VS not yet loaded, controller unable to
+    write config) returns the full catalog instead of an error
+    (internal/broker/filtered_tools_handler.go applyVirtualServerFilter). A
+    scoped profile that lists as many tools as the unscoped profile is that
+    failure. Matters most for open-webui, whose scope is its read-only
+    boundary."""
+    full = tool_counts.get(FULL_AGGREGATE_PROFILE)
+    if not full:
+        return []
+    findings = []
+    for p in profiles:
+        vs = p.get("virtualserver")
+        n = tool_counts.get(p["name"])
+        if vs and n is not None and n >= full:
+            findings.append(
+                "%s IS SEEING THE WHOLE TOOL CATALOG\n"
+                "  What's broken: the %s virtual server was not applied, so %s gets every "
+                "federated tool (%d), not its scoped set. The gateway falls back to the full "
+                "catalog when it doesn't know a virtual server.\n"
+                "  Likely cause: the MCPVirtualServer is missing or misnamed, or the controller "
+                "couldn't write the broker config.\n"
+                "  Where to look: kubectl -n mcp-system get mcpvirtualserver %s; "
+                "kubectl -n mcp-system logs deploy/mcp-gateway-controller | grep -i error"
+                % (consumer_label(p["name"]).upper(), vs, consumer_label(p["name"]), n,
+                   vs.split("/")[-1])
+            )
+    return findings
 
 
 def prefix_presence_findings(vanished):
@@ -708,6 +740,7 @@ def main():
     findings = []
     call_failures = {}  # registration -> {tool, consumers, errors}; rendered once per backend
     vanished = []  # backends absent from the full-aggregate catalog (Check A)
+    tool_counts = {}  # profile name -> live tools/list size (Check A)
 
     for profile in profiles:
         session_id, tools, err = mcp_session(token, profile["path"], profile.get("virtualserver"))
@@ -727,6 +760,7 @@ def main():
             continue
 
         log("Check A [%s]: session established, %d tools live" % (profile["name"], len(tools)))
+        tool_counts[profile["name"]] = len(tools)
         if profile["name"] == FULL_AGGREGATE_PROFILE:
             vanished = vanished_backends(tools, backends)
             findings += prefix_presence_findings(vanished)
@@ -735,6 +769,7 @@ def main():
         canary_call_findings(token, profile, tools, backends, call_failures)
         close_session(token, profile["path"], profile.get("virtualserver"), session_id)
 
+    findings += virtualserver_fail_open_findings(tool_counts, profiles)
     findings += render_call_failures(call_failures)
     findings += check_c_kagent_discovery_staleness(vanished)
 

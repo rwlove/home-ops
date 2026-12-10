@@ -71,16 +71,18 @@ spec:
                     -H "Authorization: Bearer $${OPENWEBUI_API_KEY}" \
                     | jq '.TOOL_SERVER_CONNECTIONS // []')
 
-                  # open-webui's ToolServerConnection model REQUIRES a separate
-                  # `path` field and expects `url` to be the origin only (it 422s
-                  # on a url that embeds /mcp with no path). Build the full valid
-                  # shape; GATEWAY_ORIGIN is the scheme+host, path is "/mcp".
-                  ENTRY=$(jq -n --arg url "$${GATEWAY_ORIGIN}" --arg key "$${TOKEN}" '{
-                    url: $url, path: "/mcp", type: "mcp", auth_type: "bearer",
+                  # open-webui's ToolServerConnection model REQUIRES a `path`
+                  # string (it 422s without one), but for type "mcp" the MCP
+                  # client dials `url` exactly and ignores `path` (OpenAPI
+                  # servers only). So `url` is the full endpoint and `path` is
+                  # empty. GATEWAY_URL is the dedicated Open WebUI route, which
+                  # pins the read-only openwebui virtual server server-side.
+                  ENTRY=$(jq -n --arg url "$${GATEWAY_URL}" --arg key "$${TOKEN}" '{
+                    url: $url, path: "", type: "mcp", auth_type: "bearer",
                     forward_cookies: false, headers: null, key: $key,
                     config: {enable: true},
                     info: {id: "lovenet-gateway", name: "Lovenet MCP Gateway",
-                           description: "Aggregated MCP tools (JWT-authenticated via mcp-openwebui client)"}
+                           description: "Read-only MCP tools (openwebui virtual server, mcp-openwebui client)"}
                   }')
 
                   NEW=$(printf '%s' "$${CUR}" | jq --argjson e "$${ENTRY}" \
@@ -97,8 +99,8 @@ spec:
                   value: "https://auth.${SECRET_DOMAIN}/api/oidc/token"
                 - name: OWUI_URL
                   value: "http://open-webui.collab.svc.cluster.local:8080"
-                - name: GATEWAY_ORIGIN
-                  value: "https://mcp.${SECRET_DOMAIN}"
+                - name: GATEWAY_URL
+                  value: "https://mcp.${SECRET_DOMAIN}/openwebui/mcp"
               envFrom:
                 - secretRef:
                     name: open-webui-mcp-authelia-client

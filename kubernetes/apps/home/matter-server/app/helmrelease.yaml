@@ -147,10 +147,16 @@ spec:
               - ports:
                   - port: "5580"
                     protocol: TCP
-          - fromEntities:
-              - world
-              - host
-              - remote-node
+          # LoadBalancer VIP (SVC_MATTER_ADDR) from the trusted LAN only: the
+          # Glance tile opens the bundled dashboard at VIP:5580 from a LAN
+          # browser. 5580 is an unauthenticated control WebSocket, so IoT,
+          # Guest and Security VLANs are deliberately not listed. Routed
+          # clients arrive source-NATed to the gateway's LAN address (inside
+          # 192.168.0.0/16; verified live 2026-12-10, see emqx-allow).
+          # host / remote-node (kubelet probes) are covered by the baseline
+          # allow-host-probes policy.
+          - fromCIDR:
+              - 192.168.0.0/16
             toPorts:
               - ports:
                   - port: "5580"

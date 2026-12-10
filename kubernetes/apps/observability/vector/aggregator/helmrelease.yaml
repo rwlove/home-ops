@@ -162,12 +162,25 @@ spec:
         ingress:
           # External LoadBalancer ingress on port 6002 — non-cluster Linux
           # hosts (brain, beast, security-storage) ship journald to the
-          # aggregator via the Vector binary on the host. These are LAN
-          # hosts, not cluster identities, so the source is `world` from
-          # Cilium's perspective. Limited to port 6002 (vector→vector
-          # protocol, journald sink only).
-          - fromEntities:
-              - world
+          # aggregator via the Vector binary on the host. Limited to port
+          # 6002 (vector→vector protocol, journald sink only) and to the
+          # shippers' addresses (NetBox): brain 192.168.1.1, beast
+          # 192.168.1.23-.27, security-storage 10.10.40.7.
+          #
+          # Verified live 2026-12-10 (Cilium conntrack on both aggregator
+          # nodes): every external connection arrives from 192.168.1.1,
+          # because brain masquerades what it forwards into the LAN zone
+          # (beast and security-storage reach the VIP source-NATed to it).
+          # The beast and security-storage entries keep this working if
+          # that NAT is ever narrowed.
+          - fromCIDR:
+              - 192.168.1.1/32
+              - 192.168.1.23/32
+              - 192.168.1.24/32
+              - 192.168.1.25/32
+              - 192.168.1.26/32
+              - 192.168.1.27/32
+              - 10.10.40.7/32
             toPorts:
               - ports:
                   - port: "6002"
@@ -179,7 +192,7 @@ spec:
           # an ANY-port ingress entry for the vector-agent identity derived
           # from allow-intra-namespace. An earlier explicit rule here (added
           # 2026-11-14 after sink connect errors) was removed as redundant.
-          # The world:6002 rule above is NOT redundant: brain/beast ship
+          # The fromCIDR:6002 rule above is NOT redundant: brain/beast ship
           # journald from outside the cluster.
           # Prometheus scrape of :8686 covered by allow-monitoring-scrape
           # baseline.

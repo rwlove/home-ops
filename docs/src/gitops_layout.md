@@ -92,6 +92,11 @@ once its `path` is gone from Git, every reconcile fails with `kustomization
 path not found` and `FluxReconciliationFailure` fires until it is suspended or
 deleted (av1corrector, #16974).
 
+Deleting a suspended Kustomization does **not** garbage-collect its inventory:
+Flux skips finalization while suspended. List what it owns first
+(`kubectl -n <ns> get ks <name> -o jsonpath='{.status.inventory.entries[*].id}'`),
+delete the Kustomization, then delete those objects by name.
+
 ## Moving a dir between parents
 
 A move changes which parent owns a set of objects. Garbage collection deletes an

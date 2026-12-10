@@ -174,6 +174,14 @@ The Component renders an ObjectStore (`garage-<app>`), a ScheduledBackup
 with the Garage S3 creds). All three reference `${APP}` and resolve via
 the Flux Kustomization's `postBuild.substitute.APP`.
 
+It also patches the `Cluster` with two fleet defaults. Don't set them in
+`cluster.yaml`: `synchronous.podFailureDomainKeys:
+[topology.kubernetes.io/zone]` (zone-aware sync standby) and
+`resourcesUpdateStrategy: inPlace`. The patch `add`s under
+`spec.postgresql.synchronous`, so the `synchronous` stanza in the
+template above is mandatory or the build fails. See
+`docs/src/cnpg_operations.md`.
+
 If you added `service.yaml` for cross-namespace TCP, list it here too
 in alphabetical order:
 

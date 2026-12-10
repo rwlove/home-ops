@@ -198,7 +198,45 @@ spec:
             port: &httpPort 11434
 
     route:
+      # Model-management paths, split off so the internal gateway's default
+      # extAuth gates them while `main` stays open to inference clients via
+      # securitypolicy-public.yaml (which targets only the `ollama` route).
+      # A longer PathPrefix wins over `/` across routes on the same hostname
+      # (Gateway API match precedence).
+      admin:
+        hostnames:
+          - "{{ .Release.Name }}.${SECRET_DOMAIN}"
+        parentRefs:
+          - name: internal
+            namespace: network
+            sectionName: https
+        rules:
+          - backendRefs:
+              - identifier: backend
+                port: *httpPort
+            matches:
+              - path:
+                  type: PathPrefix
+                  value: /api/blobs
+              - path:
+                  type: PathPrefix
+                  value: /api/copy
+              - path:
+                  type: PathPrefix
+                  value: /api/create
+              - path:
+                  type: PathPrefix
+                  value: /api/delete
+              - path:
+                  type: PathPrefix
+                  value: /api/pull
+              - path:
+                  type: PathPrefix
+                  value: /api/push
       main:
+        # Keep the pre-split HTTPRoute name so the route is updated in
+        # place, not deleted and recreated.
+        forceRename: "{{ .Release.Name }}"
         hostnames:
           - "{{ .Release.Name }}.${SECRET_DOMAIN}"
         parentRefs:

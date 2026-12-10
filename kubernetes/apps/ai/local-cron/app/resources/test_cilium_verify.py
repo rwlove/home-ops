@@ -318,6 +318,14 @@ ROUTES_1209 = (
     "nodes receive 13 routes). Propose: human-only — restart the cilium agent "
     "on worker7 or check the brain BGP neighbor config for the peer."
 )
+# 2026-12-09 19:04 ET: same false claim, but "received: 0" in a code span.
+ROUTES_1209_CODESPAN = (
+    "PROBLEM:\n\n"
+    "- **master3 & worker6 BGP route loss**: Both nodes show established BGP "
+    "sessions to the gateway but `received: 0` routes (all other nodes receive "
+    "13). Established \u2260 exchanging routes. Proposed fix: human-only \u2014 "
+    "SSH into the gateway and confirm it's advertising routes to master3/worker6."
+)
 _NODES = ["master%d" % i for i in (1, 2, 3)] + ["worker%d" % i for i in range(1, 9)]
 
 
@@ -346,6 +354,18 @@ class BgpRoutes(unittest.TestCase):
         out = cilium_verify.suppress_false_bgp_routes(body, query=_routes())
         self.assertNotIn("worker7", out)
         self.assertIn("AP offline", out)
+
+    def test_codespan_claim_suppressed(self):
+        self.assertTrue(cilium_verify.is_bgp_routes_claim(ROUTES_1209_CODESPAN))
+        out = cilium_verify.suppress_false_bgp_routes(
+            ROUTES_1209_CODESPAN, query=_routes())
+        self.assertNotIn("master3", out)
+        self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_codespan_real_zero_keeps_body(self):
+        self.assertEqual(cilium_verify.suppress_false_bgp_routes(
+            ROUTES_1209_CODESPAN, query=_routes({"worker6": 0.0})),
+            ROUTES_1209_CODESPAN)
 
     def test_real_zero_keeps_body(self):
         self.assertEqual(cilium_verify.suppress_false_bgp_routes(

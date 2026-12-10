@@ -17,3 +17,19 @@ spec:
           - mcp-gateway
         remoteJWKS:
           uri: "https://auth.${SECRET_DOMAIN}/jwks.json"
+  # Open WebUI's client (sub=mcp-openwebui) is confined to its own route,
+  # /openwebui/mcp, which pins the read-only openwebui virtual server. Refuse
+  # its token here so it can't reach the full catalog by dialing /mcp
+  # without that header. Every other identity is allowed, as before.
+  authorization:
+    defaultAction: Allow
+    rules:
+      - name: deny-openwebui-client
+        action: Deny
+        principal:
+          jwt:
+            provider: authelia
+            claims:
+              - name: sub
+                values:
+                  - mcp-openwebui

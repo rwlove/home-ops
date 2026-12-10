@@ -76,6 +76,13 @@ spec:
         # acknowledged commit is no longer guaranteed to survive a failover.
         # Nothing else surfaces that state. Scoped to primaries
         # (in_recovery == 0): standbys always report 0 observed sync replicas.
+        # Since CNPG 1.31 `observed` counts the standbys attached to the
+        # primary in the sync or quorum state (it used to be the number named
+        # in synchronous_standby_names), so `== 0` still means "no sync
+        # standby" and stays correct. Do NOT compare it to `expected` with
+        # `!=`: quorum replication counts every attached candidate, so
+        # observed > expected on a healthy cluster (26 of 28 primaries on
+        # 2026-12-10). Use `observed < expected` for any such comparison.
         # No `expected > 0` guard: in preferred mode the expected count can
         # shrink to 0 exactly when the standbys are gone, which would mask
         # the condition. for: 30m sits well above a replica restart, a
@@ -91,6 +98,26 @@ spec:
             and on(namespace, pod)
             (cnpg_pg_replication_in_recovery == 0)
           for: 30m
+          labels:
+            severity: warning
+        # CNPG 1.31 detects a replica that replayed WAL past the point where the
+        # current primary's timeline forked (a promoted replica that was not the
+        # most advanced one). The operator fences it, drops its replication slot
+        # and excludes it from read services, election and the failover quorum;
+        # it stays fenced until its PVC is replaced, so this never self-heals.
+        # cnpg_collector_replicas_diverged is the cluster-wide
+        # len(status.divergedInstances), exported identically by EVERY instance
+        # pod (no per-replica label), so collapse to one series per cluster
+        # with max by (namespace, job); job is the per-cluster PodMonitor. It
+        # reads 0 on all 82 live series (2026-12-10). for: 15m rides out a
+        # switchover; a real divergence persists until a human rebuilds it.
+        - alert: CNPGReplicaDiverged
+          annotations:
+            description: Cluster {{ $labels.job }} in {{ $labels.namespace }} has {{ $value }} diverged replica(s), fenced and out of the failover quorum. Rebuild with `kubectl cnpg destroy <cluster> <instance>`; `kubectl cnpg status` names the instance.
+            summary: CNPG replica diverged from the primary's timeline.
+          expr: |-
+            max by (namespace, job) (cnpg_collector_replicas_diverged) > 0
+          for: 15m
           labels:
             severity: warning
         # Fires while archiving is failing now: the last failure is newer

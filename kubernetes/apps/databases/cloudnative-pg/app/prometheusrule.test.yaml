@@ -1,5 +1,6 @@
 ---
-# promtool unit tests for CNPGNoSyncStandby in prometheusrule.yaml. Not a
+# promtool unit tests for CNPGNoSyncStandby and CNPGReplicaDiverged in
+# prometheusrule.yaml. Not a
 # Kubernetes manifest: it is deliberately absent from kustomization.yaml, so
 # Flux never applies it.
 #
@@ -76,3 +77,69 @@ tests:
             exp_annotations:
               description: Primary postgres-x-1 has had no synchronous standby for 30 minutes; commits are async and a failover could lose acknowledged writes.
               summary: CNPG cluster has fallen back to async replication.
+
+  # CNPG 1.31 quorum counting: observed can exceed expected on a healthy
+  # cluster, and `== 0` must not care.
+  - name: observed above expected does not fire
+    interval: 1m
+    input_series:
+      - series: 'cnpg_collector_sync_replicas{namespace="databases", pod="postgres-x-1", value="observed"}'
+        values: "2x60"
+      - series: 'cnpg_collector_sync_replicas{namespace="databases", pod="postgres-x-1", value="expected"}'
+        values: "1x60"
+      - series: 'cnpg_pg_replication_in_recovery{namespace="databases", pod="postgres-x-1"}'
+        values: "0x60"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: CNPGNoSyncStandby
+        exp_alerts: []
+
+  # Every instance pod exports the same cluster-wide count. Healthy: 0.
+  - name: no diverged replica does not fire
+    interval: 1m
+    input_series:
+      - series: 'cnpg_collector_replicas_diverged{namespace="databases", job="databases/postgres-x-metrics", pod="postgres-x-1"}'
+        values: "0x60"
+      - series: 'cnpg_collector_replicas_diverged{namespace="databases", job="databases/postgres-x-metrics", pod="postgres-x-2"}'
+        values: "0x60"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: CNPGReplicaDiverged
+        exp_alerts: []
+
+  # A 10 min blip (e.g. around a switchover) stays under for: 15m.
+  - name: brief divergence does not fire
+    interval: 1m
+    input_series:
+      - series: 'cnpg_collector_replicas_diverged{namespace="databases", job="databases/postgres-x-metrics", pod="postgres-x-1"}'
+        values: "0x10 1x10 0x40"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: CNPGReplicaDiverged
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: CNPGReplicaDiverged
+        exp_alerts: []
+
+  # Sustained divergence reported by both pods collapses to one alert.
+  - name: sustained divergence fires once per cluster
+    interval: 1m
+    input_series:
+      - series: 'cnpg_collector_replicas_diverged{namespace="databases", job="databases/postgres-x-metrics", pod="postgres-x-1"}'
+        values: "0x10 1x60"
+      - series: 'cnpg_collector_replicas_diverged{namespace="databases", job="databases/postgres-x-metrics", pod="postgres-x-2"}'
+        values: "0x10 1x60"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CNPGReplicaDiverged
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: CNPGReplicaDiverged
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: databases
+              job: databases/postgres-x-metrics
+            exp_annotations:
+              description: Cluster databases/postgres-x-metrics in databases has 1 diverged replica(s), fenced and out of the failover quorum. Rebuild with `kubectl cnpg destroy <cluster> <instance>`; `kubectl cnpg status` names the instance.
+              summary: CNPG replica diverged from the primary's timeline.

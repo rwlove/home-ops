@@ -281,3 +281,65 @@ tests:
               summary: Job failed to complete.
               description: Job demo/one-shot failed to complete. Removing failed job after investigation should clear this alert on cluster .
               runbook_url: https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubejobfailed
+
+  # (g) Failure reason is appended to the description when KSM 2.21's
+  # kube_job_status_failure_reason series exists for the Job.
+  - name: standalone failed job description carries the failure reason
+    interval: 1m
+    input_series:
+      - series: 'kube_job_failed{namespace="demo", job_name="one-shot", condition="true", job="kube-state-metrics"}'
+        values: "1x89"
+      - series: 'kube_job_status_failure_reason{namespace="demo", job_name="one-shot", reason="DeadlineExceeded", job="kube-state-metrics"}'
+        values: "1x89"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: KubeJobFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: demo
+              job_name: one-shot
+              condition: "true"
+              job: kube-state-metrics
+            exp_annotations:
+              summary: Job failed to complete.
+              description: "Job demo/one-shot failed to complete. Removing failed job after investigation should clear this alert on cluster . Failure reason: DeadlineExceeded."
+              runbook_url: https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubejobfailed
+
+  # (h) CronJobLastRunFailed names the reason of the cron's LATEST failed Job,
+  # not an older failed one still in history.
+  - name: cron description carries the latest failed job's reason
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_schedule_time{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "2000x89"
+      - series: 'kube_cronjob_status_last_successful_time{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "1000x89"
+      - series: 'kube_cronjob_status_active{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "0x89"
+      - series: 'kube_cronjob_spec_suspend{namespace="demo", cronjob="nightly", job="kube-state-metrics"}'
+        values: "0x89"
+      - series: 'kube_job_owner{namespace="demo", job_name="nightly-1", owner_kind="CronJob", owner_name="nightly", job="kube-state-metrics"}'
+        values: "1x89"
+      - series: 'kube_job_owner{namespace="demo", job_name="nightly-2", owner_kind="CronJob", owner_name="nightly", job="kube-state-metrics"}'
+        values: "1x89"
+      - series: 'kube_job_status_start_time{namespace="demo", job_name="nightly-1", job="kube-state-metrics"}'
+        values: "1500x89"
+      - series: 'kube_job_status_start_time{namespace="demo", job_name="nightly-2", job="kube-state-metrics"}'
+        values: "1900x89"
+      - series: 'kube_job_status_failure_reason{namespace="demo", job_name="nightly-1", reason="DeadlineExceeded", job="kube-state-metrics"}'
+        values: "1x89"
+      - series: 'kube_job_status_failure_reason{namespace="demo", job_name="nightly-2", reason="BackoffLimitExceeded", job="kube-state-metrics"}'
+        values: "1x89"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CronJobLastRunFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: demo
+              cronjob: nightly
+              job: kube-state-metrics
+            exp_annotations:
+              summary: CronJob last run failed.
+              description: "The most recent run of CronJob demo/nightly failed. This clears on the next successful run; no need to delete the failed Job. Failure reason of the latest failed Job: BackoffLimitExceeded."

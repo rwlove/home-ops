@@ -6,9 +6,8 @@ Windmill side of `docs/src/workflow_automation.md`.
 
 ## Activation (Phase 1a — no SSO yet)
 
-Initial deploy uses Windmill's native admin auth. Authelia OIDC SSO via
-oauth2-proxy is deferred to Phase 1b (separate PR) to avoid editing
-the cluster's 24-OIDC-client Authelia config under autonomy.
+Initial deploy used Windmill's native admin auth. Authelia now fronts
+the route via gateway extAuth (Phase 1b below).
 
 ### Bootstrap admin
 
@@ -117,14 +116,12 @@ curl -H "Authorization: Bearer $TOK" \
   http://127.0.0.1:18000/api/settings/global/disable_stats   # → true
 ```
 
-## Phase 1b — Authelia SSO via oauth2-proxy (future)
+## Phase 1b — Authelia SSO (done)
 
-When ready, follow the av1corrector-oauth2-proxy pattern at
-`kubernetes/apps/media/av1corrector-oauth2-proxy/` for the manifest
-shape, plus register a new OIDC client in Authelia's `OIDC_CLIENTS_YAML`
-1P field (`token_endpoint_auth_method: client_secret_post` per memory
-`project_authelia_oauth2_proxy_token_endpoint_auth`). Re-point the
-HTTPRoute at the oauth2-proxy Service instead of `windmill-app:8000`.
+Auth is enforced at the gateway by the extAuth SecurityPolicy
+(`app/securitypolicy.yaml`, #12767), the same pattern khoj and glance
+use. There is no oauth2-proxy hop and no Authelia OIDC client; the
+HTTPRoute points straight at `windmill-app:8000`.
 
 ## Phase 2 — Author 7 workflows
 

@@ -42,13 +42,49 @@ spec:
                         status: [status]
                         type: [type]
                       valueFrom: [lastTransitionTime]
+            # Envoy Gateway SecurityPolicy attachment. A policy whose
+            # targetRef names a route that doesn't exist attaches to
+            # nothing (status.ancestors empty), so the route it was meant
+            # to gate stays open with no error anywhere (the health route
+            # sat ungated this way until #17029). One `created` series per
+            # policy plus one `ancestor_accepted` series per attachment
+            # lets the EnvoyGatewaySecurityPolicyUnattached alert
+            # (envoy-gateway/config/prometheusrule.yaml) find the gap.
+            - groupVersionKind:
+                group: gateway.envoyproxy.io
+                kind: SecurityPolicy
+                version: v1alpha1
+              labelsFromPath:
+                namespace: [metadata, namespace]
+                securitypolicy: [metadata, name]
+              metricNamePrefix: envoy_securitypolicy
+              metrics:
+                - name: created
+                  help: Unix creation timestamp of the SecurityPolicy (one series per policy)
+                  each:
+                    type: Gauge
+                    gauge:
+                      path: [metadata, creationTimestamp]
+                - name: ancestor_accepted
+                  help: 1 if the SecurityPolicy is Accepted on this ancestor, else 0; no series means it attached to nothing
+                  each:
+                    type: Gauge
+                    gauge:
+                      path: [status, ancestors]
+                      labelsFromPath:
+                        ancestor_kind: [ancestorRef, kind]
+                        ancestor_name: [ancestorRef, name]
+                      valueFrom: [conditions, "[type=Accepted]", status]
     prometheus:
       monitor:
         enabled: true
         honorLabels: true
     rbac:
-      # CRSM needs read access to the CNPG Cluster CR (see customResourceState).
+      # CRSM needs read access to each CR it exposes (see customResourceState).
       extraRules:
+        - apiGroups: [gateway.envoyproxy.io]
+          resources: [securitypolicies]
+          verbs: [list, watch]
         - apiGroups: [postgresql.cnpg.io]
           resources: [clusters]
           verbs: [list, watch]

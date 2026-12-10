@@ -1,0 +1,96 @@
+---
+# promtool unit tests for prometheusrule.yaml
+# (EnvoyGatewaySecurityPolicyUnattached). Not a Kubernetes manifest:
+# deliberately absent from kustomization.yaml.
+#
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+# Locally, from the repo root (needs yq + docker or podman):
+#
+#   tools/test-prometheusrules.sh kubernetes/apps/network/envoy-gateway
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Attached and Accepted: nothing fires.
+  - name: attached policy fires nothing
+    interval: 1m
+    input_series:
+      - series: 'envoy_securitypolicy_created{namespace="home", securitypolicy="node-red-extauth"}'
+        values: "1000x180"
+      - series: 'envoy_securitypolicy_ancestor_accepted{namespace="home", securitypolicy="node-red-extauth", ancestor_name="internal"}'
+        values: "1x180"
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: EnvoyGatewaySecurityPolicyUnattached
+        exp_alerts: []
+
+  # targetRef names a route that doesn't exist: no ancestor series at all.
+  # Fires once the gap has held for 1h.
+  - name: policy with no ancestors fires after 1h
+    interval: 1m
+    input_series:
+      - series: 'envoy_securitypolicy_created{namespace="collab", securitypolicy="health-extauth"}'
+        values: "1000x180"
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: EnvoyGatewaySecurityPolicyUnattached
+        exp_alerts: []
+      - eval_time: 2h
+        alertname: EnvoyGatewaySecurityPolicyUnattached
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: collab
+              securitypolicy: health-extauth
+            exp_annotations:
+              summary: An Envoy Gateway SecurityPolicy protects nothing.
+              description: >-
+                SecurityPolicy collab/health-extauth has been attached to no
+                route (or not Accepted) for 1h, so the protection it defines is
+                not applied. Check that its spec.targetRefs name an HTTPRoute
+                that exists in the same namespace (app-template renders route
+                names, often without an -app suffix) and read the policy's
+                status.ancestors.
+
+  # Policy lands one reconcile before its route (attaches after 20m): stays
+  # quiet.
+  - name: route arriving late does not fire
+    interval: 1m
+    input_series:
+      - series: 'envoy_securitypolicy_created{namespace="home", securitypolicy="esphome-extauth"}'
+        values: "1000x180"
+      - series: 'envoy_securitypolicy_ancestor_accepted{namespace="home", securitypolicy="esphome-extauth", ancestor_name="internal"}'
+        values: "_x20 1x160"
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: EnvoyGatewaySecurityPolicyUnattached
+        exp_alerts: []
+
+  # Attached but rejected (Accepted=False): fires after 1h.
+  - name: rejected policy fires after 1h
+    interval: 1m
+    input_series:
+      - series: 'envoy_securitypolicy_created{namespace="home", securitypolicy="zigbee2mqtt-extauth"}'
+        values: "1000x180"
+      - series: 'envoy_securitypolicy_ancestor_accepted{namespace="home", securitypolicy="zigbee2mqtt-extauth", ancestor_name="internal"}'
+        values: "0x180"
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: EnvoyGatewaySecurityPolicyUnattached
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: home
+              securitypolicy: zigbee2mqtt-extauth
+            exp_annotations:
+              summary: An Envoy Gateway SecurityPolicy protects nothing.
+              description: >-
+                SecurityPolicy home/zigbee2mqtt-extauth has been attached to no
+                route (or not Accepted) for 1h, so the protection it defines is
+                not applied. Check that its spec.targetRefs name an HTTPRoute
+                that exists in the same namespace (app-template renders route
+                names, often without an -app suffix) and read the policy's
+                status.ancestors.

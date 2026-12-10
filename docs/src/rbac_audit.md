@@ -245,7 +245,7 @@ So these do not get re-flagged in subsequent audits.
 - `coroot-cluster-agent`, `kube-ops-view`, `goldilocks-dashboard` (read-only on `apps/*`), `silence-operator` — observability with cluster-wide read needs.
 - `vpa-*`, `goldilocks-controller` (with the wildcard-resources caveat in §3.4) — VPA needs cluster-wide workload visibility.
 - `actions-runner-controller` (cluster-scoped CRs in its own apiGroup) — controller manages its own CRDs cluster-wide; the in-namespace workflow-pod Role is the more interesting one (Tier 3).
-- `mcp-gateway-controller` — manages `mcp.kuadrant.io` CRs and Gateway/HTTPRoute resources cluster-wide; scope matches reconciler.
+- `mcp-gateway-controller` — manages `mcp.kuadrant.io` CRs and Gateway/HTTPRoute resources. **Tightened 2026-12-10:** the chart's ClusterRole also granted cluster-wide create/delete on Deployments, Secrets, ServiceAccounts, Services, NetworkPolicies and EnvoyFilters. A Flux postRenderer now cuts the ClusterRole to cluster-wide get/list/watch (the controller-runtime informers are cluster-wide, label-selected), and every write sits in a namespaced Role bound in `mcp-system` only (`mcp-system/mcp-gateway/app/rbac-controller.yaml`). Residual: cluster-wide Secret list/watch stays, because the Secret informer is not namespace-scoped upstream.
 - `glance` — dashboard widget; rule set is narrow (list-only on a small set of cluster-scoped resources).
 
 ## 6. Notes for the next pass

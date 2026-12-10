@@ -1,0 +1,132 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: &app mediacorrector
+spec:
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+  interval: 1h
+  values:
+    controllers:
+      mediacorrector:
+        # Nightly batch re-encode of library video the bedroom Kodi box can't
+        # hardware-decode (AV1, VC-1/WMV, MS-MPEG4, H.264 over 4K30) to HEVC
+        # Main10 at source resolution and frame rate, on the Spark's NVENC.
+        # Each source is deleted only after its HEVC copy passes a full decode
+        # verify; an interrupted run keeps the original and leaves no partial
+        # output. Script + image: rwlove/containers mediacorrector/.
+        #
+        # Deliberately no priorityClassName: like comfyui-spark it runs at the
+        # global default (0), far below ai-gpu-critical, so on the shared
+        # time-sliced GB10 the kubelet evicts this job first under node memory
+        # pressure. An eviction is a SIGTERM: the run stops cleanly and the
+        # next night resumes.
+        pod:
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          # Covers the script's own SIGTERM cleanup: kill ffmpeg, remove the
+          # temp, save the probe/verify caches, release the tree lock.
+          terminationGracePeriodSeconds: 60
+          nodeSelector:
+            nvidia.com/gpu.family: blackwell
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            # The library is group-shared: dirs are gid 1001 (media) with
+            # setgid, so new outputs land in the media group.
+            runAsGroup: 1001
+            supplementalGroups: [1001]
+            # Only the ceph-block cache is chowned; NFS ignores fsGroup.
+            fsGroup: 1001
+            fsGroupChangePolicy: OnRootMismatch
+          tolerations:
+            # Spark is arm64 and GPU-tainted; the image is multi-arch.
+            - key: kubernetes.io/arch
+              operator: Equal
+              value: arm64
+              effect: NoSchedule
+            - key: nvidia.com/gpu
+              operator: Equal
+              value: "true"
+              effect: NoSchedule
+        cronjob:
+          # Manual run: kubectl -n media create job \
+          #   --from=cronjob/mediacorrector mediacorrector-manual
+          suspend: false
+          schedule: "0 23 * * *" # 23:00 Eastern, clear of the 19:00 Longhorn backup window
+          timeZone: America/New_York
+          concurrencyPolicy: Forbid
+          successfulJobsHistory: 1
+          failedJobsHistory: 3
+          # No retry: a failed night is picked up by the next one, and a retry
+          # would restart a fresh 6h window on top of the first.
+          backoffLimit: 0
+          # Well above --max-runtime 6h, so the script's own clean stop (exit 0)
+          # always wins. The deadline also counts time spent Pending, which a
+          # busy Spark can add before the pod starts.
+          activeDeadlineSeconds: 25200 # 7h
+          ttlSecondsAfterFinished: 86400
+        type: cronjob
+        containers:
+          app:
+            image:
+              repository: ghcr.io/rwlove/mediacorrector
+              tag: v0.1.1
+            args:
+              - --apply
+              - --delete-source
+              # Formats only in the log: no file names, paths or sizes.
+              - --redact
+              - --verify-decode
+              - --encoder
+              - hevc_nvenc
+              # cq 20 = VMAF 98.8-99.6 on 4K60 sources; cq 18 measured no better.
+              - --crf
+              - "20"
+              - --max-runtime
+              - 6h
+              - /library
+            env:
+              # Probe/verify/speed caches live on the ceph-block PVC, so a
+              # night only probes files that are new or changed.
+              XDG_CACHE_HOME: /cache
+              # "video" makes the NVIDIA runtime inject libnvidia-encode;
+              # without it hevc_nvenc fails to open.
+              NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+            resources:
+              requests:
+                cpu: 1
+                memory: 1Gi
+                nvidia.com/gpu: 1
+              limits:
+                # The decode-verify software-decodes AV1/VC-1 on every Grace
+                # core it can get; cap it so vLLM/TEI keep CPU headroom.
+                cpu: 6
+                memory: 4Gi
+                nvidia.com/gpu: 1
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: {drop: ["ALL"]}
+              seccompProfile: {type: RuntimeDefault}
+    persistence:
+      cache:
+        type: persistentVolumeClaim
+        accessMode: ReadWriteOnce
+        size: 2Gi
+        storageClass: ceph-block
+        globalMounts:
+          - path: /cache
+      library:
+        existingClaim: mediacorrector-library-pvc
+        globalMounts:
+          - path: /library
+      tmp:
+        type: emptyDir
+        medium: Memory
+        sizeLimit: 64Mi
+        globalMounts:
+          - path: /tmp

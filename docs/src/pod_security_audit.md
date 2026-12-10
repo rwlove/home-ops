@@ -13,7 +13,7 @@ see **Phase 2 follow-up**. That carve-out had its own CNP gap (the cross-namespa
 listener pod left uncovered by default-deny); the fix **SHIPPED (#15716)** —
 `cnp-containers-listener.yaml` (see **Phase 2 follow-up**).
 Owner: home-ops
-Last updated: 2026-11-08
+Last updated: 2026-12-10
 
 ## Rollout status (post-#15666)
 
@@ -21,7 +21,7 @@ Last updated: 2026-11-08
   `external-secrets` (all verified restricted-clean live, every container incl. inits).
 - **`enforce: privileged`** (pinned to document intent — admits every pod, rejects
   nothing; blocks an accidental blanket-restricted from silently rejecting these) —
-  `ai`, `collab`, `home`, `network`, `media`, `storage`, `downloads`, `observability`,
+  `ai`, `home`, `network`, `storage`, `downloads`, `observability`,
   `longhorn-system`, `rook-ceph`, `kube-system`. `vpn` was already enforce-privileged.
   `actions-runner-privileged` joined this tier via #15712 (see **Phase 2
   follow-up**) — unlike the others here, it is a single-purpose carve-out (one
@@ -32,7 +32,11 @@ Last updated: 2026-11-08
   fix is the one that would be down), so this namespace is a deliberate SPOF carve-out
   and stays at warn/audit permanently.
 - **`enforce: baseline`** — `mcp-system`, `selfhosted`, `databases`,
-  `actions-runner-system`, `istio-system`. (`auth`/`external-secrets` moved to
+  `actions-runner-system`, `istio-system`, `media`, `collab`. `media` and `collab`
+  moved from privileged on 2026-12-10 after a server-side dry-run and a scan of every
+  workload template (Deployment/StatefulSet/DaemonSet/CronJob/Job) found no baseline
+  violation; the cap-adding workloads there add only baseline-permitted caps. Their
+  `audit`/`warn` levels are unchanged (baseline and restricted respectively). (`auth`/`external-secrets` moved to
   restricted in Phase 3, #15703.) `mcp-system` (operator-created broker + Istio Envoy
   pod) and `selfhosted` (grocy LinuxServer s6 image) cannot run non-root, so they are
   terminal at baseline. `istio-system` was unblocked by confirming **no `istio-cni`

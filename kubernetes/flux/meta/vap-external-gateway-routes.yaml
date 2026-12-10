@@ -1,0 +1,65 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/validatingadmissionpolicy-admissionregistration-v1.json
+# EXP-4: only the allowlisted routes may attach to the external gateway.
+#
+# The external gateway's https listener accepts routes from every namespace
+# (allowedRoutes.from: All), and a route's own `<name>-public` SecurityPolicy
+# overrides the gateway's default extAuth. Any namespace could therefore
+# publish a route to the internet with no authentication. This policy closes
+# that by naming the exact namespace/name of every route allowed to use the
+# external gateway.
+#
+# Why a policy and not `allowedRoutes.from: Selector`: a namespace selector is
+# namespace-granular (every route in a labelled namespace is then public),
+# while this is route-granular and leaves the listener, and so the data plane,
+# untouched. It only matches routes whose parentRefs name the external
+# gateway, so internal-gateway routes (and their `-public` SecurityPolicies)
+# are never evaluated.
+#
+# Adding an externally exposed app is an explicit edit to this list, reviewed
+# in the same PR as the route.
+#
+# failurePolicy Fail: a CEL error must not silently admit a public route.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: restrict-external-gateway-routes
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["gateway.networking.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["grpcroutes", "httproutes"]
+  variables:
+    - name: ns
+      expression: namespaceObject.metadata.name
+    - name: attachesToExternal
+      expression: >-
+        has(object.spec.parentRefs) && object.spec.parentRefs.exists(p,
+        (!has(p.group) || p.group == "gateway.networking.k8s.io") &&
+        (!has(p.kind) || p.kind == "Gateway") &&
+        p.name == "external" &&
+        (has(p.namespace) ? p.namespace : namespaceObject.metadata.name) == "network")
+  validations:
+    - expression: >-
+        !variables.attachesToExternal ||
+        (has(object.metadata.name) &&
+        (variables.ns + "/" + object.metadata.name) in [
+        "auth/authelia", "collab/obsidian-couchdb", "flux-system/github-webhook",
+        "home/home-assistant", "media/gonic", "media/immich",
+        "network/external", "observability/kromgo", "selfhosted/webhook"])
+      messageExpression: >-
+        "route " + variables.ns + "/" + (has(object.metadata.name) ? object.metadata.name : "?") + " may not attach to the external gateway; add it to restrict-external-gateway-routes after review"
+      reason: Forbidden
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/validatingadmissionpolicybinding-admissionregistration-v1.json
+# Warn + Audit only. Flip to [Deny] once the audit log shows zero violations.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: restrict-external-gateway-routes
+spec:
+  policyName: restrict-external-gateway-routes
+  validationActions: [Warn, Audit]

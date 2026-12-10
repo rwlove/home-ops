@@ -1,0 +1,53 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/validatingadmissionpolicy-admissionregistration-v1.json
+# No new binding to the cluster-admin ClusterRole except for the subjects that
+# hold it today (live 2026-12-10): the system:masters and kubeadm:cluster-admins
+# groups (bootstrap and break-glass), and the Flux controllers that reconcile
+# the cluster (kustomize-controller and helm-controller via flux-operator's
+# cluster-reconciler binding, and flux-operator itself).
+#
+# Matches both ClusterRoleBindings and RoleBindings (a RoleBinding to the
+# cluster-admin ClusterRole grants it inside one namespace). Every subject of a
+# binding to cluster-admin must be on the list.
+#
+# failurePolicy Fail: a CEL error must not silently admit a new admin.
+# Break-glass if it ever breaks: delete the policy with the admin kubeconfig
+# (system:masters is not exempt from admission, but it can delete the policy).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: restrict-cluster-admin-bindings
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["clusterrolebindings", "rolebindings"]
+  validations:
+    - expression: >-
+        !(object.roleRef.kind == "ClusterRole" &&
+        object.roleRef.name == "cluster-admin") ||
+        !has(object.subjects) ||
+        object.subjects.all(s,
+        (s.kind == "Group" &&
+        s.name in ["system:masters", "kubeadm:cluster-admins"]) ||
+        (s.kind == "ServiceAccount" && has(s.namespace) &&
+        s.namespace == "flux-system" &&
+        s.name in ["flux-operator", "helm-controller", "kustomize-controller"]))
+      message: >-
+        binding to cluster-admin is restricted to system:masters,
+        kubeadm:cluster-admins and the flux-system flux-operator, helm-controller
+        and kustomize-controller service accounts; use a narrower role
+      reason: Forbidden
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/validatingadmissionpolicybinding-admissionregistration-v1.json
+# Warn + Audit only. Flip to [Deny] once the audit log shows zero violations.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: restrict-cluster-admin-bindings
+spec:
+  policyName: restrict-cluster-admin-bindings
+  validationActions: [Warn, Audit]

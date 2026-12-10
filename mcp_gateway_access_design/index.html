@@ -2973,14 +2973,18 @@ and <strong>sets</strong> <code>X-Mcp-Virtualserver: mcp-system/openwebui</code>
 client cannot pick a wider virtual server. Its SecurityPolicy
 (<code>mcp-gateway-openwebui-jwt</code>) validates the same Authelia JWT and admits only
 <code>sub=mcp-openwebui</code>, Open WebUI's own client (Decision 2's identity split, open
-question 1). The <code>openwebui</code> MCPVirtualServer is a read-only subset: search,
-time, memory reads, Prometheus and Grafana queries, Home Assistant reads,
-Paperless reads, the music library and NetBox reads. Open WebUI's old direct
+question 1). The <code>openwebui</code> MCPVirtualServer lists only read tools: time,
+memory reads, Prometheus and Grafana metric queries, Home Assistant reads,
+Paperless reads, the music library and NetBox reads. It deliberately has no
+web search, URL fetch or Loki log query: next to private reads, a tool that
+reaches the internet is an exfiltration path for a prompt-injected chat. Open WebUI's old direct
 CNP egress to <code>mcp-system:8080</code> was removed.</p>
 <p><strong>Limit:</strong> a virtual server filters <code>tools/list</code> only. The broker does not
 check it on <code>tools/call</code> (upstream <code>docs/design/security-architecture.md</code>), so
 a client that already knows a tool name outside its set can still call it.
-Per-tool call enforcement is still Decision 2 and is not built. The broker
+Per-tool call enforcement is still Decision 2 and is not built. Open WebUI
+admins can also read the route's bearer token from the tool-server config,
+so treat the token as reaching every tool, writes included. The broker
 also falls back to the full catalog for a virtual server it doesn't know, so
 the mcp-conformance canary flags any scoped profile that lists as many tools
 as the unscoped one.</p>
@@ -3031,7 +3035,7 @@ Envoy).</p>
 wrong by construction, regardless of <code>sectionName</code>.</p>
 <h2 id="consumer-map-as-of-2026-10-01-historical">Consumer map as of 2026-10-01 (historical)<a class="headerlink" href="#consumer-map-as-of-2026-10-01-historical" title="Permanent link">&para;</a></h2>
 <p>Superseded by the status notes at the top. <code>open-webui</code> now uses
-<code>/openwebui/mcp</code> with its own client and the read-only <code>openwebui</code> virtual
+<code>/openwebui/mcp</code> with its own client and the read-tool-only <code>openwebui</code> virtual
 server, and the kagent fleet goes through the gateway.</p>
 <table>
 <thead>

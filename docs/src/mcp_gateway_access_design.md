@@ -20,15 +20,19 @@ its hard constraints carry forward here unchanged.
 > client cannot pick a wider virtual server. Its SecurityPolicy
 > (`mcp-gateway-openwebui-jwt`) validates the same Authelia JWT and admits only
 > `sub=mcp-openwebui`, Open WebUI's own client (Decision 2's identity split, open
-> question 1). The `openwebui` MCPVirtualServer is a read-only subset: search,
-> time, memory reads, Prometheus and Grafana queries, Home Assistant reads,
-> Paperless reads, the music library and NetBox reads. Open WebUI's old direct
+> question 1). The `openwebui` MCPVirtualServer lists only read tools: time,
+> memory reads, Prometheus and Grafana metric queries, Home Assistant reads,
+> Paperless reads, the music library and NetBox reads. It deliberately has no
+> web search, URL fetch or Loki log query: next to private reads, a tool that
+> reaches the internet is an exfiltration path for a prompt-injected chat. Open WebUI's old direct
 > CNP egress to `mcp-system:8080` was removed.
 >
 > **Limit:** a virtual server filters `tools/list` only. The broker does not
 > check it on `tools/call` (upstream `docs/design/security-architecture.md`), so
 > a client that already knows a tool name outside its set can still call it.
-> Per-tool call enforcement is still Decision 2 and is not built. The broker
+> Per-tool call enforcement is still Decision 2 and is not built. Open WebUI
+> admins can also read the route's bearer token from the tool-server config,
+> so treat the token as reaching every tool, writes included. The broker
 > also falls back to the full catalog for a virtual server it doesn't know, so
 > the mcp-conformance canary flags any scoped profile that lists as many tools
 > as the unscoped one.
@@ -82,7 +86,7 @@ wrong by construction, regardless of `sectionName`.
 ## Consumer map as of 2026-10-01 (historical)
 
 Superseded by the status notes at the top. `open-webui` now uses
-`/openwebui/mcp` with its own client and the read-only `openwebui` virtual
+`/openwebui/mcp` with its own client and the read-tool-only `openwebui` virtual
 server, and the kagent fleet goes through the gateway.
 
 | Consumer | Path to tools | Identity / enforcement |

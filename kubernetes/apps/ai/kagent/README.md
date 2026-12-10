@@ -107,6 +107,10 @@ fetch at runtime via tools. The canonical persona source is
 - **Dead-man's switches** (`prometheusrule.yaml`): `KagentFleetTaskActivityStale`
   (operator tool path), `KagentConciergeCronStale` (concierge-agent driver
   CronJobs, two consecutive misses), and `KagentFleetE2EStale` (watchdog).
+  The watchdog fails any probe in which the canary calls a tool besides
+  `k8s_get_available_api_resources` (`stray-tool-call`, counted in
+  `kagent_e2e_stray_tool_calls_total`), because the canary template also binds
+  `notify_notify_rob` and `pr_propose_pr`.
 
 ## Verify before merge
 

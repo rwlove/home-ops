@@ -1,0 +1,25 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.envoyproxy.io/securitypolicy_v1alpha1.json
+#
+# Deliberate PUBLIC exemption from the internal gateway's default extAuth
+# (internal-default-extauth):
+# pump-ingest takes device/phone-app POSTs (an ESPHome scale and an
+# Android health exporter); pump-pwa serves only the PWA manifest and
+# icons, which browsers fetch without cookies. The PUMP UI itself
+# (pump-frontend) keeps its own extAuth policy.
+# With mergeType unset, this most-specific policy fully overrides the
+# gateway-level extAuth for these routes (per the SecurityPolicy CRD).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: pump-public
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: pump-ingest
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: pump-pwa
+  authorization:
+    defaultAction: Allow

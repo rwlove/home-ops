@@ -3,7 +3,13 @@
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: postgres-instances-allow
+  # Renamed from postgres-instances-allow when the ingress half moved to the
+  # per-cluster postgres-<cluster>-consumers policies
+  # (cnp-allow-postgres-consumers.yaml). The rename is deliberate: Flux
+  # creates every new policy first and prunes the old one last, so the old
+  # `fromEntities: cluster` :5432 rule is never removed before its
+  # replacements exist.
+  name: postgres-instances-egress-allow
 spec:
   # Matches every CNPG-managed postgres pod in the namespace
   # (each carries cnpg.io/podRole=instance set by the operator,
@@ -16,23 +22,22 @@ spec:
   enableDefaultDeny:
     egress: false
     ingress: false
-  ingress:
-    # ~25 CNPG clusters serve consumers across home, collab, media, ai,
-    # auth, observability, renovate namespaces. Enumerating every
-    # consumer-side selector per-cluster is extremely fragile — a single
-    # missed allow takes that app's database offline. Use fromEntities:
-    # cluster (any pod, any namespace) → port 5432 to lock down the
-    # cross-cluster boundary without risking missed enumerations.
-    # The default-deny on databases ns still blocks the public internet
-    # and node-host paths from reaching postgres. Tighten to per-consumer
-    # selectors in a follow-up PR once we have hubble flow data showing
-    # the actual edge.
-    - fromEntities:
-        - cluster
-      toPorts:
-        - ports:
-            - port: "5432"
-              protocol: TCP
+  # Ingress :5432 is NOT here. Each CNPG cluster has its own
+  # postgres-<cluster>-consumers policy listing the exact consumer pods
+  # (namespace + app label). Everything else that reaches an instance is
+  # admitted by the namespace baseline, unchanged by that split:
+  #   - intra-namespace (operator status/webhook calls, streaming
+  #     replication + pg_rewind between instances, the plugin-barman-cloud
+  #     sidecar GRPC, recovery/bootstrap jobs, pgadmin): allow-intra-namespace
+  #   - Prometheus scraping the instance metrics port (9187):
+  #     allow-monitoring-scrape
+  #   - kubelet probes (instance manager :8000) and host/remote-node
+  #     traffic: allow-host-probes
+  # To give a NEW app database access: add its pod selector to its
+  # cluster's policy in cnp-allow-postgres-consumers.yaml in the same PR
+  # that points the app at postgres-<cluster>-rw/-ro/-r. A consumer that is
+  # missing there is dropped on :5432 (look for DROPPED verdicts to
+  # databases:5432 in Hubble).
   egress:
     # CNPG instance manager pushes WAL + base backups to Garage via the
     # barman-cloud plugin sidecar. The plugin shells out to barman-cloud

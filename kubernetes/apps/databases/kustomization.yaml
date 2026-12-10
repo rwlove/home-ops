@@ -7,11 +7,11 @@ components:
   - ../../components/network-policy/baseline
   # default-deny re-enabled 2026-05-18 (Phase 2 of re-rollout, after
   # selfhosted PR #11565 + cert-manager PR #11571 validated). databases
-  # uses a label-selector model rather than per-cluster CNPs:
-  # postgres-instances-allow selects all `cnpg.io/podRole: instance` pods
-  # (24 clusters × 3 instances = 72 pods covered by one policy) with
-  # ingress `fromEntities: cluster` :5432 + egress to storage/garage:3900
-  # for Barman backups. plugin-barman-cloud-allow handles operator-side
+  # uses a label-selector model: postgres-instances-egress-allow selects
+  # all `cnpg.io/podRole: instance` pods for egress to storage/garage:3900
+  # (Barman backups), and one postgres-<cluster>-consumers policy per CNPG
+  # cluster admits only that cluster's consumer pods on :5432.
+  # plugin-barman-cloud-allow handles operator-side
   # Garage egress; cloudnative-pg-allow opens 9443 to kube-apiserver for
   # the webhook. baseline (apiserver + DNS + intra-namespace) handles
   # operator egress to k8s API. dragonfly/pgadmin/qdrant each have their

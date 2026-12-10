@@ -1,0 +1,42 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/validatingadmissionpolicy-admissionregistration-v1.json
+# type: LoadBalancer Services only in namespaces that publish one today (live
+# 2026-12-10): databases (Postgres), home (HA, brokers, Matter, ESPHome, SMTP
+# relay), mcp-system (the MCP gateway), media (the media servers), network (the
+# Envoy gateways, DNS, VPN) and observability (the log aggregator).
+# Each LoadBalancer takes a Cilium LB-IPAM address and is advertised over BGP,
+# i.e. it is reachable from the LAN; a new one is a deliberate exposure.
+#
+# failurePolicy Fail: a CEL error must not silently admit a new LAN exposure.
+# A bug here would block Service creates cluster-wide; the break-glass path is
+# to delete the policy.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: restrict-loadbalancer-services
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["services"]
+  validations:
+    - expression: >-
+        !has(object.spec.type) || object.spec.type != "LoadBalancer" ||
+        namespaceObject.metadata.name in ["databases", "home", "mcp-system",
+        "media", "network", "observability"]
+      messageExpression: >-
+        "Service " + (has(object.metadata.name) ? object.metadata.name : "?") + " of type LoadBalancer is not allowed in namespace " + namespaceObject.metadata.name
+      reason: Forbidden
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/validatingadmissionpolicybinding-admissionregistration-v1.json
+# Warn + Audit only. Flip to [Deny] once the audit log shows zero violations.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: restrict-loadbalancer-services
+spec:
+  policyName: restrict-loadbalancer-services
+  validationActions: [Warn, Audit]

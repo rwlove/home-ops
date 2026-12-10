@@ -1,0 +1,114 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/validatingadmissionpolicy-admissionregistration-v1.json
+# Privileged / host-access pods are allowed only in namespaces that need them.
+# Allowlists were derived from the live cluster (2026-12-10) plus the manifests
+# in Git for workloads that are not running right now; see
+# docs/src/admission_guardrails.md for the per-namespace justification.
+#
+# Allowlists (a namespace appears only where a workload there needs the class):
+#   privileged / hostPID / hostIPC : actions-runner-privileged, home,
+#     longhorn-system, network, observability, rook-ceph, storage
+#   hostNetwork                    : network, observability, rook-ceph
+#   hostPath                       : the privileged set + ai, ate-system
+#
+# kube-system and flux-system are excluded from the policy entirely, not
+# merely allowlisted: kube-system runs the CNI, the GPU stack and the etcd
+# jobs (all four classes), and neither may ever be blocked by a policy bug
+# (flux-system is the carve-out from docs/src/pod_security_audit.md).
+#
+# failurePolicy Fail, deliberately. This is a security gate; Ignore would let
+# a CEL error silently admit a privileged pod. The two excluded namespaces
+# above are what lets Flux and the CNI still recover if the policy ever breaks.
+#
+# CREATE of pods, plus UPDATE of pods/ephemeralcontainers (a debug container is
+# the one way to add a privileged container to an existing pod). A pod's spec
+# is otherwise immutable, so ordinary pod UPDATEs are not matched.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: restrict-privileged-workloads
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values:
+            - flux-system
+            - kube-system
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods/ephemeralcontainers"]
+  variables:
+    - name: ns
+      expression: namespaceObject.metadata.name
+    - name: podName
+      expression: >-
+        has(object.metadata.name) ? object.metadata.name :
+        (has(object.metadata.generateName) ? object.metadata.generateName + "*" : "?")
+    - name: anyPrivileged
+      expression: >-
+        object.spec.containers.exists(c, has(c.securityContext) &&
+        has(c.securityContext.privileged) && c.securityContext.privileged) ||
+        (has(object.spec.initContainers) &&
+        object.spec.initContainers.exists(c, has(c.securityContext) &&
+        has(c.securityContext.privileged) && c.securityContext.privileged)) ||
+        (has(object.spec.ephemeralContainers) &&
+        object.spec.ephemeralContainers.exists(c, has(c.securityContext) &&
+        has(c.securityContext.privileged) && c.securityContext.privileged))
+    - name: hostPidIpc
+      expression: >-
+        (has(object.spec.hostPID) && object.spec.hostPID) ||
+        (has(object.spec.hostIPC) && object.spec.hostIPC)
+    - name: hostNet
+      expression: has(object.spec.hostNetwork) && object.spec.hostNetwork
+    - name: hostPathVol
+      expression: >-
+        has(object.spec.volumes) &&
+        object.spec.volumes.exists(v, has(v.hostPath))
+  validations:
+    - expression: >-
+        !variables.anyPrivileged || variables.ns in ["actions-runner-privileged",
+        "home", "longhorn-system", "network", "observability", "rook-ceph",
+        "storage"]
+      messageExpression: >-
+        "privileged container in pod " + variables.podName + " is not allowed in namespace " + variables.ns
+      reason: Forbidden
+    - expression: >-
+        !variables.hostPidIpc || variables.ns in ["actions-runner-privileged",
+        "home", "longhorn-system", "network", "observability", "rook-ceph",
+        "storage"]
+      messageExpression: >-
+        "hostPID/hostIPC in pod " + variables.podName + " is not allowed in namespace " + variables.ns
+      reason: Forbidden
+    - expression: >-
+        !variables.hostNet || variables.ns in ["network", "observability",
+        "rook-ceph"]
+      messageExpression: >-
+        "hostNetwork in pod " + variables.podName + " is not allowed in namespace " + variables.ns
+      reason: Forbidden
+    - expression: >-
+        !variables.hostPathVol || variables.ns in ["actions-runner-privileged",
+        "ai", "ate-system", "home", "longhorn-system", "network",
+        "observability", "rook-ceph", "storage"]
+      messageExpression: >-
+        "hostPath volume in pod " + variables.podName + " is not allowed in namespace " + variables.ns
+      reason: Forbidden
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/validatingadmissionpolicybinding-admissionregistration-v1.json
+# Warn + Audit only. Flip to [Deny] (optionally with Audit) once the audit log
+# shows zero violations; see docs/src/admission_guardrails.md.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: restrict-privileged-workloads
+spec:
+  policyName: restrict-privileged-workloads
+  validationActions: [Warn, Audit]

@@ -38,13 +38,36 @@ spec:
           for: 1m
           labels:
             severity: warning
+        # Measured on the primary, per standby (pg_stat_replication). The
+        # standby-side cnpg_pg_replication_lag it replaces is now() minus the
+        # last replayed commit timestamp whenever receive LSN != replay LSN,
+        # so after a walreceiver reconnect on an idle database it counts wall
+        # clock until the next write. 2026-12-10: atuin "lagged" 4517s with
+        # primary replay lag and slot diff both 0; 3 such firings in 30d.
+        # 30d replay of this expression: 0 firings.
         - alert: PGReplication
           annotations:
-            description: Standby is lagging behind by over 300 seconds (5 minutes)
+            description: Standby {{ $labels.application_name }} of primary {{ $labels.pod }} is over 5 minutes behind on WAL replay.
             summary: The standby is lagging behind the primary
           expr: |-
-            cnpg_pg_replication_lag > 300
+            cnpg_pg_stat_replication_replay_lag_seconds > 300
           for: 10m
+          labels:
+            severity: warning
+        # A standby that is not streaming at all drops out of
+        # pg_stat_replication, so PGReplication above can't see it. 30d
+        # replay: one standby stayed disconnected for a full 10 min once, and
+        # none for 15 min. for: 30m matches CNPGNoSyncStandby and sits well
+        # above a restart, switchover or node drain.
+        - alert: CNPGStandbyDisconnected
+          annotations:
+            description: Standby {{ $labels.pod }} has had no WAL receiver for 30 minutes and is not streaming from the primary.
+            summary: CNPG standby is disconnected from its primary.
+          expr: |-
+            (cnpg_pg_replication_in_recovery == 1)
+            and on(namespace, pod)
+            (cnpg_pg_replication_is_wal_receiver_up == 0)
+          for: 30m
           labels:
             severity: warning
         # Every cluster runs quorum sync replication with dataDurability:

@@ -8,12 +8,17 @@ spec:
   groups:
     # Replacement for the upstream node-exporter NodeDiskIOSaturation
     # alert (disabled in helmrelease.yaml via defaultRules.disabled).
-    # Identical to upstream except security-storage is excluded: that
-    # box's dm-6 (NVMe) steady state is bursty IO-queue saturation from
-    # the Frigate recording write path (measured 2026-06-22: max 21.4
-    # aqu-sq, avg 3.65, 57/286 samples over the threshold of 10), which
-    # is expected for a surveillance recorder, not disk distress. Every
-    # other host/device keeps the upstream rule unchanged.
+    # Identical to upstream except for two exclusions:
+    # - security-storage: that box's dm-6 (NVMe) steady state is bursty
+    #   IO-queue saturation from the Frigate recording write path (measured
+    #   2026-06-22: max 21.4 aqu-sq, avg 3.65, 57/286 samples over the
+    #   threshold of 10), which is expected for a surveillance recorder,
+    #   not disk distress.
+    # - md (software RAID) devices: the md device's own aqu-sq is inflated
+    #   far past its members' (2026-12-10: md0 at 12.5 during a sequential
+    #   bulk copy while its member disks sat 3-5% busy with queue ~0.3; 4
+    #   of the 8 firing episodes in 30d were md0). The dm devices stacked
+    #   on each array and the member disks stay covered.
     - name: node-exporter.node-disk-io
       rules:
         - alert: NodeDiskIOSaturation
@@ -23,7 +28,7 @@ spec:
               This symptom might indicate disk saturation.
             runbook_url: https://runbooks.prometheus-operator.dev/runbooks/node/nodediskiosaturation
             summary: Disk IO queue is high.
-          expr: rate(node_disk_io_time_weighted_seconds_total{device=~"(/dev/)?(mmcblk.p.+|nvme.+|rbd.+|sd.+|vd.+|xvd.+|dm-.+|md.+|dasd.+)",job="node-exporter",instance!~"security-storage.*"}[5m]) > 10
+          expr: rate(node_disk_io_time_weighted_seconds_total{device=~"(/dev/)?(mmcblk.p.+|nvme.+|rbd.+|sd.+|vd.+|xvd.+|dm-.+|dasd.+)",job="node-exporter",instance!~"security-storage.*"}[5m]) > 10
           for: 30m
           labels:
             severity: warning

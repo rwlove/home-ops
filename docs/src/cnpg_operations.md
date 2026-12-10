@@ -126,7 +126,8 @@ cnpg_collector_pg_replication_role{namespace="databases"}
 ```
 
 `cnpg-app-database`-generated alerts already watch this fleet — see
-`PGReplication` (lag > 300s for 10m) and the archiving/backup alerts
+`PGReplication` (primary-side replay lag > 300s for 10m),
+`CNPGStandbyDisconnected` (standby not streaming for 30m) and the archiving/backup alerts
 below in the `cloudnative-pg-rules` `PrometheusRule`
 (`kubernetes/apps/databases/cloudnative-pg/app/prometheusrule.yaml`).
 If Alertmanager hasn't paged, you likely don't have a live incident —

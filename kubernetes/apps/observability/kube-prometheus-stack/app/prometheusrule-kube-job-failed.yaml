@@ -27,7 +27,8 @@ spec:
         #     after 15m of consecutive failed runs.
         - alert: KubeJobFailed
           annotations:
-            description: Job {{ $labels.namespace }}/{{ $labels.job_name }} failed to complete. Removing failed job after investigation should clear this alert on cluster {{ $labels.cluster }}.
+            description: >-
+              Job {{ $labels.namespace }}/{{ $labels.job_name }} failed to complete. Removing failed job after investigation should clear this alert on cluster {{ $labels.cluster }}.{{ with query (printf `max by (reason) (kube_job_status_failure_reason{namespace=%q, job_name=%q})` $labels.namespace $labels.job_name) }} Failure reason: {{ . | first | label "reason" }}.{{ end }}
             runbook_url: https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubejobfailed
             summary: Job failed to complete.
           expr: |
@@ -39,7 +40,17 @@ spec:
         # The most recent finished run of a CronJob failed. Clears on the next
         # successful run (no dependence on Job history).
         #
-        # Inner expression, true while the cron's latest run is terminal-failed:
+        # Both alerts append the Job's failure reason (kube_job_status_failure_reason,
+        # KSM 2.21: BackoffLimitExceeded, DeadlineExceeded, PodFailurePolicy,
+        # MaxFailedIndexesExceeded, FailedIndexes, Other) to the description via
+        # a template query() at fire time. It is deliberately NOT joined into
+        # expr: a join would silence the alert whenever the reason series is
+        # absent (older KSM, a Job with no Failed-condition reason), and a
+        # reason label would split alert identity and grouping. With no reason
+        # series the description is unchanged. For CronJobs the reason comes
+        # from the most recent failed Job of that cron (topk(1) by start time).
+        #
+        # CronJobLastRunFailed inner expression, true while the cron's latest run is terminal-failed:
         #   (a) last_schedule_time > last_successful_time: a run started after
         #       the last success. `active == 0` means no Job is running, so the
         #       run is terminal (a Job keeps active > 0 through its backoff
@@ -58,7 +69,8 @@ spec:
         # next successful run by up to 10m.
         - alert: CronJobLastRunFailed
           annotations:
-            description: The most recent run of CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} failed. This clears on the next successful run; no need to delete the failed Job.
+            description: >-
+              The most recent run of CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} failed. This clears on the next successful run; no need to delete the failed Job.{{ with query (printf `topk(1, (kube_job_status_failure_reason * on (namespace, job_name) group_left () kube_job_owner{owner_kind="CronJob", namespace=%q, owner_name=%q}) * on (namespace, job_name) group_left () kube_job_status_start_time)` $labels.namespace $labels.cronjob) }} Failure reason of the latest failed Job: {{ . | first | label "reason" }}.{{ end }}
             summary: CronJob last run failed.
           expr: |
             max_over_time(

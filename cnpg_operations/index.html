@@ -1484,6 +1484,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Synchronous replication (self-healing mode)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#zone-aware-standby-selection-cnpg-131" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Zone-aware standby selection (CNPG 1.31)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -1613,6 +1630,17 @@
     <span class="md-ellipsis">
       
         Extra login roles — spec.managed.roles + hand-applied GRANTs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#resizing-cpu--memory-in-place-cnpg-131" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Resizing CPU / memory (in place, CNPG 1.31)
       
     </span>
   </a>
@@ -2881,6 +2909,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Synchronous replication (self-healing mode)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#zone-aware-standby-selection-cnpg-131" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Zone-aware standby selection (CNPG 1.31)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -3010,6 +3055,17 @@
     <span class="md-ellipsis">
       
         Extra login roles — spec.managed.roles + hand-applied GRANTs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#resizing-cpu--memory-in-place-cnpg-131" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Resizing CPU / memory (in place, CNPG 1.31)
       
     </span>
   </a>
@@ -3278,6 +3334,38 @@ reloads the config, it does not restart pods or switch over. The
 instance-manager rewrites it on its own whenever a standby goes
 unhealthy/healthy, so <code>SHOW synchronous_standby_names;</code> on the primary
 reflects live replica health, not a static string.</p>
+<h4 id="zone-aware-standby-selection-cnpg-131">Zone-aware standby selection (CNPG 1.31)<a class="headerlink" href="#zone-aware-standby-selection-cnpg-131" title="Permanent link">&para;</a></h4>
+<p>The shared <code>components/cnpg-app-database</code> Component patches every
+<code>Cluster</code> with <code>synchronous.podFailureDomainKeys:
+[topology.kubernetes.io/zone]</code>. The zone label is the physical chassis:
+every bare-metal node is its own zone, and the four worker VMs on the big
+storage host share one. Kubernetes 1.35+ copies the node's zone label onto
+each pod when it is bound, so the operator reads it from the instance pods
+and never consults the Node. With the key set, only standbys in a
+different zone from the primary go into <code>synchronous_standby_names</code>, so
+the acknowledged commit never lives only on the same chassis as the
+primary.</p>
+<p>The constraint is all-or-nothing. If no healthy standby sits outside the
+primary's zone, or any instance pod lacks the label, CNPG drops it and
+picks standbys exactly as before. Writes never wait for an
+acknowledgment that can't arrive, and with <code>number: 1</code> the required
+acknowledgment count never goes down. Control-plane-tainted and GPU nodes
+carry no zone label, but database pods can't schedule there.</p>
+<p>Check it:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="c1"># SYNCTOPOLOGY column: TopologySatisfied / InsufficientCrossDomainReplicas / TopologyNotExtracted</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>clusters.postgresql.cnpg.io<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>-o<span class="w"> </span>wide
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="c1"># Per-instance zones as the operator sees them</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>kubectl<span class="w"> </span>get<span class="w"> </span>cluster<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>postgres-&lt;app&gt;<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.status.topology}'</span>
+</span></code></pre></div>
+<p><code>InsufficientCrossDomainReplicas</code> means the instances have bunched up,
+usually two on the shared-chassis VMs. Most clusters use the default
+<code>preferred</code> hostname anti-affinity, so the scheduler's zone spreading
+keeps them apart only on a best-effort basis. <code>postgres-medikeep</code> also
+sets <code>required</code> zone anti-affinity (#16854). Pass a parent <code>patches:</code>
+entry in the cluster's own <code>kustomization.yaml</code> to opt one cluster out
+(Components apply before the parent's patches). The JSON6902 <code>add</code> fails
+the build for a <code>Cluster</code> with no <code>synchronous</code> stanza. That's deliberate:
+it stops an emitted stanza that lacks the required <code>method</code>/<code>number</code>.</p>
 <p>That async fallback is what the <code>CNPGNoSyncStandby</code> alert (warning, <code>for:
 30m</code>) catches: a primary reporting zero synchronous standbys. A replica
 restart, switchover or node drain stays under the window. When it fires,
@@ -3287,9 +3375,9 @@ are missing or not streaming.</p>
 <p>If the primary pod or its node dies outright, the operator promotes
 the most-caught-up standby automatically — no action needed on your
 part beyond watching it happen and understanding what you're seeing:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>get<span class="w"> </span>events<span class="w"> </span>--field-selector<span class="w"> </span>involvedObject.name<span class="o">=</span>postgres-&lt;app&gt;<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span>--sort-by<span class="o">=</span>.lastTimestamp<span class="w"> </span><span class="p">|</span><span class="w"> </span>tail<span class="w"> </span>-20
-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>kubectl<span class="w"> </span>cnpg<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>status<span class="w"> </span>postgres-&lt;app&gt;
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>get<span class="w"> </span>events<span class="w"> </span>--field-selector<span class="w"> </span>involvedObject.name<span class="o">=</span>postgres-&lt;app&gt;<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span>--sort-by<span class="o">=</span>.lastTimestamp<span class="w"> </span><span class="p">|</span><span class="w"> </span>tail<span class="w"> </span>-20
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>kubectl<span class="w"> </span>cnpg<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>status<span class="w"> </span>postgres-&lt;app&gt;
 </span></code></pre></div>
 <p><code>spec.failoverDelay: 30</code> (set on every cluster in this fleet) means
 the operator waits 30s after losing contact with the primary before
@@ -3300,9 +3388,9 @@ unsupervised</code> means the operator won't wait for your manual go-ahead
 during a <strong>rolling image update</strong> either — see Lifecycle below.</p>
 <p>After any failover (planned or not), verify the old primary rejoined
 as a healthy standby rather than getting stuck:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>kubectl<span class="w"> </span>cnpg<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>status<span class="w"> </span>postgres-&lt;app&gt;
-</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="c1"># the old primary's row under "Instances status" should read</span>
-</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="c1"># "Standby (sync)" or "Standby (async)" / "OK" — not missing, not stuck catching up</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>kubectl<span class="w"> </span>cnpg<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>status<span class="w"> </span>postgres-&lt;app&gt;
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="c1"># the old primary's row under "Instances status" should read</span>
+</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="c1"># "Standby (sync)" or "Standby (async)" / "OK" — not missing, not stuck catching up</span>
 </span></code></pre></div>
 <p>If it doesn't rejoin cleanly, see "old-timeline replica" under
 Gotchas.</p>
@@ -3348,11 +3436,11 @@ and system ID, so post-upgrade WAL and base backups land under a new
   reviewed and approved. Never bulk-delete.</li>
 </ul>
 <h3 id="checking-backup-recency">Checking backup recency<a class="headerlink" href="#checking-backup-recency" title="Permanent link">&para;</a></h3>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="c1"># Fleet-wide: LAST BACKUP column is time-since-last-successful-run</span>
-</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>get<span class="w"> </span>scheduledbackups.postgresql.cnpg.io
-</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>
-</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="c1"># Per-cluster backup history</span>
-</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>get<span class="w"> </span>backups.postgresql.cnpg.io<span class="w"> </span>-l<span class="w"> </span>cnpg.io/cluster<span class="o">=</span>postgres-&lt;app&gt;
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="c1"># Fleet-wide: LAST BACKUP column is time-since-last-successful-run</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>get<span class="w"> </span>scheduledbackups.postgresql.cnpg.io
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>
+</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="c1"># Per-cluster backup history</span>
+</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>get<span class="w"> </span>backups.postgresql.cnpg.io<span class="w"> </span>-l<span class="w"> </span>cnpg.io/cluster<span class="o">=</span>postgres-&lt;app&gt;
 </span></code></pre></div>
 <p>Every <code>ScheduledBackup</code> in this fleet runs <code>@weekly</code> — expect <code>LAST
 BACKUP</code> to read up to ~7 days, never much more. If a cluster's most
@@ -3395,9 +3483,9 @@ WAL forever — Postgres won't force a segment switch just because
 fleet (confirmed on <code>postgres-netbox</code>, which sat WAL-quiet for weeks
 while completely healthy). What actually indicates a stuck archiver is
 a <strong>growing backlog</strong> of produced-but-unarchived segments:</p>
-<div class="language-promql highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="c1"># Per-cluster count of WAL segments sitting in pg_wal/archive_status</span>
-</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="c1"># marked .ready (produced, not yet shipped). Healthy clusters sit at 0.</span>
-</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="k">max</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">job</span><span class="p">,</span><span class="w"> </span><span class="nv">namespace</span><span class="o">)</span><span class="w"> </span><span class="o">(</span><span class="nv">cnpg_collector_pg_wal_archive_status</span><span class="p">{</span><span class="nl">value</span><span class="o">=</span><span class="p">"</span><span class="s">ready</span><span class="p">"}</span><span class="o">)</span>
+<div class="language-promql highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="c1"># Per-cluster count of WAL segments sitting in pg_wal/archive_status</span>
+</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="c1"># marked .ready (produced, not yet shipped). Healthy clusters sit at 0.</span>
+</span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="k">max</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">job</span><span class="p">,</span><span class="w"> </span><span class="nv">namespace</span><span class="o">)</span><span class="w"> </span><span class="o">(</span><span class="nv">cnpg_collector_pg_wal_archive_status</span><span class="p">{</span><span class="nl">value</span><span class="o">=</span><span class="p">"</span><span class="s">ready</span><span class="p">"}</span><span class="o">)</span>
 </span></code></pre></div>
 <p>The <code>WALArchivingStalled</code> alert fires at <code>&gt;= 10</code> sustained for 15
 minutes — that threshold comes from a 7-day replay across the whole
@@ -3407,17 +3495,17 @@ stays there for 15+ minutes is a genuinely stuck archiver, not a
 catch-up blip. If you see this, check the Barman plugin sidecar's logs
 on the primary pod and confirm Garage is reachable from the
 <code>databases</code> namespace:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>logs<span class="w"> </span>postgres-&lt;app&gt;-&lt;primary-N&gt;<span class="w"> </span>-c<span class="w"> </span>plugin-barman-cloud<span class="w"> </span>--tail<span class="o">=</span><span class="m">100</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>logs<span class="w"> </span>postgres-&lt;app&gt;-&lt;primary-N&gt;<span class="w"> </span>-c<span class="w"> </span>plugin-barman-cloud<span class="w"> </span>--tail<span class="o">=</span><span class="m">100</span>
 </span></code></pre></div>
 <h3 id="first-recoverability-point-check">First-recoverability-point check<a class="headerlink" href="#first-recoverability-point-check" title="Permanent link">&para;</a></h3>
 <p>Before treating a cluster as DR-ready after any manual intervention
 (a promote, a restore test, a retention-policy change), confirm the
 earliest point you could recover to actually moved forward as
 expected:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>get<span class="w"> </span>backups.postgresql.cnpg.io<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="w">  </span>-l<span class="w"> </span>cnpg.io/cluster<span class="o">=</span>postgres-&lt;app&gt;<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-10-3"><a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="w">  </span>-o<span class="w"> </span>custom-columns<span class="o">=</span>NAME:.metadata.name,PHASE:.status.phase,STARTED:.status.startedAt<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-10-4"><a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a><span class="w">  </span>--sort-by<span class="o">=</span>.status.startedAt
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>get<span class="w"> </span>backups.postgresql.cnpg.io<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="w">  </span>-l<span class="w"> </span>cnpg.io/cluster<span class="o">=</span>postgres-&lt;app&gt;<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="w">  </span>-o<span class="w"> </span>custom-columns<span class="o">=</span>NAME:.metadata.name,PHASE:.status.phase,STARTED:.status.startedAt<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-11-4"><a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="w">  </span>--sort-by<span class="o">=</span>.status.startedAt
 </span></code></pre></div>
 <p>The oldest <code>completed</code> entry still inside the 30-day retention window
 is your current recovery floor; anything older has already been
@@ -3445,11 +3533,11 @@ merge a bump, the operator rolls it out on its own schedule without
 waiting for a manual unlock: standbys first, then a switchover to
 apply the new image to the last (former-primary) instance. Expect one
 short primary-switchover blip per bump, not a hard outage.</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="c1"># After merging a Renovate/manual catalog image bump, watch the rollout</span>
-</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>cnpg.io/cluster<span class="o">=</span>postgres-&lt;app&gt;<span class="w"> </span>-w
-</span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a>
-</span><span id="__span-11-4"><a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="c1"># Confirm the new version landed on every instance</span>
-</span><span id="__span-11-5"><a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a>kubectl<span class="w"> </span>cnpg<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>status<span class="w"> </span>postgres-&lt;app&gt;<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span><span class="s1">'PostgreSQL Image'</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="c1"># After merging a Renovate/manual catalog image bump, watch the rollout</span>
+</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>cnpg.io/cluster<span class="o">=</span>postgres-&lt;app&gt;<span class="w"> </span>-w
+</span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a>
+</span><span id="__span-12-4"><a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a><span class="c1"># Confirm the new version landed on every instance</span>
+</span><span id="__span-12-5"><a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a>kubectl<span class="w"> </span>cnpg<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>status<span class="w"> </span>postgres-&lt;app&gt;<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span><span class="s1">'PostgreSQL Image'</span>
 </span></code></pre></div>
 <p>Renovate only offers a cluster updates <strong>within its current Postgres
 major</strong> (per-current-major rules in <code>.github/renovate/packageRules.json5</code>:
@@ -3495,13 +3583,13 @@ the <code>ExternalSecret</code> sync and failed on first run every time). So a n
 cluster has no base backup until its first <code>@weekly</code> slot — seed one by
 hand once the cluster reports Ready, so it's protected immediately and
 the attempt actually succeeds (the secret exists by then):</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>kubectl<span class="w"> </span>cnpg<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>backup<span class="w"> </span>postgres-&lt;app&gt;<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="w">  </span>--backup-name<span class="w"> </span>&lt;app&gt;-seed<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a><span class="w">  </span>--method<span class="w"> </span>plugin<span class="w"> </span>--plugin-name<span class="w"> </span>barman-cloud.cloudnative-pg.io
-</span><span id="__span-12-4"><a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a>
-</span><span id="__span-12-5"><a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a><span class="c1"># Confirm it completed</span>
-</span><span id="__span-12-6"><a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>get<span class="w"> </span>backups.postgresql.cnpg.io<span class="w"> </span>&lt;app&gt;-seed<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-12-7"><a id="__codelineno-12-7" name="__codelineno-12-7" href="#__codelineno-12-7"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.status.phase}{"\n"}'</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>kubectl<span class="w"> </span>cnpg<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>backup<span class="w"> </span>postgres-&lt;app&gt;<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="w">  </span>--backup-name<span class="w"> </span>&lt;app&gt;-seed<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-13-3"><a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a><span class="w">  </span>--method<span class="w"> </span>plugin<span class="w"> </span>--plugin-name<span class="w"> </span>barman-cloud.cloudnative-pg.io
+</span><span id="__span-13-4"><a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a>
+</span><span id="__span-13-5"><a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a><span class="c1"># Confirm it completed</span>
+</span><span id="__span-13-6"><a id="__codelineno-13-6" name="__codelineno-13-6" href="#__codelineno-13-6"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>get<span class="w"> </span>backups.postgresql.cnpg.io<span class="w"> </span>&lt;app&gt;-seed<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-13-7"><a id="__codelineno-13-7" name="__codelineno-13-7" href="#__codelineno-13-7"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.status.phase}{"\n"}'</span>
 </span></code></pre></div>
 <p><code>BackupStale</code> (no successful backup in 8 days) is the backstop if this
 is forgotten; <code>BackupFailed</code> catches a genuinely failing backup.</p>
@@ -3521,9 +3609,41 @@ does <strong>not</strong> manage <code>GRANT</code>s. Pattern (live example: the
 <p>Pre-existing hand-created roles (e.g. <code>health_ro</code>) are not declared and
 must not be added to <code>managed.roles</code> without first reconciling their
 attributes.</p>
+<h3 id="resizing-cpu--memory-in-place-cnpg-131">Resizing CPU / memory (in place, CNPG 1.31)<a class="headerlink" href="#resizing-cpu--memory-in-place-cnpg-131" title="Permanent link">&para;</a></h3>
+<p>The <code>cnpg-app-database</code> Component sets <code>resourcesUpdateStrategy: inPlace</code>
+on every <code>Cluster</code>. A change to <code>spec.resources</code> goes through the pod
+<code>resize</code> subresource: the <code>postgres</code> container (and the barman-cloud
+sidecar if its resources change) is resized without a restart, and the
+primary needs no switchover. Kubernetes 1.33+ is required (nodes run
+1.36), and the operator needs <code>patch</code> on <code>pods/resize</code>, which chart 0.30.0
+already grants.</p>
+<p>The operator falls back to the normal rolling update (standbys, then a
+switchover) when:</p>
+<ul>
+<li>a <strong>memory limit goes down</strong>. PostgreSQL holds its memory, so this
+  can't apply in place. Raising limits and changing requests both resize
+  in place.</li>
+<li>a request or limit entry is <strong>added or removed</strong>, for example a first
+  CPU limit. Every cluster today is Burstable with no CPU limit.</li>
+<li>the change flips the pod's QoS class (Burstable &lt;-&gt; Guaranteed).</li>
+<li>the resize is <strong>infeasible</strong> on the node. On 1.36 the API server
+  rejects it, CNPG emits an <code>InPlaceResizeFailed</code> event on the <code>Cluster</code>,
+  and it recreates the pod so the scheduler can choose another node.</li>
+<li>anything else in the pod spec changes in the same edit. Ship resource
+  changes on their own, not alongside an image or affinity change.</li>
+</ul>
+<p>A <strong>deferred</strong> resize (the node is temporarily short) waits indefinitely
+and shows only as the pod's <code>PodResizePending</code> condition, not in the
+<code>Cluster</code> status. A memory increase does not raise <code>shared_buffers</code>,
+which still needs a restart.</p>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="c1"># After merging a Goldilocks right-sizing change</span>
+</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>events<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>--field-selector<span class="w"> </span>involvedObject.name<span class="o">=</span>postgres-&lt;app&gt;<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-i<span class="w"> </span>resize
+</span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a>kubectl<span class="w"> </span>get<span class="w"> </span>pod<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>-l<span class="w"> </span>cnpg.io/cluster<span class="o">=</span>postgres-&lt;app&gt;<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-14-4"><a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a><span class="w">  </span>-o<span class="w"> </span>custom-columns<span class="o">=</span>NAME:.metadata.name,RESTARTS:.status.containerStatuses<span class="o">[</span><span class="m">0</span><span class="o">]</span>.restartCount,MEM:.spec.containers<span class="o">[</span><span class="m">0</span><span class="o">]</span>.resources
+</span></code></pre></div>
 <h3 id="scaling-instances">Scaling instances<a class="headerlink" href="#scaling-instances" title="Permanent link">&para;</a></h3>
-<div class="language-yaml highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="nt">spec</span><span class="p">:</span>
-</span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="w">  </span><span class="nt">instances</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">3</span><span class="w">   </span><span class="c1"># bump or drop this in the cluster.yaml</span>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="nt">spec</span><span class="p">:</span>
+</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="w">  </span><span class="nt">instances</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">3</span><span class="w">   </span><span class="c1"># bump or drop this in the cluster.yaml</span>
 </span></code></pre></div>
 <p>Scaling up adds a new standby that clones from the current primary and
 joins streaming replication — no primary disruption. Scaling down
@@ -3537,20 +3657,20 @@ a plan for the gap.</p>
 <h3 id="connecting-to-a-cluster">Connecting to a cluster<a class="headerlink" href="#connecting-to-a-cluster" title="Permanent link">&para;</a></h3>
 <p>No pgbouncer/Pooler layer exists in this fleet — connect directly to
 the CNPG-managed <code>Service</code>:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>postgres-&lt;app&gt;-rw.databases.svc.cluster.local:5432   # read-write, always the primary
-</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>postgres-&lt;app&gt;-ro.databases.svc.cluster.local:5432   # read-only, load-balanced across standbys
-</span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a>postgres-&lt;app&gt;-r.databases.svc.cluster.local:5432    # any instance, primary or standby
+<div class="language-text highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>postgres-&lt;app&gt;-rw.databases.svc.cluster.local:5432   # read-write, always the primary
+</span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>postgres-&lt;app&gt;-ro.databases.svc.cluster.local:5432   # read-only, load-balanced across standbys
+</span><span id="__span-16-3"><a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a>postgres-&lt;app&gt;-r.databases.svc.cluster.local:5432    # any instance, primary or standby
 </span></code></pre></div>
 <p>Interactive access from the plugin (uses the superuser secret
 automatically):</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>kubectl<span class="w"> </span>cnpg<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>psql<span class="w"> </span>postgres-&lt;app&gt;
-</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>kubectl<span class="w"> </span>cnpg<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>psql<span class="w"> </span>postgres-&lt;app&gt;<span class="w"> </span>--<span class="w"> </span>-c<span class="w"> </span><span class="s1">'\l'</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>kubectl<span class="w"> </span>cnpg<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>psql<span class="w"> </span>postgres-&lt;app&gt;
+</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>kubectl<span class="w"> </span>cnpg<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>psql<span class="w"> </span>postgres-&lt;app&gt;<span class="w"> </span>--<span class="w"> </span>-c<span class="w"> </span><span class="s1">'\l'</span>
 </span></code></pre></div>
 <h3 id="common-stuck-cluster-situations">Common stuck-cluster situations<a class="headerlink" href="#common-stuck-cluster-situations" title="Permanent link">&para;</a></h3>
 <p><strong>Cluster stuck mid-rollout / a pod won't come Ready.</strong> Check the
 instance manager logs on the stuck pod first, then the operator:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>logs<span class="w"> </span>postgres-&lt;app&gt;-&lt;N&gt;<span class="w"> </span>-c<span class="w"> </span>postgres<span class="w"> </span>--tail<span class="o">=</span><span class="m">200</span>
-</span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>cnpg-system<span class="w"> </span>logs<span class="w"> </span>deploy/cloudnative-pg<span class="w"> </span>--tail<span class="o">=</span><span class="m">200</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>logs<span class="w"> </span>postgres-&lt;app&gt;-&lt;N&gt;<span class="w"> </span>-c<span class="w"> </span>postgres<span class="w"> </span>--tail<span class="o">=</span><span class="m">200</span>
+</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>cnpg-system<span class="w"> </span>logs<span class="w"> </span>deploy/cloudnative-pg<span class="w"> </span>--tail<span class="o">=</span><span class="m">200</span>
 </span></code></pre></div>
 <p><strong>A replica won't join / stays "Standby (sync)" forever without
 catching up.</strong> Usually means the new/recovering replica can't pull
@@ -3566,15 +3686,15 @@ sits at <code>Status: OK</code> but never reaches <code>streaming</code> in the 
 table, that instance is very likely still on the pre-failover timeline
 and can't reconcile. The fix is to let CNPG re-clone it, not to debug
 Postgres internals by hand:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="c1"># Confirm which instance is the odd one out first — do not guess</span>
-</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>kubectl<span class="w"> </span>cnpg<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>status<span class="w"> </span>postgres-&lt;app&gt;<span class="w"> </span>-v
-</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a>
-</span><span id="__span-17-4"><a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a><span class="c1"># Delete the stuck instance's pod AND its PVCs to force a fresh clone</span>
-</span><span id="__span-17-5"><a id="__codelineno-17-5" name="__codelineno-17-5" href="#__codelineno-17-5"></a><span class="c1"># from the current primary. This is destructive to that replica's</span>
-</span><span id="__span-17-6"><a id="__codelineno-17-6" name="__codelineno-17-6" href="#__codelineno-17-6"></a><span class="c1"># local data (not the cluster's data — the primary is untouched) —</span>
-</span><span id="__span-17-7"><a id="__codelineno-17-7" name="__codelineno-17-7" href="#__codelineno-17-7"></a><span class="c1"># propose before running against anything with only 2 instances left.</span>
-</span><span id="__span-17-8"><a id="__codelineno-17-8" name="__codelineno-17-8" href="#__codelineno-17-8"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>delete<span class="w"> </span>pod<span class="w"> </span>postgres-&lt;app&gt;-&lt;N&gt;
-</span><span id="__span-17-9"><a id="__codelineno-17-9" name="__codelineno-17-9" href="#__codelineno-17-9"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>delete<span class="w"> </span>pvc<span class="w"> </span>postgres-&lt;app&gt;-&lt;N&gt;,postgres-&lt;app&gt;-&lt;N&gt;-wal
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="c1"># Confirm which instance is the odd one out first — do not guess</span>
+</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>kubectl<span class="w"> </span>cnpg<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>status<span class="w"> </span>postgres-&lt;app&gt;<span class="w"> </span>-v
+</span><span id="__span-19-3"><a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a>
+</span><span id="__span-19-4"><a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a><span class="c1"># Delete the stuck instance's pod AND its PVCs to force a fresh clone</span>
+</span><span id="__span-19-5"><a id="__codelineno-19-5" name="__codelineno-19-5" href="#__codelineno-19-5"></a><span class="c1"># from the current primary. This is destructive to that replica's</span>
+</span><span id="__span-19-6"><a id="__codelineno-19-6" name="__codelineno-19-6" href="#__codelineno-19-6"></a><span class="c1"># local data (not the cluster's data — the primary is untouched) —</span>
+</span><span id="__span-19-7"><a id="__codelineno-19-7" name="__codelineno-19-7" href="#__codelineno-19-7"></a><span class="c1"># propose before running against anything with only 2 instances left.</span>
+</span><span id="__span-19-8"><a id="__codelineno-19-8" name="__codelineno-19-8" href="#__codelineno-19-8"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>delete<span class="w"> </span>pod<span class="w"> </span>postgres-&lt;app&gt;-&lt;N&gt;
+</span><span id="__span-19-9"><a id="__codelineno-19-9" name="__codelineno-19-9" href="#__codelineno-19-9"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>delete<span class="w"> </span>pvc<span class="w"> </span>postgres-&lt;app&gt;-&lt;N&gt;,postgres-&lt;app&gt;-&lt;N&gt;-wal
 </span></code></pre></div>
 <p>CNPG's <code>StatefulSet</code>-like controller notices the missing instance and
 re-provisions it from a fresh <code>pg_basebackup</code> against the primary.

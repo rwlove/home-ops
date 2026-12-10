@@ -34,3 +34,35 @@ spec:
           for: 10m
           labels:
             severity: warning
+    # SecurityPolicy attachment. Series come from kube-state-metrics
+    # customResourceState (observability/kube-state-metrics): one
+    # envoy_securitypolicy_created per policy, one
+    # envoy_securitypolicy_ancestor_accepted per Gateway it attached through.
+    # A policy with no ancestor series targets a route that doesn't exist
+    # (renamed, or the name was wrong), so whatever it was meant to gate
+    # (extAuth, IP allow-list) is not applied and the route is open. Envoy
+    # Gateway reports nothing for this. `for: 1h` rides out a policy that
+    # lands a reconcile before its route.
+    - name: envoy-gateway-securitypolicy
+      rules:
+        - alert: EnvoyGatewaySecurityPolicyUnattached
+          annotations:
+            description: >-
+              SecurityPolicy {{ $labels.namespace }}/{{ $labels.securitypolicy }}
+              has been attached to no route (or not Accepted) for 1h, so the
+              protection it defines is not applied. Check that its
+              spec.targetRefs name an HTTPRoute that exists in the same
+              namespace (app-template renders route names, often without an
+              -app suffix) and read the policy's status.ancestors.
+            summary: An Envoy Gateway SecurityPolicy protects nothing.
+          expr: |
+            (
+              max by (namespace, securitypolicy) (envoy_securitypolicy_created)
+              unless on (namespace, securitypolicy)
+              envoy_securitypolicy_ancestor_accepted
+            )
+            or
+            max by (namespace, securitypolicy) (envoy_securitypolicy_ancestor_accepted == 0)
+          for: 1h
+          labels:
+            severity: warning

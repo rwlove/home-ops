@@ -440,6 +440,22 @@ spec:
         # the cold-start sample; CephOSDDown (5m) still catches a real loss.
         CephOSDDownHigh:
           for: 2m
+        # The same 3h mgr recycle re-keys every firing mgr-exported alert:
+        # the new mgr pod is a new `pod`/`instance` label set, so the old
+        # alert resolves, `for:` restarts on the new one and it pages again
+        # (one 11:43 osd.0 crash re-paged at 15:20 on 2026-12-10). Aggregate
+        # the pod labels away (keep cluster for the annotations, namespace +
+        # job for routing) and bridge the ~15s scrape gap during the mgr
+        # handover with keep_firing_for, so an ongoing condition is one alert.
+        CephDaemonCrash:
+          expr: max by (cluster, namespace, job) (ceph_health_detail{name="RECENT_CRASH"}) == 1
+          keep_firing_for: 5m
+        CephHealthError:
+          expr: max by (cluster, namespace, job) (ceph_health_status) == 2
+          keep_firing_for: 5m
+        CephHealthWarning:
+          expr: max by (cluster, namespace, job) (ceph_health_status) == 1
+          keep_firing_for: 5m
 
     route:
       dashboard:

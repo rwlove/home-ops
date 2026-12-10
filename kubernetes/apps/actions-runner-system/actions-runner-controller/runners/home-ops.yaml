@@ -42,17 +42,13 @@ spec:
     # below — bumping the cap without real requests just dogpiles one node.
     maxRunners: 16
 
-    # The work dir is an emptyDir (template.spec.volumes below), not the chart's
-    # default kubernetesModeWorkVolumeClaim. That claim was an openebs-hostpath
-    # PVC (WaitForFirstConsumer), so each runner's PV pinned it to whichever node
-    # it first landed on; when that node filled, the runner sat Pending and CI
-    # queued silently (2026-11-23). An emptyDir follows the pod. Caveat:
-    # kubernetes mode shares the work volume with separate job pods for
-    # `container:`/`services:` jobs — an emptyDir can't be shared across pods, so
-    # adding such a job here needs containerMode.type: kubernetes-novolume.
-    containerMode:
-      type: kubernetes
-
+    # No containerMode (default mode): every job runs inside the runner pod.
+    # kubernetes mode bound the runner SA to a Role that can create pods,
+    # pods/exec and secrets in this namespace, so any same-repo PR could
+    # schedule arbitrary pods next to the ARC controller. Nothing used it: no
+    # job here sets `container:`/`services:`, and every action on this set is
+    # node/composite (no Docker actions). A job that needs a job container
+    # belongs on ubuntu-latest, not here.
     controllerServiceAccount:
       name: actions-runner-controller
       namespace: actions-runner-system
@@ -107,6 +103,12 @@ spec:
               limits:
                 cpu: "2"
                 memory: 2Gi
+            # kubernetes mode mounted this for us; default mode does not, and an
+            # unmounted work dir lands on the container's writable layer with no
+            # size bound.
+            volumeMounts:
+              - name: work
+                mountPath: /home/runner/_work
         volumes:
           # Genuine scratch (storage rule 6): checkout + lint/docs build, wiped
           # with the ephemeral runner. Bounded so a runaway job can't fill the

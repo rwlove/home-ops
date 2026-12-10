@@ -288,6 +288,19 @@
       automerge: false,
     },
     {
+      // The mcp-gateway chart's controller ClusterRole is REPLACED wholesale
+      // by a postRenderer in mcp-system/mcp-gateway/app/helmrelease.yaml (op:
+      // replace /rules), which narrows it to cluster-wide reads plus a Role
+      // for writes in mcp-system. A chart bump that adds a controller rule
+      // would be silently dropped by that patch and break registration
+      // reconciliation, and non-major chart bumps otherwise auto-merge
+      // (1.1.1 -> 1.2.0 did, #17038). A human merges after diffing the
+      // chart's ClusterRole rules against the patch + Role.
+      description: 'Human-gate mcp-gateway chart bumps (controller RBAC is replaced by a postRenderer)',
+      matchPackageNames: ['ghcr.io/kuadrant/charts/mcp-gateway'],
+      automerge: false,
+    },
+    {
       // rwlove/faster-whisper-large-v3-turbo is the whisper MODEL (an image
       // volume in home/wyoming-services), referenced as `latest@sha256:`. Its
       // tags are `v<HF commit>`, which no versioning can order, so new models

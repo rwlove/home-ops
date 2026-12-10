@@ -86,6 +86,12 @@ Service directly, below the JWT. `open-webui` does exactly that with
 `auth_type: none` (helmrelease.yaml). **The JWT you deploy is trivially
 bypassed by anything in-cluster.** Tool ACLs are theater until this is shut.
 
+> **2026-12-10:** `mcp-gateway-jwt` now refuses Open WebUI's own client
+> (`sub=mcp-openwebui`, 403) on the general route. That token works only on
+> Open WebUI's scoped `/openwebui/mcp` route, so it can't reach the full
+> catalog by dialing `/mcp` without the virtual-server header. Every other
+> identity is allowed as before.
+
 Options, lowest-risk first:
 
 - **1a — route in-cluster clients through the enforced hostname.** Point

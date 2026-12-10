@@ -87,7 +87,16 @@ _FIX_LEAD = re.compile(
 )
 
 
+def _plain(chunk):
+    """Strip markdown code-span and emphasis marks before matching. The model
+    writes "`received: 0` routes" as often as "received 0 routes"; the
+    backtick between "0" and "routes" defeated _ROUTES_CLAIM on 2026-12-09
+    19:04 ET and a false master3/worker6 claim was mailed."""
+    return re.sub(r"[`*]", "", chunk)
+
+
 def is_flow_exhaustion_claim(chunk):
+    chunk = _plain(chunk)
     return bool(_SUBJECT.search(chunk) and _EXHAUST.search(chunk))
 
 
@@ -198,6 +207,7 @@ Q_BGP_SESSIONS = (
 
 
 def is_bgp_auth_claim(chunk):
+    chunk = _plain(chunk)
     return bool(_BGP.search(chunk) and _AUTH.search(chunk)
                 and not _BGP_SYMPTOM.search(chunk))
 
@@ -279,6 +289,7 @@ Q_BGP_ROUTES = (
 
 
 def is_bgp_routes_claim(chunk):
+    chunk = _plain(chunk)
     return bool(_BGP.search(chunk) and _ROUTES_CLAIM.search(chunk)
                 and not _ROUTES_SESSION_FAULT.search(chunk))
 
@@ -390,6 +401,7 @@ Q_LOAD_SAMPLES = (
 
 
 def is_device_load_claim(chunk):
+    chunk = _plain(chunk)
     return bool(_LOAD_SUBJECT.search(chunk) and _LOAD_HIGH.search(chunk)
                 and not _LOAD_SYMPTOM.search(chunk))
 

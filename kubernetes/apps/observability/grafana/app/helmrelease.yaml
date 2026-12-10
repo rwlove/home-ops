@@ -393,10 +393,30 @@ spec:
     sidecar:
       dashboards:
         enabled: true
+        # ConfigMaps only: no Secret carries a dashboard/datasource label,
+        # and the ClusterRole's `secrets` grant is stripped by the
+        # postRenderer below (the chart hardcodes configmaps+secrets).
+        resource: configmap
         searchNamespace: ALL
       datasources:
         enabled: true
         labelValue: ""
+        resource: configmap
         searchNamespace: ALL
     testFramework:
       enabled: false
+  postRenderers:
+    - kustomize:
+        patches:
+          # The chart renders `resources: [configmaps, secrets]` on this
+          # ClusterRole whenever a sidecar is enabled, with no value to
+          # narrow it. Grafana reads no Secret cluster-wide (its own
+          # secrets arrive via env/ExternalSecret), so drop the grant.
+          - patch: |-
+              - op: replace
+                path: /rules/0/resources
+                value:
+                  - configmaps
+            target:
+              kind: ClusterRole
+              name: grafana-clusterrole

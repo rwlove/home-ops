@@ -3249,14 +3249,14 @@ see <strong>Phase 2 follow-up</strong>. That carve-out had its own CNP gap (the 
 listener pod left uncovered by default-deny); the fix <strong>SHIPPED (#15716)</strong> —
 <code>cnp-containers-listener.yaml</code> (see <strong>Phase 2 follow-up</strong>).
 Owner: home-ops
-Last updated: 2026-11-08</p>
+Last updated: 2026-12-10</p>
 <h2 id="rollout-status-post-15666">Rollout status (post-#15666)<a class="headerlink" href="#rollout-status-post-15666" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong><code>enforce: restricted</code></strong> — <code>cert-manager</code>, <code>renovate</code>, <code>tools</code>, <code>auth</code>,
   <code>external-secrets</code> (all verified restricted-clean live, every container incl. inits).</li>
 <li><strong><code>enforce: privileged</code></strong> (pinned to document intent — admits every pod, rejects
   nothing; blocks an accidental blanket-restricted from silently rejecting these) —
-  <code>ai</code>, <code>collab</code>, <code>home</code>, <code>network</code>, <code>media</code>, <code>storage</code>, <code>downloads</code>, <code>observability</code>,
+  <code>ai</code>, <code>home</code>, <code>network</code>, <code>storage</code>, <code>downloads</code>, <code>observability</code>,
   <code>longhorn-system</code>, <code>rook-ceph</code>, <code>kube-system</code>. <code>vpn</code> was already enforce-privileged.
   <code>actions-runner-privileged</code> joined this tier via #15712 (see <strong>Phase 2
   follow-up</strong>) — unlike the others here, it is a single-purpose carve-out (one
@@ -3267,7 +3267,11 @@ Last updated: 2026-11-08</p>
   fix is the one that would be down), so this namespace is a deliberate SPOF carve-out
   and stays at warn/audit permanently.</li>
 <li><strong><code>enforce: baseline</code></strong> — <code>mcp-system</code>, <code>selfhosted</code>, <code>databases</code>,
-  <code>actions-runner-system</code>, <code>istio-system</code>. (<code>auth</code>/<code>external-secrets</code> moved to
+  <code>actions-runner-system</code>, <code>istio-system</code>, <code>media</code>, <code>collab</code>. <code>media</code> and <code>collab</code>
+  moved from privileged on 2026-12-10 after a server-side dry-run and a scan of every
+  workload template (Deployment/StatefulSet/DaemonSet/CronJob/Job) found no baseline
+  violation; the cap-adding workloads there add only baseline-permitted caps. Their
+  <code>audit</code>/<code>warn</code> levels are unchanged (baseline and restricted respectively). (<code>auth</code>/<code>external-secrets</code> moved to
   restricted in Phase 3, #15703.) <code>mcp-system</code> (operator-created broker + Istio Envoy
   pod) and <code>selfhosted</code> (grocy LinuxServer s6 image) cannot run non-root, so they are
   terminal at baseline. <code>istio-system</code> was unblocked by confirming <strong>no <code>istio-cni</code>

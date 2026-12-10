@@ -4,10 +4,17 @@
 Loops forever: every PROBE_INTERVAL seconds it runs the proven A2A probe
 against ONE canary kagent operator agent (ml-operator by default -- Green
 tier, read-only built-in tool, no destructive path). A PASS requires the
-task to reach TASK_STATE_COMPLETED *and* carry at least one `function_call`
-artifact part, which proves the MCP-tool leg actually fired -- not just an
-LLM text reply. On a PASS it stamps kagent_e2e_last_success_timestamp_seconds
-with the current unix time.
+task to reach TASK_STATE_COMPLETED *and* carry a `function_call` artifact
+part for PROBE_TOOL, which proves the MCP-tool leg actually fired -- not
+just an LLM text reply. On a PASS it stamps
+kagent_e2e_last_success_timestamp_seconds with the current unix time.
+
+The canary runs the real ml-operator template, which also binds tools with
+side effects (notify_notify_rob, pr_propose_pr). A call to ANY tool other than
+PROBE_TOOL fails the cycle as `stray-tool-call` and bumps
+kagent_e2e_stray_tool_calls_total; it is not retried, since a retry would
+re-roll the side effect. (2026-12-10: one probe in ~330 emailed Robert an
+"API Resource Inventory Complete" summary via notify_notify_rob and still PASSed.)
 
 Serves Prometheus metrics on :METRICS_PORT /metrics continuously. The
 companion PrometheusRule (KagentFleetE2EStale) pages when that timestamp
@@ -38,14 +45,17 @@ AGENT = os.environ.get("CANARY_AGENT", "ml-operator")
 PROBE_INTERVAL = int(os.environ.get("PROBE_INTERVAL_SECONDS", "1800"))
 METRICS_PORT = int(os.environ.get("METRICS_PORT", "9115"))
 REQUEST_TIMEOUT = int(os.environ.get("PROBE_TIMEOUT_SECONDS", "120"))
+PROBE_TOOL = os.environ.get("PROBE_TOOL", "k8s_get_available_api_resources")
 PROMPT = os.environ.get(
     "PROBE_PROMPT",
-    "Use your k8s_get_available_api_resources tool once, then reply with "
-    "exactly the single word DONE and nothing else.",
+    "This is an automated health-check probe, not a task. Call your %s "
+    "tool exactly once. Do not call any other tool: do not notify anyone, "
+    "do not propose a PR, do not search memory. Then reply with exactly "
+    "the single word DONE and nothing else." % PROBE_TOOL,
 )
 
 LOCK = threading.Lock()
-STATE = {"last_success": 0.0, "up": 0, "duration": 0.0}
+STATE = {"last_success": 0.0, "up": 0, "duration": 0.0, "stray_total": 0}
 
 
 def _invoke(msg_id):
@@ -83,40 +93,52 @@ def _invoke(msg_id):
 
 
 def _evaluate(resp):
-    """Return (state_string, tool_called_bool). Reads only structure."""
+    """Return (state_string, called_tool_names). Reads only structure.
+
+    A function_call part's `data` is the serialized FunctionCall
+    ({"id", "name", "args"?}); only `name` is read, never the args.
+    """
     task = ((resp or {}).get("result") or {}).get("task") or {}
     state = ((task.get("status") or {}).get("state")) or ""
-    tool_called = any(
-        ((part.get("metadata") or {}).get("kagent.dev/a2a/part-type") == "function_call")
+    called = [
+        ((part.get("data") or {}).get("name") or "?")
         for art in (task.get("artifacts") or [])
         for part in (art.get("parts") or [])
-    )
-    return state, tool_called
+        if (part.get("metadata") or {}).get("kagent.dev/a2a/part-type") == "function_call"
+    ]
+    return state, called
 
 
 def run_cycle():
-    """One probe cycle: invoke, retry once, return (ok, state_label, duration).
+    """One probe cycle: invoke, retry once, return (ok, label, duration, stray).
 
     Retries once within the cycle before marking it a FAIL -- a single
     "the model skipped the tool this time" is a model quirk; two in a row
-    is real signal (same rationale as the kagent-e2e-verify skill).
+    is real signal (same rationale as the kagent-e2e-verify skill). A stray
+    tool call is never retried: it may already have had a side effect.
+    `stray` lists the unexpected tool names (names only, never args).
     """
     start = time.monotonic()
     ok = False
     label = "no-response"
+    stray = []
     for attempt in range(2):
         msg_id = "kagent-e2e-watchdog-%d-%d" % (int(time.time()), attempt)
         try:
-            state, tool_called = _evaluate(_invoke(msg_id))
+            state, called = _evaluate(_invoke(msg_id))
             label = state or "empty-response"
-            if state == "TASK_STATE_COMPLETED" and tool_called:
+            stray = [name for name in called if name != PROBE_TOOL]
+            if stray:
+                label = "stray-tool-call"
+                break
+            if state == "TASK_STATE_COMPLETED" and PROBE_TOOL in called:
                 ok = True
                 break
-            if state == "TASK_STATE_COMPLETED" and not tool_called:
+            if state == "TASK_STATE_COMPLETED":
                 label = "completed-without-tool"
         except Exception as exc:  # noqa: BLE001 -- label by type only, never payload
             label = "error:%s" % type(exc).__name__
-    return ok, label, time.monotonic() - start
+    return ok, label, time.monotonic() - start, stray
 
 
 class MetricsHandler(BaseHTTPRequestHandler):
@@ -129,6 +151,7 @@ class MetricsHandler(BaseHTTPRequestHandler):
             last = STATE["last_success"]
             up = STATE["up"]
             dur = STATE["duration"]
+            stray_total = STATE["stray_total"]
         body = (
             "# HELP kagent_e2e_last_success_timestamp_seconds Unix time of the last PASS cycle (TASK_STATE_COMPLETED with a real function_call artifact) against the canary kagent agent.\n"
             "# TYPE kagent_e2e_last_success_timestamp_seconds gauge\n"
@@ -139,7 +162,10 @@ class MetricsHandler(BaseHTTPRequestHandler):
             "# HELP kagent_e2e_probe_duration_seconds Wall-clock duration of the most recent probe cycle, in seconds.\n"
             "# TYPE kagent_e2e_probe_duration_seconds gauge\n"
             "kagent_e2e_probe_duration_seconds %r\n"
-        ) % (last, up, dur)
+            "# HELP kagent_e2e_stray_tool_calls_total Probe cycles in which the canary called a tool other than the probe tool (possible side effect, e.g. a notification).\n"
+            "# TYPE kagent_e2e_stray_tool_calls_total counter\n"
+            "kagent_e2e_stray_tool_calls_total %d\n"
+        ) % (last, up, dur, stray_total)
         data = body.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; version=0.0.4")
@@ -173,16 +199,23 @@ def main():
     )
 
     while True:
-        ok, label, duration = run_cycle()
+        ok, label, duration, stray = run_cycle()
         now = time.time()
         with LOCK:
             STATE["up"] = 1 if ok else 0
             STATE["duration"] = duration
             if ok:
                 STATE["last_success"] = now
+            if stray:
+                STATE["stray_total"] += 1
         print(
-            "cycle result=%s state=%s duration=%.1fs"
-            % ("PASS" if ok else "FAIL", label, duration),
+            "cycle result=%s state=%s duration=%.1fs%s"
+            % (
+                "PASS" if ok else "FAIL",
+                label,
+                duration,
+                " stray_tools=%s" % ",".join(stray) if stray else "",
+            ),
             flush=True,
         )
         time.sleep(PROBE_INTERVAL)

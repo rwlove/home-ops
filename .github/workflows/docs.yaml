@@ -34,10 +34,12 @@ jobs:
     # split. setup-python self-downloads CPython; pip reaches PyPI via the
     # runner CNP's wildcard 443 egress.
     #
-    # Fork PRs build on ubuntu-latest instead: a fork controls the code that
-    # runs (docs/hooks.py, requirements.txt), so it never gets an in-cluster
-    # runner.
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'arc-runner-set-home-ops' || 'ubuntu-latest' }}
+    # Only same-repo PR builds use the ARC set. Push/dispatch runs mint the
+    # GitHub App token for the deploy, so they run GitHub-hosted: an App
+    # private key never reaches an in-cluster pod. Fork PRs build on
+    # ubuntu-latest too: a fork controls the code that runs (docs/hooks.py,
+    # requirements.txt), so it never gets an in-cluster runner.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'arc-runner-set-home-ops' || 'ubuntu-latest' }}
     timeout-minutes: 30
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}

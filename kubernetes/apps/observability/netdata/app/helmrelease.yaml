@@ -58,4 +58,25 @@ spec:
         - name: internal
           namespace: network
           sectionName: https
+  postRenderers:
+    - kustomize:
+        patches:
+          # The chart grants get/list/watch on `secrets` cluster-wide for
+          # its service-discovery (sd) module, which only reads Secrets
+          # referenced by netdata.cloud/* annotated pods (none exist here).
+          # rbac.create is all-or-nothing, so drop just that resource.
+          - patch: |-
+              - op: replace
+                path: /rules/0/resources
+                value:
+                  - pods
+                  - services
+                  - configmaps
+                  - nodes
+                  - nodes/metrics
+                  - nodes/proxy
+                  - persistentvolumeclaims
+            target:
+              kind: ClusterRole
+              name: netdata
   releaseName: netdata

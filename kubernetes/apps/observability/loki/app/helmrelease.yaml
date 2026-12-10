@@ -149,7 +149,24 @@ spec:
       rules:
         searchNamespace: ALL
         folder: /rules/fake
+        # ConfigMaps only: rule groups ship as ConfigMaps; the ClusterRole's
+        # `secrets` grant is stripped by the postRenderer below.
+        resource: configmap
 
+  postRenderers:
+    - kustomize:
+        patches:
+          # The chart renders `resources: [configmaps, secrets]` on this
+          # ClusterRole whenever the rules sidecar is enabled, with no
+          # value to narrow it. No Secret carries the loki_rule label.
+          - patch: |-
+              - op: replace
+                path: /rules/0/resources
+                value:
+                  - configmaps
+            target:
+              kind: ClusterRole
+              name: loki-clusterrole
   valuesFrom:
     - targetPath: loki.storage.s3.endpoint
       kind: ConfigMap

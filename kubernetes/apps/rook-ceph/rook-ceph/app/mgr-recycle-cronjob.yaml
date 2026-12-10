@@ -4,10 +4,16 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: rook-ceph-mgr-recycle
-  # workaround: https://tracker.ceph.com/issues/40260 — remove when the ceph-mgr
-  # prometheus-module memory leak is fixed upstream and the active-mgr
-  # working-set trend stays flat without recycling.
+  # Tracked in https://github.com/rwlove/home-ops/issues/17026. No upstream
+  # issue gates this: the July leak (prometheus module, Ceph 20.2.2) was never
+  # matched to a Ceph tracker item. Remove when the active mgr stays flat with
+  # this CronJob suspended (retirement test below).
 spec:
+  # Retirement test 2026-12-10 → 2026-12-13 (#17026): on Ceph 20.2.4 the active
+  # mgr grows ~12Mi per 3h and flattens, vs ~330Mi/hr on 20.2.2, so the leak
+  # looks fixed. Suspended to prove it over 72h with no recycle. If the active
+  # mgr climbs past ~400Mi, set suspend back to false.
+  suspend: true
   # The active ceph-mgr leaks ~330Mi/hr — isolated 2026-07-17 to the
   # `prometheus` module (see cluster/helmrelease.yaml) — and OOMKills at the
   # 1536Mi limit every ~4h, an involuntary restart that fires OOMKilled

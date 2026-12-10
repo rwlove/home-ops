@@ -58,8 +58,10 @@ spec:
                     returns this on every restart, eviction or brief
                     unreadiness. Check replica count FIRST — this is
                     exactly what bit kustomize-mutating-webhook.
-                (2) 429 = the webhook shedding load under burst; scale it
-                    out rather than up (latency is rarely the axis).
+                (2) 429 = the webhook's own rate limiter shedding a burst.
+                    Raise its limit; scaling out does not help, because
+                    the apiserver pins a burst to one pod over a reused
+                    connection. Latency is rarely the axis.
                 (3) cert expiry / SNI mismatch — check the webhook's
                     Certificate and its caBundle.
 
@@ -99,6 +101,12 @@ spec:
                   — should be 3/3. At 1 replica any restart causes this.
               (2) `kubectl -n flux-system get pdb` — minAvailable 1 should
                   prevent a drain emptying the endpoint list.
+              (2a) 429 (not 503) = the per-pod RATE_LIMIT token bucket
+                  shedding a burst of parent dry-runs, typically during a
+                  Renovate merge train. More replicas do not help; raise
+                  RATE_LIMIT in the webhook's values.yaml. Per-pod
+                  counter: mutating_webhook_rate_limited_requests_total
+                  (not scraped; read via the pod's /metrics on 8443).
               (3) latency is usually NOT the cause; confirm with
                   `apiserver_admission_webhook_admission_duration_seconds`
                   before tuning resources (p95 is normally ~22ms).

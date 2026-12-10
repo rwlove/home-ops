@@ -21,6 +21,35 @@ spec:
   # browse) reads from Postgres and is unaffected by a queue-pod restart.
   replicas: 1
   priorityClassName: databases-cluster-critical
+  # Hardening (POD-6): non-root as the image's own dfly user (999), no caps,
+  # seccomp RuntimeDefault, read-only rootfs. Tested against the pinned image
+  # under these exact constraints (PING, Lua, SAVE; io_uring is already off
+  # on the nodes so it runs epoll either way). fsGroup 999 is what the
+  # operator sets by default; setting podSecurityContext replaces it, so it
+  # is restated.
+  serviceAccountName: dragonfly-instance
+  podSecurityContext:
+    fsGroup: 999
+    runAsGroup: 999
+    runAsNonRoot: true
+    runAsUser: 999
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+    readOnlyRootFilesystem: true
+  # No instance persists snapshots; /data (the image WORKDIR) is only a
+  # scratch dir, kept writable so an ad-hoc SAVE does not hit a read-only
+  # rootfs.
+  additionalVolumes:
+    - name: data
+      emptyDir: {}
+  additionalVolumeMounts:
+    - name: data
+      mountPath: /data
   resources:
     # request sized to the 14d working-set peak (2026-12-06 sweep), not the
     # limit: the limit is the --maxmemory headroom and stays unchanged.

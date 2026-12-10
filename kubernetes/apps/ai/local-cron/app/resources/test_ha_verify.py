@@ -20,11 +20,12 @@ DOWN_SINCE = "2026-11-27T08:13:32+00:00"
 
 
 def _row(eid, state="unavailable", exists=True, changed=DOWN_SINCE,
-         battery_ok=False):
+         battery_ok=False, live_siblings=0):
     if not exists:
         return {"id": eid, "exists": False}
     return {"id": eid, "exists": True, "state": state, "last_changed": changed,
-            "has_device": True, "battery_any": False, "battery_ok": battery_ok}
+            "has_device": True, "battery_any": False, "battery_ok": battery_ok,
+            "live_siblings": live_siblings}
 
 
 def _renderer(*rows):
@@ -154,6 +155,59 @@ class FullEmail(unittest.TestCase):
             _row(GOOD_KITCHEN, state="ok", battery_ok=True)), now=NOW)
         self.assertIn("[unverified dismissal removed", out)
         self.assertIn(BAD_KITCHEN + " [unverified entity]", out)
+
+
+class LiveSiblingCheck(unittest.TestCase):
+    # 2026-12-09: beast reported down from leftover Glances NIC/disk entities
+    # while 161 other entities on the same device were updating.
+    ETH = "sensor.beast_eno1_rx"
+    MD = "sensor.beast_md125_disk_read"
+    LAMP = "light.family_room_tall_lamp"
+    STALE = "2026-11-20T08:00:00+00:00"   # a week before NOW
+    BODY = ("PROBLEM: beast is down -- %s and %s are unavailable since "
+            "2026-11-20 03:00 ET (~7d)." % (ETH, MD))
+
+    def test_stale_entities_on_live_device_dropped(self):
+        out = ha_verify.verify(self.BODY, render=_renderer(
+            _row(self.ETH, changed=self.STALE, live_siblings=161),
+            _row(self.MD, changed=self.STALE, live_siblings=161)), now=NOW)
+        self.assertEqual(out.strip(), "")
+
+    def test_fresh_partial_outage_kept_and_annotated(self):
+        out = ha_verify.verify(self.BODY, render=_renderer(
+            _row(self.ETH, live_siblings=161),
+            _row(self.MD, changed=self.STALE, live_siblings=161)), now=NOW)
+        self.assertIn(self.ETH, out)
+        self.assertIn("[verified: device still reporting (161 live sibling "
+                      "entities)", out)
+
+    def test_annotation_idempotent(self):
+        render = _renderer(_row(self.ETH, live_siblings=161),
+                           _row(self.MD, live_siblings=161))
+        once = ha_verify.verify(self.BODY, render=render, now=NOW)
+        twice = ha_verify.verify(once, render=render, now=NOW)
+        self.assertEqual(twice.count("device still reporting"), 1)
+
+    def test_dark_device_still_reported(self):
+        body = "PROBLEM: %s unavailable since 2026-11-20 03:00 ET." % self.LAMP
+        out = ha_verify.verify(body, render=_renderer(
+            _row(self.LAMP, changed=self.STALE)), now=NOW)
+        self.assertIn(self.LAMP, out)
+        self.assertNotIn("device still reporting", out)
+
+    def test_one_dark_entity_keeps_chunk(self):
+        body = "PROBLEM: %s and %s are unavailable." % (self.ETH, self.LAMP)
+        out = ha_verify.verify(body, render=_renderer(
+            _row(self.ETH, changed=self.STALE, live_siblings=161),
+            _row(self.LAMP, changed=self.STALE)), now=NOW)
+        self.assertIn(self.LAMP, out)
+        self.assertNotIn("device still reporting", out)
+
+    def test_old_rows_without_field_unchanged(self):
+        row = _row(self.ETH, changed=self.STALE)
+        del row["live_siblings"]
+        out = ha_verify.verify(self.BODY, render=_renderer(row), now=NOW)
+        self.assertIn(self.ETH, out)
 
 
 class FailSafe(unittest.TestCase):

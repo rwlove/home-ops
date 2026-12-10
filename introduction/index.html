@@ -3758,7 +3758,7 @@ _Production-grade Kubernetes for a household._
 | **chrome-mcp** | Playwright-driven Chromium browser automation for agents |
 | **memory-mcp** | Cross-agent knowledge graph backed by Postgres + pgvector (bge-m3 1024-dim) |
 | **cilium-mcp** | Read-only Cilium / Hubble introspection (kubectl-mcp-style, Cilium-scoped) |
-| **flux-mcp** | Read-only Flux GitOps introspection (Flux Operator MCP server; laptop + Open WebUI, no Secret access) |
+| **flux-mcp** | Read-only Flux GitOps introspection (Flux Operator MCP server; laptop, no Secret access) |
 | **windmill-mcp** | Aggregated Windmill workspace tools (script run, flow trigger) |
 | **ghidra-mcp** | Headless Ghidra + GhidraMCP 2.0 reverse-engineering tools |
 | **notify-mcp** | Outbound notification fan-out (email) for agents + crons |
@@ -3839,7 +3839,7 @@ lane, and its OTLP trace producer) was removed 2026-07-06; the kagent
 fleet above replaced it, running entirely on local models.</p>
 <h3 id="surfaces-and-bridges">Surfaces and bridges<a class="headerlink" href="#surfaces-and-bridges" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>Open WebUI</strong> (<code>collab/</code>) — primary chat UI. Defaults to qwen3.6-35b-a3b on vllm-driver-spark (GB10). RAG runs over Qdrant with bge-m3 embeds (tei-embed-spark) + BGE reranker-v2-m3 in-process. Tool server wired in: the MCP gateway (the langgraph-agent-as-model registration and the HolmesGPT tool server are both gone).</li>
+<li><strong>Open WebUI</strong> (<code>collab/</code>) — primary chat UI. Defaults to qwen3.6-35b-a3b on vllm-driver-spark (GB10). RAG runs over Qdrant with bge-m3 embeds (tei-embed-spark) + BGE reranker-v2-m3 in-process. Tool server wired in: the MCP gateway, through its own <code>/openwebui/mcp</code> route that pins a read-only virtual server (search, time, memory reads, metrics and log queries, Home Assistant and Paperless reads, the music library, NetBox) (the langgraph-agent-as-model registration and the HolmesGPT tool server are both gone).</li>
 <li><strong>Khoj</strong> (<code>ai/</code>) — parallel personal-AI surface for notes + docs. Self-contained: own embedding pipeline (default gte-small, optionally ollama nomic-embed-text), chat via Ollama-P40. Does <strong>not</strong> consume the MCP gateway.</li>
 <li><strong>HolmesGPT</strong> — removed 2026-07-06 (no value delivered). The <code>windmill-investigate</code> route/receiver and the <code>alertmanager-holmesgpt-notify.ts</code> bridge were removed in Stage 1 (critical alerts now go straight to Pushover); the HolmesGPT deployment itself, its RBAC, its Open WebUI tool-server registration, and its Ollama/Authelia wiring were removed in Stage 2. HolmesGPT no longer exists anywhere in the cluster.</li>
 <li><strong>langgraph-agents</strong> — removed 2026-07-06. The FastAPI multi-agent runtime, its Postgres checkpoints (<code>postgres-langgraph-checkpoints</code>, deleted), vault PVCs (<code>langgraph-vault</code>/<code>langgraph-vault-rw</code>, deleted), and both public routes (<code>hai.${SECRET_DOMAIN}</code> and <code>hai-web.${SECRET_DOMAIN}</code>) are gone. <code>sync-receiver</code> — an sshd sidecar that existed solely to expose the langgraph-vault PVCs over rsync — was deleted alongside it. See <a href="https://github.com/rwlove/home-ops/blob/main/docs/src/ai_architecture.md#agent-fleet--status-today">Agent fleet — status today</a> for the historical roster.</li>

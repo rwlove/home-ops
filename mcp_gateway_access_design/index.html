@@ -1968,10 +1968,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#current-consumer-map-2026-10-01" class="md-nav__link">
+  <a href="#consumer-map-as-of-2026-10-01-historical" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Current consumer map (2026-10-01)
+        Consumer map as of 2026-10-01 (historical)
       
     </span>
   </a>
@@ -2791,10 +2791,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#current-consumer-map-2026-10-01" class="md-nav__link">
+  <a href="#consumer-map-as-of-2026-10-01-historical" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Current consumer map (2026-10-01)
+        Consumer map as of 2026-10-01 (historical)
       
     </span>
   </a>
@@ -2966,9 +2966,27 @@ migrated to consume tools <strong>through the gateway</strong> (all 17 agents no
 use the single <code>mcp-gateway</code> <code>RemoteMCPServer</code>) — see
 <a href="../kagent_mcp_gateway_migration/">kagent MCP-gateway migration</a>.
 Decision 1a (<code>open-webui</code> onto a bearer token) also landed (#14657).</p>
+<p><strong>2026-12-10: <code>open-webui</code> has its own scoped route.</strong> Open WebUI dials
+<code>https://mcp.${SECRET_DOMAIN}/openwebui/mcp</code> (HTTPRoute
+<code>mcp-gateway-openwebui</code>). The route rewrites the path to the broker's <code>/mcp</code>
+and <strong>sets</strong> <code>X-Mcp-Virtualserver: mcp-system/openwebui</code> server-side, so the
+client cannot pick a wider virtual server. Its SecurityPolicy
+(<code>mcp-gateway-openwebui-jwt</code>) validates the same Authelia JWT and admits only
+<code>sub=mcp-openwebui</code>, Open WebUI's own client (Decision 2's identity split, open
+question 1). The <code>openwebui</code> MCPVirtualServer is a read-only subset: search,
+time, memory reads, Prometheus and Grafana queries, Home Assistant reads,
+Paperless reads, the music library and NetBox reads. Open WebUI's old direct
+CNP egress to <code>mcp-system:8080</code> was removed.</p>
+<p><strong>Limit:</strong> a virtual server filters <code>tools/list</code> only. The broker does not
+check it on <code>tools/call</code> (upstream <code>docs/design/security-architecture.md</code>), so
+a client that already knows a tool name outside its set can still call it.
+Per-tool call enforcement is still Decision 2 and is not built. The broker
+also falls back to the full catalog for a virtual server it doesn't know, so
+the mcp-conformance canary flags any scoped profile that lists as many tools
+as the unscoped one.</p>
 </blockquote>
 <p>Owner: home-ops
-Last updated: 2026-11-12</p>
+Last updated: 2026-12-10</p>
 <h2 id="tldr">TL;DR<a class="headerlink" href="#tldr" title="Permanent link">&para;</a></h2>
 <p>The MCP gateway federates every server in <code>mcp-system</code> (<code>kubectl_*</code>,
 <code>omada_*</code>, <code>ha_*</code>, <code>netbox_*</code>, <code>comfyui_*</code>, …). "Can a policy give different
@@ -3011,7 +3029,10 @@ Envoy).</p>
 </blockquote>
 <p>Any authz design that attaches a policy to the Envoy serving <code>mcp</code>/<code>mcps</code> is
 wrong by construction, regardless of <code>sectionName</code>.</p>
-<h2 id="current-consumer-map-2026-10-01">Current consumer map (2026-10-01)<a class="headerlink" href="#current-consumer-map-2026-10-01" title="Permanent link">&para;</a></h2>
+<h2 id="consumer-map-as-of-2026-10-01-historical">Consumer map as of 2026-10-01 (historical)<a class="headerlink" href="#consumer-map-as-of-2026-10-01-historical" title="Permanent link">&para;</a></h2>
+<p>Superseded by the status notes at the top. <code>open-webui</code> now uses
+<code>/openwebui/mcp</code> with its own client and the read-only <code>openwebui</code> virtual
+server, and the kagent fleet goes through the gateway.</p>
 <table>
 <thead>
 <tr>

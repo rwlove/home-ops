@@ -1,0 +1,23 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.envoyproxy.io/securitypolicy_v1alpha1.json
+#
+# Deliberate PUBLIC exemption from the internal gateway's default extAuth
+# (internal-default-extauth):
+# Grafana public-dashboard view only (the grafana-public route in
+# helmrelease.yaml: token-scoped view page, token-scoped API, static
+# assets). It backs the Home Assistant GPU iframe, where an Authelia
+# redirect would render a broken panel. The main `grafana` route is NOT
+# targeted, so the gateway default gates the UI and API (admin tier).
+# With mergeType unset, this most-specific policy fully overrides the
+# gateway-level extAuth for this route (per the SecurityPolicy CRD).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: grafana-public
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: grafana-public
+  authorization:
+    defaultAction: Allow

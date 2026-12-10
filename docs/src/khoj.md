@@ -9,7 +9,7 @@ Khoj was previously documented here relative to the langgraph-agents multi-agent
 `kubernetes/apps/ai/khoj/`:
 
 - **Pod**: `ghcr.io/khoj-ai/khoj:2.0.0-beta.28`, port 42110
-- **External hostname**: `khoj.${SECRET_DOMAIN}` behind Authelia (gateway extAuth `SecurityPolicy`, admin tier; `/api/*` bypasses gateway auth for khoj API tokens)
+- **External hostname**: `khoj.${SECRET_DOMAIN}` behind Authelia, admin tier: the UI route has its own extAuth `SecurityPolicy`, and the `/api` route (`khoj-public`) has none, so the internal gateway's default extAuth gates it (see [Internal gateway auth](internal_gateway_auth.md))
 - **Internal mode**: `--anonymous-mode` (every request is the auto-bootstrapped "default" user — safe because the gateway extAuth `SecurityPolicy` is the gate; the oauth2-proxy sidecar was retired 2026-07-01, #12767)
 - **Database**: `postgres-khoj` (CNPG 3-replica, pgvector embeddings)
 - **PVCs**: `khoj-config` (`/root/.khoj/`), `khoj-models` (`/root/.cache/` for sentence-transformer downloads)
@@ -87,7 +87,7 @@ For programmatic use beyond the web UI:
 - `POST https://khoj.${SECRET_DOMAIN}/api/chat?q=<question>&agent=<slug>` — one-shot chat call
 - WebSocket: `wss://khoj.${SECRET_DOMAIN}/api/chat/ws?client=web` — streaming chat
 
-Auth: API token from the web UI (Settings → API).
+Auth: an Authelia session (admin tier). The `/api` paths sit behind the internal gateway's login like the UI, so a script needs a session cookie or a `kubectl port-forward` to the Service; a khoj API token alone is not enough.
 
 ## Troubleshooting
 

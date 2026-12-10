@@ -1,0 +1,25 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.envoyproxy.io/securitypolicy_v1alpha1.json
+#
+# Deliberate PUBLIC exemption from the internal gateway's default extAuth
+# (internal-default-extauth):
+# Open WebUI's own Authelia OIDC login is the gate (WEBUI_URL + OAUTH_*
+# env in helmrelease.yaml); every UI page and API call still needs an
+# Open WebUI session. Gateway extAuth on top would apply Authelia's
+# 5-minute session inactivity to the app's long-lived API and WebSocket
+# calls (chat streaming), dropping them mid-conversation.
+# The open-webui host stays in Authelia's household ACL tier as a
+# fallback: if this policy is removed, the route is gated, not denied.
+# With mergeType unset, this most-specific policy fully overrides the
+# gateway-level extAuth for this route (per the SecurityPolicy CRD).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: open-webui-public
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: open-webui
+  authorization:
+    defaultAction: Allow

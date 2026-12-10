@@ -1,0 +1,26 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.envoyproxy.io/securitypolicy_v1alpha1.json
+#
+# Deliberate PUBLIC exemption from the internal gateway's default extAuth
+# (internal-default-extauth):
+# kagent agents-as-MCP endpoint (httproute-mcp.yaml) for non-interactive
+# MCP clients (Claude Code CLI, SDK clients), which cannot complete an
+# Authelia login. This keeps the route's current access model unchanged
+# when the gateway default lands.
+# Interim: replace with a JWT or extAuth policy once the client config
+# gains a token-minting header helper (cypher review before that change).
+# Targets kagent-mcp only; the kagent UI route keeps its own extAuth
+# policy (securitypolicy.yaml).
+# With mergeType unset, this most-specific policy fully overrides the
+# gateway-level extAuth for this route (per the SecurityPolicy CRD).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: kagent-mcp-public
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: kagent-mcp
+  authorization:
+    defaultAction: Allow

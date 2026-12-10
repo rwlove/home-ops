@@ -106,6 +106,7 @@ Flux delivers `kubernetes/apps/` through four tier parents (`cluster-infra`, `cl
 - Secrets stored in 1Password, referenced via `external-secrets`
 - Apps use `HelmRelease` via Flux, rarely raw manifests
 - Clusters are mostly identical except for app selections and sizing
+- A new route on the internal gateway is login-gated and denied until classified: add its host to an Authelia ACL rule, or give it its own `SecurityPolicy` (`securitypolicy-public.yaml` for a deliberate exemption). See `docs/src/internal_gateway_auth.md`
 
 #### Flux suspend / disable workflow
 

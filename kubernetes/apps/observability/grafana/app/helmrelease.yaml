@@ -298,30 +298,32 @@ spec:
       # SECURITY POSTURE — read before changing any of the three
       # settings below; they are load-bearing together.
       #
-      # Grafana on the internal gateway has no SecurityPolicy, no login
-      # form and no OIDC, and anonymous users are Admin. So any device
-      # on the LAN has full Grafana admin — datasources, users, the lot.
-      # That is a real privilege gap, but neither obvious fix is safe on
-      # its own, which is why this is a comment and not a change:
+      # Grafana has no login form and no OIDC, and anonymous users are
+      # Admin. The gate is the internal gateway: the `grafana` route has
+      # no SecurityPolicy of its own, so internal-default-extauth sends
+      # every UI and API request through Authelia, whose ACL puts this
+      # host in the admin tier (group lldap_admin). Anonymous Admin is
+      # therefore only reachable by lldap_admin users who already passed
+      # Authelia; it is no longer open to any LAN device.
       #
-      #   * Adding an extAuth SecurityPolicy WOULD BREAK Home Assistant.
-      #     ../home-assistant-config/dashboards/gpu.yaml iframes
-      #     grafana.${SECRET_DOMAIN}/d/Oxed_c6Wz/...?kiosk — an Authelia
-      #     redirect inside that iframe renders a broken panel. This is
-      #     also why GF_SECURITY_ALLOW_EMBEDDING is true.
+      #   * Keep anonymous Admin. Dropping org_role to Viewer WOULD LOCK
+      #     ADMIN OUT ENTIRELY: disable_login_form is true, no
+      #     OAuth/OIDC provider is configured, and grafana-secret carries
+      #     only Postgres credentials (no admin user/password). Anonymous
+      #     Admin behind the admin gate IS the administration path.
       #
-      #   * Dropping org_role to Viewer WOULD LOCK ADMIN OUT ENTIRELY.
-      #     disable_login_form is true, no OAuth/OIDC provider is
-      #     configured, and grafana-secret carries only Postgres
-      #     credentials — no admin user/password. Anonymous Admin IS the
-      #     administration path today.
+      #   * Home Assistant does not use the gated UI. The GPU panel in
+      #     ../home-assistant-config/dashboards/gpu.yaml iframes a Grafana
+      #     PUBLIC dashboard (/public-dashboards/<token>, backed by the
+      #     variable-free gpu-public dashboard in ./dashboard), served by
+      #     the separate grafana-public route, which is exempt from extAuth
+      #     (securitypolicy-public.yaml). An Authelia redirect inside an
+      #     iframe renders a broken panel, which is why that route exists
+      #     and why GF_SECURITY_ALLOW_EMBEDDING stays true.
       #
-      # The safe order is therefore two steps, not one: first establish
-      # an authenticated admin path (re-enable the login form with an
-      # admin credential in the ExternalSecret, or wire Authelia OIDC),
-      # verify you can administer Grafana with it, and only then drop
-      # anonymous to Viewer — which keeps the HA iframe working, since
-      # viewing a dashboard needs Viewer, not Admin.
+      # Do not add a SecurityPolicy to the `grafana` route itself: with
+      # mergeType unset it would replace the gateway default for that
+      # route, and an Allow policy there would reopen anonymous Admin.
       auth:
         disable_login_form: true
       auth.anonymous:
@@ -383,6 +385,40 @@ spec:
         enabled: true
         hostnames:
           - "{{ .Release.Name }}.${SECRET_DOMAIN}"
+        parentRefs:
+          - name: internal
+            namespace: network
+            sectionName: https
+      # grafana-public: only the anonymous public-dashboard view, its
+      # token-scoped API and the static frontend assets. Everything else
+      # on the host stays on `main`, gated by the internal gateway's
+      # default extAuth (admin tier). Envoy Gateway ranks RegularExpression
+      # above PathPrefix and a longer prefix above `/`, so these paths
+      # win over `main` on the same hostname. securitypolicy-public.yaml
+      # exempts this route.
+      #   /public-dashboards/<32-hex token>  view page (regex excludes
+      #                                      /public-dashboards/list)
+      #   /api/public/dashboards/<token>/... dashboard JSON, panel query,
+      #                                      annotations (token-checked)
+      #   /public/...                        static build, fonts, images,
+      #                                      plugin assets (no data)
+      # The share itself is a Grafana DB object, created once with
+      #   POST /api/dashboards/uid/gpu-public/public-dashboards
+      # and a pinned accessToken, so the URL survives a re-create.
+      public:
+        enabled: true
+        hostnames:
+          - "{{ .Release.Name }}.${SECRET_DOMAIN}"
+        matches:
+          - path:
+              type: RegularExpression
+              value: "/public-dashboards/[0-9a-f]{32}"
+          - path:
+              type: PathPrefix
+              value: /api/public/
+          - path:
+              type: PathPrefix
+              value: /public/
         parentRefs:
           - name: internal
             namespace: network

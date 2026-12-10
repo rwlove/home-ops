@@ -7,3 +7,32 @@ resources:
   - ./objectstore.yaml
   - ./podmonitor.yaml
   - ./scheduledbackup.yaml
+patches:
+  # CloudNativePG 1.31 fleet defaults, set once here for every Cluster.
+  # Neither field is part of the instance PodSpec, so applying them rolls no
+  # pod and triggers no switchover (see docs/src/cnpg_operations.md).
+  #
+  # podFailureDomainKeys: pick synchronous standbys outside the primary's
+  # zone (topology.kubernetes.io/zone = the physical chassis; the beast VMs
+  # share one zone). Kubernetes >= 1.35 copies the node's zone label onto each
+  # pod at bind time. If too few cross-zone standbys exist, or a pod lacks the
+  # label, CNPG drops the constraint and selects standbys as before, so writes
+  # never wait on an unreachable acknowledgment. `add` under `synchronous`
+  # fails the build if a Cluster has no synchronous stanza, rather than
+  # emitting a stanza without the required method/number.
+  #
+  # resourcesUpdateStrategy: inPlace resizes cpu/memory through pods/resize
+  # instead of rolling the instances. A memory-limit decrease, an added or
+  # removed request/limit, a QoS-class change or an infeasible resize still
+  # falls back to the normal rolling update.
+  - target:
+      group: postgresql.cnpg.io
+      kind: Cluster
+    patch: |-
+      - op: add
+        path: /spec/postgresql/synchronous/podFailureDomainKeys
+        value:
+          - topology.kubernetes.io/zone
+      - op: add
+        path: /spec/resourcesUpdateStrategy
+        value: inPlace

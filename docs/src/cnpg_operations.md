@@ -184,6 +184,45 @@ instance-manager rewrites it on its own whenever a standby goes
 unhealthy/healthy, so `SHOW synchronous_standby_names;` on the primary
 reflects live replica health, not a static string.
 
+#### Zone-aware standby selection (CNPG 1.31)
+
+The shared `components/cnpg-app-database` Component patches every
+`Cluster` with `synchronous.podFailureDomainKeys:
+[topology.kubernetes.io/zone]`. The zone label is the physical chassis:
+every bare-metal node is its own zone, and the four worker VMs on the big
+storage host share one. Kubernetes 1.35+ copies the node's zone label onto
+each pod when it is bound, so the operator reads it from the instance pods
+and never consults the Node. With the key set, only standbys in a
+different zone from the primary go into `synchronous_standby_names`, so
+the acknowledged commit never lives only on the same chassis as the
+primary.
+
+The constraint is all-or-nothing. If no healthy standby sits outside the
+primary's zone, or any instance pod lacks the label, CNPG drops it and
+picks standbys exactly as before. Writes never wait for an
+acknowledgment that can't arrive, and with `number: 1` the required
+acknowledgment count never goes down. Control-plane-tainted and GPU nodes
+carry no zone label, but database pods can't schedule there.
+
+Check it:
+
+```bash
+# SYNCTOPOLOGY column: TopologySatisfied / InsufficientCrossDomainReplicas / TopologyNotExtracted
+kubectl get clusters.postgresql.cnpg.io -n databases -o wide
+# Per-instance zones as the operator sees them
+kubectl get cluster -n databases postgres-<app> -o jsonpath='{.status.topology}'
+```
+
+`InsufficientCrossDomainReplicas` means the instances have bunched up,
+usually two on the shared-chassis VMs. Most clusters use the default
+`preferred` hostname anti-affinity, so the scheduler's zone spreading
+keeps them apart only on a best-effort basis. `postgres-medikeep` also
+sets `required` zone anti-affinity (#16854). Pass a parent `patches:`
+entry in the cluster's own `kustomization.yaml` to opt one cluster out
+(Components apply before the parent's patches). The JSON6902 `add` fails
+the build for a `Cluster` with no `synchronous` stanza. That's deliberate:
+it stops an emitted stanza that lacks the required `method`/`number`.
+
 That async fallback is what the `CNPGNoSyncStandby` alert (warning, `for:
 30m`) catches: a primary reporting zero synchronous standbys. A replica
 restart, switchover or node drain stays under the window. When it fires,
@@ -474,6 +513,43 @@ does **not** manage `GRANT`s. Pattern (live example: the `arnold` role on
 Pre-existing hand-created roles (e.g. `health_ro`) are not declared and
 must not be added to `managed.roles` without first reconciling their
 attributes.
+
+### Resizing CPU / memory (in place, CNPG 1.31)
+
+The `cnpg-app-database` Component sets `resourcesUpdateStrategy: inPlace`
+on every `Cluster`. A change to `spec.resources` goes through the pod
+`resize` subresource: the `postgres` container (and the barman-cloud
+sidecar if its resources change) is resized without a restart, and the
+primary needs no switchover. Kubernetes 1.33+ is required (nodes run
+1.36), and the operator needs `patch` on `pods/resize`, which chart 0.30.0
+already grants.
+
+The operator falls back to the normal rolling update (standbys, then a
+switchover) when:
+
+- a **memory limit goes down**. PostgreSQL holds its memory, so this
+  can't apply in place. Raising limits and changing requests both resize
+  in place.
+- a request or limit entry is **added or removed**, for example a first
+  CPU limit. Every cluster today is Burstable with no CPU limit.
+- the change flips the pod's QoS class (Burstable <-> Guaranteed).
+- the resize is **infeasible** on the node. On 1.36 the API server
+  rejects it, CNPG emits an `InPlaceResizeFailed` event on the `Cluster`,
+  and it recreates the pod so the scheduler can choose another node.
+- anything else in the pod spec changes in the same edit. Ship resource
+  changes on their own, not alongside an image or affinity change.
+
+A **deferred** resize (the node is temporarily short) waits indefinitely
+and shows only as the pod's `PodResizePending` condition, not in the
+`Cluster` status. A memory increase does not raise `shared_buffers`,
+which still needs a restart.
+
+```sh
+# After merging a Goldilocks right-sizing change
+kubectl get events -n databases --field-selector involvedObject.name=postgres-<app> | grep -i resize
+kubectl get pod -n databases -l cnpg.io/cluster=postgres-<app> \
+  -o custom-columns=NAME:.metadata.name,RESTARTS:.status.containerStatuses[0].restartCount,MEM:.spec.containers[0].resources
+```
 
 ### Scaling instances
 

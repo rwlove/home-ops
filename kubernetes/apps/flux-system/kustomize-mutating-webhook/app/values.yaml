@@ -31,10 +31,11 @@ image:
 # momentary unreadiness returns 503 to every Kustomization apply in
 # flight. 429 is the webhook's own overload response under burst.
 #
-# Replicas remain the correct fix, but for that reason rather than the
-# one first given: 3 pods mean a single pod restarting never empties the
-# endpoint list, and burst capacity is 3x. Latency was never the issue,
-# so CPU/memory tuning would have achieved nothing.
+# Replicas remain the correct fix for 503, but for that reason rather than
+# the one first given: 3 pods mean a single pod restarting never empties
+# the endpoint list. They do NOT multiply burst capacity for 429 — see
+# RATE_LIMIT below. Latency was never the issue, so CPU/memory tuning
+# would have achieved nothing.
 #
 # Lesson worth keeping: measure admission webhooks from the APISERVER
 # side (apiserver_admission_webhook_*), not from the webhook's own logs.
@@ -79,6 +80,21 @@ env:
   # Tracking: #16346.
   # workaround: https://github.com/xunholy/fluxcd-kustomize-mutating-webhook/pull/69 — remove when a released chart/image containing the fix for #68 is deployed
   AUTO_UPDATE_KUSTOMIZATIONS: "false"
+  # Chart default 100. The limiter is rate.NewLimiter(RATE_LIMIT, RATE_LIMIT)
+  # on /mutate, per pod: 100/s with a burst of 100.
+  # That is below Flux's normal load. On every new Git revision each tier
+  # parent server-side DRY-RUNS every child Kustomization for drift
+  # detection, and dry-runs go through admission too. On 2026-12-10, an
+  # 18-PR Renovate merge train peaked at 192 dry-runs/s (apiserver audit
+  # log). All 10 resulting 429s came through one apiserver and landed on
+  # 2 of the 3 pods. Most likely the apiserver reuses one HTTP/2 connection
+  # per webhook, which pins a burst to one pod, so replicas do not add
+  # burst capacity.
+  # The apiserver is the only client and failurePolicy is Fail, so every
+  # 429 is a failed apply; throttling here protects nothing. Admission p95
+  # is ~22ms, so a pod has ample headroom. 1000 is ~5x the measured peak
+  # and still bounds a runaway loop.
+  RATE_LIMIT: "1000"
 # Chart NP egress uses ipBlock 0.0.0.0/0 for 443/6443, which Cilium does
 # not match against the kube-apiserver (host-network identity, separate
 # from `world`). With it enabled, the 0.11.0 informer hangs on its

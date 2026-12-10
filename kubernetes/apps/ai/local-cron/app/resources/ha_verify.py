@@ -6,7 +6,7 @@ the shared triage_run.py send-gate emails a PROBLEM body, every finding chunk
 that names a Home Assistant entity_id is checked against live HA state, read
 through one POST /api/template call.
 
-Five classes of claim the local model has gotten wrong (2026-11-24 test runs
+Six classes of claim the local model has gotten wrong (2026-11-24 test runs
 and the 2026-11-27 production email of the smart-home triage):
 
 1. BATTERY ON A DEVICE WITH NO WORKING BATTERY SENSOR. "Check/replace the
@@ -43,6 +43,20 @@ and the 2026-11-27 production email of the smart-home triage):
    are often disabled and absent from states by design). The id is not
    guessed or substituted.
 
+6. "HOST DOWN" FROM STALE ENTITIES (2026-12-09). The email reported beast as
+   down because sensor.beast_eno1_rx and other Glances entities were
+   unavailable. Those were leftovers for NICs and disks that no longer
+   exist; the 160+ other entities on the same device were updating
+   normally. For a down claim, every named unavailable/unknown entity is
+   checked for live siblings: other sensor/binary_sensor entities on the
+   same device that hold a normal state and reported within the last hour.
+   If all of them have live siblings, the device is up. The chunk is
+   DROPPED when every such entity has been unavailable for >= 24h (stale
+   leftovers). Otherwise a "[verified: device still reporting ...]" tag is
+   added so the human sees the device is up and only those entities are
+   gone. An entity with no device, or whose device has no live siblings
+   (the whole device is dark), keeps the existing behaviour.
+
 FAIL-SAFE DIRECTION: HA_TOKEN unset, HA unreachable, a template error or an
 unparseable reply -> the body is returned UNCHANGED. Chunks naming no
 entity_id pass through byte-for-byte unless they carry dismissal wording.
@@ -60,6 +74,10 @@ import longhorn_verify  # reuse its markdown chunk splitter (same discipline)
 
 TZ = ZoneInfo("America/New_York")
 BAD_STATES = ("unavailable", "unknown")
+# An entity down this long on a device that still reports is a leftover
+# (a removed NIC/disk, a retired child entity), not an outage.
+STALE_SECONDS = 86400
+_DEVICE_UP = "[verified: device still reporting"
 
 _ENTITY = re.compile(
     r"\b((?:sensor|binary_sensor|camera|switch|light|lock|cover|climate|fan|"
@@ -142,11 +160,26 @@ _TEMPLATE = r"""
         {%- endif -%}
       {%- endfor -%}
     {%- endif -%}
+    {%- set lv = namespace(n=0) -%}
+    {%- if d and s.state in ['unavailable', 'unknown'] -%}
+      {%- for x in device_entities(d) if x != e
+            and x.split('.')[0] in ['sensor', 'binary_sensor'] -%}
+        {%- set o = states[x] -%}
+        {%- if o is not none and o.state not in ['unavailable', 'unknown'] -%}
+          {%- set seen = o.last_reported if o.last_reported is defined
+                         else o.last_updated -%}
+          {%- if as_timestamp(now()) - as_timestamp(seen) < 3600 -%}
+            {%- set lv.n = lv.n + 1 -%}
+          {%- endif -%}
+        {%- endif -%}
+      {%- endfor -%}
+    {%- endif -%}
     {%- set ns.rows = ns.rows + [{
         'id': e, 'exists': true, 'state': s.state,
         'last_changed': s.last_changed.isoformat(),
         'has_device': d is not none,
-        'battery_any': bn.any, 'battery_ok': bn.ok}] -%}
+        'battery_any': bn.any, 'battery_ok': bn.ok,
+        'live_siblings': lv.n}] -%}
   {%- endif -%}
 {%- endfor -%}
 {{ ns.rows | to_json }}
@@ -178,6 +211,11 @@ def _fmt_duration(seconds):
     if hours:
         return "%dh %02dm" % (hours, mins)
     return "%dm" % mins
+
+
+def _down_seconds(fact, now):
+    changed = datetime.datetime.fromisoformat(fact["last_changed"])
+    return (now - changed).total_seconds()
 
 
 def _verified_since(fact, now):
@@ -250,6 +288,12 @@ def _check_chunk(chunk, facts, now):
         if _DOWN_CLAIM.search(prose):
             if all(f["state"] not in BAD_STATES for f in known):
                 return None, "down claim, every named entity reports a normal state"
+            bad = [f for f in known if f["state"] in BAD_STATES]
+            device_up = bad and all(f.get("live_siblings", 0) > 0 for f in bad)
+            if device_up and all(_down_seconds(f, now) >= STALE_SECONDS
+                                 for f in bad):
+                return None, ("down claim, every unavailable entity is a stale "
+                              "leftover (>=24h) on a device that still reports")
             first = known[0]
             if first["state"] in BAD_STATES:
                 stripped = _PAREN_DUR.sub("", _SINCE.sub("", work))
@@ -262,6 +306,14 @@ def _check_chunk(chunk, facts, now):
                     work = new
                     reasons.append("duration replaced from %s last_changed"
                                    % first["id"])
+            if device_up and _DEVICE_UP not in work:
+                lines = work.split("\n")
+                lines[0] = lines[0].rstrip() + (
+                    " %s (%d live sibling entities) -- the device is up, only "
+                    "the named entities are unavailable]"
+                    % (_DEVICE_UP, min(f["live_siblings"] for f in bad)))
+                work = "\n".join(lines)
+                reasons.append("device still up, live sibling entities")
 
     after = _strip_dismissals(work, facts)
     if after != work:

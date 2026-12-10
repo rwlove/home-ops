@@ -1,0 +1,35 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.envoyproxy.io/securitypolicy_v1alpha1.json
+# Same Authelia JWT validation as mcp-gateway-jwt, plus a client check: only a
+# token whose `sub` is the `mcp-openwebui` client (Open WebUI's own
+# client_credentials identity) may use the Open WebUI route. Every other
+# identity, including the shared `mcp-gateway` client, is refused with 403.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: mcp-gateway-openwebui-jwt
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: mcp-gateway-openwebui
+  jwt:
+    providers:
+      - name: authelia
+        issuer: "https://auth.${SECRET_DOMAIN}"
+        audiences:
+          - mcp-gateway
+        remoteJWKS:
+          uri: "https://auth.${SECRET_DOMAIN}/jwks.json"
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: allow-openwebui-client
+        action: Allow
+        principal:
+          jwt:
+            provider: authelia
+            claims:
+              - name: sub
+                values:
+                  - mcp-openwebui

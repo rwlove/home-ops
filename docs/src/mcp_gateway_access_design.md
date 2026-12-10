@@ -12,9 +12,29 @@ its hard constraints carry forward here unchanged.
 > use the single `mcp-gateway` `RemoteMCPServer`) — see
 > [kagent MCP-gateway migration](kagent_mcp_gateway_migration.md).
 > Decision 1a (`open-webui` onto a bearer token) also landed (#14657).
+>
+> **2026-12-10: `open-webui` has its own scoped route.** Open WebUI dials
+> `https://mcp.${SECRET_DOMAIN}/openwebui/mcp` (HTTPRoute
+> `mcp-gateway-openwebui`). The route rewrites the path to the broker's `/mcp`
+> and **sets** `X-Mcp-Virtualserver: mcp-system/openwebui` server-side, so the
+> client cannot pick a wider virtual server. Its SecurityPolicy
+> (`mcp-gateway-openwebui-jwt`) validates the same Authelia JWT and admits only
+> `sub=mcp-openwebui`, Open WebUI's own client (Decision 2's identity split, open
+> question 1). The `openwebui` MCPVirtualServer is a read-only subset: search,
+> time, memory reads, Prometheus and Grafana queries, Home Assistant reads,
+> Paperless reads, the music library and NetBox reads. Open WebUI's old direct
+> CNP egress to `mcp-system:8080` was removed.
+>
+> **Limit:** a virtual server filters `tools/list` only. The broker does not
+> check it on `tools/call` (upstream `docs/design/security-architecture.md`), so
+> a client that already knows a tool name outside its set can still call it.
+> Per-tool call enforcement is still Decision 2 and is not built. The broker
+> also falls back to the full catalog for a virtual server it doesn't know, so
+> the mcp-conformance canary flags any scoped profile that lists as many tools
+> as the unscoped one.
 
 Owner: home-ops
-Last updated: 2026-11-12
+Last updated: 2026-12-10
 
 ## TL;DR
 
@@ -59,7 +79,11 @@ Do not re-derive this; it cost a shared-gateway outage to learn:
 Any authz design that attaches a policy to the Envoy serving `mcp`/`mcps` is
 wrong by construction, regardless of `sectionName`.
 
-## Current consumer map (2026-10-01)
+## Consumer map as of 2026-10-01 (historical)
+
+Superseded by the status notes at the top. `open-webui` now uses
+`/openwebui/mcp` with its own client and the read-only `openwebui` virtual
+server, and the kagent fleet goes through the gateway.
 
 | Consumer | Path to tools | Identity / enforcement |
 |---|---|---|

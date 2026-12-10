@@ -223,18 +223,22 @@ spec:
               # managed by the open-webui-mcp-jwt-rotator CronJob via the admin
               # API (POST /api/v1/configs/tool_servers). Editing the value here
               # only affects a fresh/empty DB. auth_type stays "none" in the
-              # seed; the rotator flips it to bearer on first run.
+              # seed; the rotator flips it to bearer on first run. For an MCP
+              # server open-webui dials `url` exactly (`path` is OpenAPI-only),
+              # and /openwebui/mcp is the dedicated route that pins the
+              # read-only openwebui virtual server.
               TOOL_SERVER_CONNECTIONS: |-
                 [
                   {
-                    "url": "https://mcp.${SECRET_DOMAIN}/mcp",
+                    "url": "https://mcp.${SECRET_DOMAIN}/openwebui/mcp",
+                    "path": "",
                     "type": "mcp",
                     "auth_type": "none",
                     "config": {"enable": true},
                     "info": {
                       "id": "lovenet-gateway",
                       "name": "Lovenet MCP Gateway",
-                      "description": "Aggregated MCP tools: kubectl, grafana, ha, paperless, prometheus, frigate, omada, netbox, *arr, searxng, memory (knowledge-graph search across all agents)"
+                      "description": "Read-only MCP tools: search, time, memory, prometheus/grafana queries, Home Assistant state, paperless search, music library, netbox"
                     }
                   }
                 ]
@@ -381,17 +385,6 @@ spec:
               - ports:
                   - port: "6333"
                     protocol: TCP
-          # mcp-system/mcp-gateway — TOOL_SERVER_CONNECTIONS includes the
-          # gateway at mcp-gateway.mcp-system:8080/mcp. Select the whole ns
-          # (matches the langgraph-agents convention) — the mcp-system ns
-          # is itself default-deny locked-down.
-          - toEndpoints:
-              - matchLabels:
-                  io.kubernetes.pod.namespace: mcp-system
-            toPorts:
-              - ports:
-                  - port: "8080"
-                    protocol: TCP
           # External tool egress: open-webui's web-search backend (searxng,
           # in-cluster — covered intra-ns via baseline), plus an open list
           # of user-configured external integrations (image gen APIs, image
@@ -420,7 +413,10 @@ spec:
           # the envoy pod on its container port, NOT world:443 (which
           # doesn't match cluster LB IPs) and NOT authelia:9091 directly
           # (which open-webui never connects to because of how it's
-          # configured). Mirrors pump-oauth2-proxy PR #11559.
+          # configured). Mirrors pump-oauth2-proxy PR #11559. The MCP gateway
+          # (mcp.${SECRET_DOMAIN}/openwebui/mcp) is reached the same way; the
+          # old direct egress to mcp-system:8080 was removed because the
+          # broker only admits the envoy gateway.
           - toEndpoints:
               - matchLabels:
                   io.kubernetes.pod.namespace: network

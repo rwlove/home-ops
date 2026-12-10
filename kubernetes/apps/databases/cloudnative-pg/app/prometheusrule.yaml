@@ -120,6 +120,27 @@ spec:
           for: 15m
           labels:
             severity: warning
+        # #17020 set synchronous.podFailureDomainKeys to the zone label, so a
+        # sync standby must sit in a different zone (host) than the primary.
+        # CNPG reports whether it can meet that as the Cluster condition
+        # SyncReplicationTopologySatisfied, exported by kube-state-metrics
+        # CRSM as one series per condition carrying its CURRENT status (see
+        # BackupStale below). A series with status!="True" means the cluster
+        # cannot place a cross-zone sync standby and a single host failure
+        # could take the primary and its only sync copy together. True on
+        # all 28 clusters 2026-12-10. for: 1h rides out a node drain or a
+        # host reboot, which reshuffle instances and recover on their own.
+        - alert: CNPGSyncTopologyUnsatisfied
+          annotations:
+            description: Cluster {{ $labels.cluster }} in {{ $labels.namespace }} has reported SyncReplicationTopologySatisfied={{ $labels.status }} for 1 hour; no synchronous standby sits in a different zone from the primary. Check instance placement with `kubectl cnpg status`.
+            summary: CNPG cluster has no cross-zone synchronous standby.
+          expr: |-
+            max by (cluster, namespace, status) (
+              cnpg_cluster_condition_last_transition_time{type="SyncReplicationTopologySatisfied", status!="True"}
+            )
+          for: 1h
+          labels:
+            severity: warning
         # Fires while archiving is failing now: the last failure is newer
         # than the last successful archive. Both gauges are timestamps, so a
         # pod restart re-emitting them doesn't false-fire (the delta()[5m]

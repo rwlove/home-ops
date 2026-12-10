@@ -1,5 +1,6 @@
 ---
-# promtool unit tests for CNPGNoSyncStandby and CNPGReplicaDiverged in
+# promtool unit tests for CNPGNoSyncStandby, CNPGReplicaDiverged and
+# CNPGSyncTopologyUnsatisfied in
 # prometheusrule.yaml. Not a
 # Kubernetes manifest: it is deliberately absent from kustomization.yaml, so
 # Flux never applies it.
@@ -143,3 +144,53 @@ tests:
             exp_annotations:
               description: Cluster databases/postgres-x-metrics in databases has 1 diverged replica(s), fenced and out of the failover quorum. Rebuild with `kubectl cnpg destroy <cluster> <instance>`; `kubectl cnpg status` names the instance.
               summary: CNPG replica diverged from the primary's timeline.
+
+  # Satisfied topology (the only state seen live) does not fire.
+  - name: satisfied sync topology does not fire
+    interval: 1m
+    input_series:
+      - series: 'cnpg_cluster_condition_last_transition_time{namespace="databases", cluster="postgres-x", type="SyncReplicationTopologySatisfied", status="True"}'
+        values: "1765400000x120"
+    alert_rule_test:
+      - eval_time: 120m
+        alertname: CNPGSyncTopologyUnsatisfied
+        exp_alerts: []
+
+  # A 40 min unsatisfied spell (node drain) stays under for: 1h. CRSM swaps
+  # the True series for a False one and back.
+  - name: brief unsatisfied topology does not fire
+    interval: 1m
+    input_series:
+      - series: 'cnpg_cluster_condition_last_transition_time{namespace="databases", cluster="postgres-x", type="SyncReplicationTopologySatisfied", status="True"}'
+        values: "1765400000x10 _x40 1765403000x70"
+      - series: 'cnpg_cluster_condition_last_transition_time{namespace="databases", cluster="postgres-x", type="SyncReplicationTopologySatisfied", status="False"}'
+        values: "_x10 1765400600x40 _x70"
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: CNPGSyncTopologyUnsatisfied
+        exp_alerts: []
+      - eval_time: 120m
+        alertname: CNPGSyncTopologyUnsatisfied
+        exp_alerts: []
+
+  # Sustained unsatisfied topology fires after 1h.
+  - name: sustained unsatisfied topology fires
+    interval: 1m
+    input_series:
+      - series: 'cnpg_cluster_condition_last_transition_time{namespace="databases", cluster="postgres-x", type="SyncReplicationTopologySatisfied", status="False"}'
+        values: "1765400000x120"
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: CNPGSyncTopologyUnsatisfied
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: CNPGSyncTopologyUnsatisfied
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: databases
+              cluster: postgres-x
+              status: "False"
+            exp_annotations:
+              description: Cluster postgres-x in databases has reported SyncReplicationTopologySatisfied=False for 1 hour; no synchronous standby sits in a different zone from the primary. Check instance placement with `kubectl cnpg status`.
+              summary: CNPG cluster has no cross-zone synchronous standby.

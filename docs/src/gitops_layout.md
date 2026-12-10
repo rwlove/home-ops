@@ -86,6 +86,11 @@ data:
 - every Namespace.
 
 Retiring a protected object takes a manual delete after its Git removal.
+If it is a Flux Kustomization, suspend it (`flux suspend ks <name> -n <ns>`)
+**before** the removal merges. The live Kustomization outlives the merge, so
+once its `path` is gone from Git, every reconcile fails with `kustomization
+path not found` and `FluxReconciliationFailure` fires until it is suspended or
+deleted (av1corrector, #16974).
 
 ## Moving a dir between parents
 

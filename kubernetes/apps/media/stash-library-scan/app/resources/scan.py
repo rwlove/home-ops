@@ -49,8 +49,10 @@ SCAN_FLAGS = {
     "scanGenerateImagePhashes": True,
 }
 
-# python:*-alpine is musl, which surfaces brief CoreDNS hiccups as
-# EAI_AGAIN instead of retrying. Every call targets an in-cluster Service,
+# Brief CoreDNS hiccups surface as EAI_AGAIN; this bit hardest on the old
+# python:*-alpine (musl) base, which doesn't retry internally the way glibc
+# (the -slim base now) does. Kept as a cheap belt-and-braces. Every call
+# targets an in-cluster Service,
 # and both the scan mutation and the job lookup are safe to repeat.
 MAX_ATTEMPTS = 4
 RETRY_BACKOFF_S = 2

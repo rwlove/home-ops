@@ -1,0 +1,53 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.envoyproxy.io/securitypolicy_v1alpha1.json
+#
+# Default extAuth on the internal gateway's https listener: login by
+# default for every LAN-facing route, mirroring external-default-extauth.
+# Any HTTPRoute that attaches WITHOUT its own SecurityPolicy is gated by
+# Authelia. Machine-client routes each carry an explicit
+# `<app>-public` SecurityPolicy (authorization defaultAction Allow), and
+# per-app extAuth/JWT policies stay as they are. With mergeType unset,
+# a route-level policy fully overrides this one for that route (per the
+# SecurityPolicy CRD: "only the most specific configuration takes
+# effect"; verified live on Envoy Gateway v1.10.1, where
+# external-default-extauth reports Overridden for its -public routes).
+#
+# sectionName pins this to the https listener so the http→https
+# redirect route (and pump-ingest's plain-http device path) keep working.
+#
+# failOpen stays false: Authelia down means deny, not an open LAN.
+# Break-glass: kubectl port-forward to the app's Service, or revert the
+# commit that added this file.
+#
+# Authelia's access_control has default_policy deny, so a new internal
+# route is denied post-login until its host is listed in
+# auth/authelia/app/configmap.yaml.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: internal-default-extauth
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: internal
+      sectionName: https
+  extAuth:
+    failOpen: false
+    headersToExtAuth:
+      - accept
+      - cookie
+      - authorization
+      - proxy-authorization
+      - x-forwarded-proto
+    http:
+      backendRefs:
+        - name: authelia
+          namespace: auth
+          port: 9091
+      path: /api/authz/ext-authz/
+      headersToBackend:
+        - Remote-User
+        - Remote-Groups
+        - Remote-Name
+        - Remote-Email

@@ -96,6 +96,10 @@ pg-backup-now app:
 ma-sendspin-discovery *args:
     cd "{{ justfile_directory() }}" && tools/ma-sendspin-discovery.sh {{ args }}
 
+[doc('Ensure the Grafana gpu-public share exists (token from 1Password); rerun after a Grafana DB restore; [--dry-run]')]
+grafana-public-dashboard *args:
+    cd "{{ justfile_directory() }}" && tools/grafana-public-dashboard.sh {{ args }}
+
 [doc('Fail on MCP gateway backends that keep sessions and are not allowlisted')]
 mcp-stateless-sweep:
     cd "{{ justfile_directory() }}" && tools/mcp-stateless-sweep.sh

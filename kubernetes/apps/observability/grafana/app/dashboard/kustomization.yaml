@@ -1,0 +1,20 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Variable-free GPU dashboard (uid gpu-public) that backs the Home
+# Assistant GPU panel through a Grafana public dashboard. Public
+# dashboards do not interpolate template variables, so the upstream
+# DCGM dashboard (Oxed_c6Wz) cannot be shared as-is. The public share
+# itself is a Grafana DB object: `just k8s grafana-public-dashboard`
+# (re)creates it; rerun after any Grafana DB restore.
+configMapGenerator:
+  - files:
+      - gpu-public.json=dashboard.json
+    name: gpu-public-dashboard
+generatorOptions:
+  annotations:
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+  disableNameSuffixHash: true
+  labels:
+    grafana_dashboard: "true"

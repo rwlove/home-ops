@@ -64,6 +64,32 @@ class StripBenignItems(unittest.TestCase):
         body = "PROBLEM: the gateway WAN is down. All clear elsewhere."
         self.assertEqual(triage_run.strip_benign_items(body), body)
 
+    def test_bold_tag_line_never_dropped(self):
+        body = "**PROBLEM:** worker4 cordoned for 4 days, maintenance over. All clear."
+        self.assertEqual(triage_run.strip_benign_items(body), body)
+
+    def test_heading_does_not_keep_roster_item_alive(self):
+        body = ("PROBLEM:\n- cert-manager: nothing expiring. All clear.\n"
+                "## Storage\n**Ceph** OSD 4 down 3h. Propose: check the disk.")
+        out = triage_run.strip_benign_items(body)
+        self.assertNotIn("cert-manager", out)
+        self.assertIn("## Storage", out)
+        self.assertIn("Ceph", out)
+
+    def test_recheck_header_stays_with_its_items(self):
+        body = ("PROBLEM:\n- DNS: healthy. No action needed.\n"
+                "Recurring (flagged as transient 3+ times in 7 days):\n"
+                "- [pod] ollama-0 CrashLoopBackOff, 14 restarts")
+        out = triage_run.strip_benign_items(body)
+        self.assertNotIn("DNS", out)
+        self.assertIn("Recurring (flagged", out)
+        self.assertIn("ollama-0", out)
+
+    def test_unindented_verdict_line_does_not_drop_real_item(self):
+        body = "PROBLEM:\n- Ceph OSD 4 down 3h.\nAll clear."
+        out = triage_run.strip_benign_items(body)
+        self.assertIn("Ceph OSD 4 down", out)
+
     def test_continuation_line_belongs_to_item(self):
         body = ("PROBLEM:\n- cert-manager: one cert renews tomorrow,\n"
                 "  renewal already scheduled. All clear.\n"

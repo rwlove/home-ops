@@ -1700,6 +1700,8 @@
       
         
       
+        
+      
     
     
     
@@ -1956,6 +1958,34 @@
     
   
     Envoy Gateway TLS policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../internal_gateway_auth/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Internal gateway auth (login by default)
   
 
     
@@ -2838,7 +2868,7 @@
 <p><code>kubernetes/apps/ai/khoj/</code>:</p>
 <ul>
 <li><strong>Pod</strong>: <code>ghcr.io/khoj-ai/khoj:2.0.0-beta.28</code>, port 42110</li>
-<li><strong>External hostname</strong>: <code>khoj.${SECRET_DOMAIN}</code> behind Authelia (gateway extAuth <code>SecurityPolicy</code>, admin tier; <code>/api/*</code> bypasses gateway auth for khoj API tokens)</li>
+<li><strong>External hostname</strong>: <code>khoj.${SECRET_DOMAIN}</code> behind Authelia, admin tier: the UI route has its own extAuth <code>SecurityPolicy</code>, and the <code>/api</code> route (<code>khoj-public</code>) has none, so the internal gateway's default extAuth gates it (see <a href="../internal_gateway_auth/">Internal gateway auth</a>)</li>
 <li><strong>Internal mode</strong>: <code>--anonymous-mode</code> (every request is the auto-bootstrapped "default" user — safe because the gateway extAuth <code>SecurityPolicy</code> is the gate; the oauth2-proxy sidecar was retired 2026-07-01, #12767)</li>
 <li><strong>Database</strong>: <code>postgres-khoj</code> (CNPG 3-replica, pgvector embeddings)</li>
 <li><strong>PVCs</strong>: <code>khoj-config</code> (<code>/root/.khoj/</code>), <code>khoj-models</code> (<code>/root/.cache/</code> for sentence-transformer downloads)</li>
@@ -2922,7 +2952,7 @@
 <li><code>POST https://khoj.${SECRET_DOMAIN}/api/chat?q=&lt;question&gt;&amp;agent=&lt;slug&gt;</code> — one-shot chat call</li>
 <li>WebSocket: <code>wss://khoj.${SECRET_DOMAIN}/api/chat/ws?client=web</code> — streaming chat</li>
 </ul>
-<p>Auth: API token from the web UI (Settings → API).</p>
+<p>Auth: an Authelia session (admin tier). The <code>/api</code> paths sit behind the internal gateway's login like the UI, so a script needs a session cookie or a <code>kubectl port-forward</code> to the Service; a khoj API token alone is not enough.</p>
 <h2 id="troubleshooting">Troubleshooting<a class="headerlink" href="#troubleshooting" title="Permanent link">&para;</a></h2>
 <p><strong>Empty chat responses</strong> — likely no tools enabled on the agent OR no content indexed. Default <code>Khoj</code> agent has no tools. Switch to <code>Homelab</code>, or enable tools in the UI's agent editor.</p>
 <p><strong><code>KeyError: 'image'</code> / <code>KeyError: 'docx'</code> in pod logs</strong> — khoj's content-type registry doesn't recognize the file. The errors observed 2026-05-23 13:44 UTC were one-off (presumably from a manual desktop sync attempt that included unsupported file types). Filter the laptop-side sync to <code>.md</code> only.</p>

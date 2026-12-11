@@ -44,10 +44,13 @@ SILENT skipped run — the next scheduled sweep covers it — and only genuine,
 tagged findings ever reach a sink. Root-cause note: F1 in
 plans/wise-tinkering-fern.md. Stdlib only.
 
-Transient recheck (opt-in, resources/recheck.py): with RECHECK_DELAY_SECONDS
-set, the agent may put a possibly-transient item under RECHECK: instead of
-PROBLEM:. The runner records it in memory-mcp, waits, re-asks the agent about
-only those items, and mails only the ones still present (or recurring).
+Recheck (opt-in, resources/recheck.py): with RECHECK_DELAY_SECONDS set, the
+agent may put a possibly-transient item under RECHECK: instead of PROBLEM:.
+The runner records every item, PROBLEM findings included, in memory-mcp,
+waits, re-checks them (live HA state, live ALERTS, then the agent), and mails
+only the ones still present (or recurring) as one flat list. A PROBLEM finding
+nothing could re-check is still mailed, marked as not re-confirmed. The
+leading protocol tag never reaches the mail.
 
 Env: AGENT_URL AGENT AGENT_NAME TITLE PROMPT
      [BUDGET_SECONDS=800] [NOTIFY_URL=http://notify-mcp.mcp-system:8060/send]
@@ -520,11 +523,22 @@ def _prom_query():
     return lambda expr: observability_verify._query(url, expr)
 
 
-def run_recheck(items, delay, per_call):
-    """Record, wait, re-ask, and return (mail_lines, counts).
+def _ha_verdict(item, since):
+    if since is None or os.environ.get("HA_VERIFY") != "true":
+        return None
+    return ha_verify.recheck_verdict(item.get("text") or item["desc"], since)
 
-    mail_lines are markdown bullets for the items to mail: still present after
-    the wait, or recurring. Cleared and unanswered items return nothing."""
+
+def run_recheck(items, delay, per_call, since=None):
+    """Record, wait, re-check, and return (mail, counts).
+
+    mail is [(item, status)] for the items to mail, in input order: "present"
+    (still there after the wait), "recurring", or "unconfirmed" (a PROBLEM-origin
+    item nothing could re-check; it fails open). Cleared items, and unanswered
+    RECHECK-origin items, are not returned. Each item is answered by the first
+    deterministic source that knows (live HA state when HA_VERIFY is on, then
+    live ALERTS), and only the rest are re-asked. `since` is when the sweep
+    ran."""
     entity = recheck.entity_name(AGENT_NAME)
     run = recheck.run_id()
     threshold = int(os.environ.get("RECHECK_RECUR_THRESHOLD", "3"))
@@ -556,12 +570,16 @@ def run_recheck(items, delay, per_call):
         log("recheck: %d item(s) flagged possibly transient — re-checking in %ds"
             % (len(pending), delay))
         time.sleep(delay)
-        # Named alerts are answered from live ALERTS; only the rest are re-asked.
+        # HA entities are answered from live HA state, named alerts from live
+        # ALERTS; only the rest are re-asked.
         verdicts, ask = {}, []
         query = _prom_query()
+        n_ha = 0
         for it in pending:
-            v = None
-            if query:
+            v = _ha_verdict(it, since)
+            if v:
+                n_ha += 1
+            elif query:
                 try:
                     v = recheck.item_verdict(it, query)
                 except Exception as e:  # noqa: BLE001 -- fall back to the agent
@@ -570,9 +588,11 @@ def run_recheck(items, delay, per_call):
                 verdicts[it["key"]] = v
             else:
                 ask.append(it)
-        if verdicts:
+        if n_ha:
+            log("recheck: %d item(s) answered from live HA state" % n_ha)
+        if len(verdicts) > n_ha:
             log("recheck: %d item(s) answered from live alert state"
-                % len(verdicts))
+                % (len(verdicts) - n_ha))
         if ask:
             text, state, turn = a2a_client.call_agent_detail(
                 AGENT_URL, AGENT, recheck.recheck_prompt(ask, minutes),
@@ -594,19 +614,51 @@ def run_recheck(items, delay, per_call):
             _record(entity, it["key"], kind, run)
             if v == "present":
                 present.append(it)
+            elif v is None and it.get("origin") == "problem":
+                # Fail open: the agent judged this persistent and nothing could
+                # contradict it. "mailed" resets the recurrence count.
+                present.append(dict(it, unconfirmed=True))
+                _record(entity, it["key"], "mailed", run)
 
-    lines = []
-    if present:
-        lines.append("Still present after a %d-minute re-check:" % max(1, delay // 60))
-        lines += ["- " + it["desc"] for it in present]
-    if recurring:
-        lines.append("Recurring (flagged as transient %d+ times in %d days):"
-                     % (threshold, days))
-        lines += ["- " + it["desc"] for it in recurring]
+    status = {id(it): "recurring" for it in recurring}
+    status.update({it["key"]: ("unconfirmed" if it.get("unconfirmed") else "present")
+                   for it in present})
+    mail = []
+    for it in items:
+        st = status.get(id(it)) or status.get(it["key"])
+        if st:
+            mail.append((it, st))
     log("RECHECK_RESULT cleared=%(cleared)d present=%(present)d "
         "recurring=%(recurring)d inconclusive=%(inconclusive)d agent=" % counts
         + AGENT_NAME)
-    return lines, counts
+    return mail, counts
+
+
+def recheck_mail(mail, delay):
+    """The one flat mail list for run_recheck's output. PROBLEM-origin items
+    were gated before the wait and keep their text; RECHECK-origin items are
+    gated now. Recurring and unconfirmed items carry an inline marker; there are
+    no section headers (2026-12-11, Rob)."""
+    threshold = int(os.environ.get("RECHECK_RECUR_THRESHOLD", "3"))
+    days = int(os.environ.get("RECHECK_RECUR_DAYS", "7"))
+    marker = {
+        "recurring": "_(recurring: flagged %d+ times in %d days)_" % (threshold, days),
+        "unconfirmed": "_(not re-confirmed after the %d-minute re-check)_"
+                       % max(1, delay // 60),
+    }
+    out, transient = [], []
+    for it, st in mail:
+        if it.get("origin") == "problem":
+            line = recheck.as_bullet(it["text"])
+            out.append(line + (" " + marker[st] if st in marker else ""))
+        else:
+            transient.append("- " + it["desc"]
+                             + (" " + marker[st] if st in marker else ""))
+    if transient:
+        gated = gate_body("PROBLEM:\n" + "\n".join(transient))
+        if not is_empty_finding(gated):
+            out.append(recheck.strip_tag(gated))
+    return "\n".join(l for l in out if l.strip())
 
 
 def _post(url, data, ctype, timeout=30):
@@ -669,8 +721,9 @@ def main():
     # see the kagent-triage LogQL rules; empty/malformed stay log-only.
     result = None
     drift_retry_used = False
-    mail_body = None    # gated PROBLEM body, sent after any recheck
-    rc_items = []       # RECHECK items from the productive reply
+    mail_body = None    # gated PROBLEM body (recheck off), or recheck's output
+    rc_items = []       # items to re-check: PROBLEM (recheck on) + RECHECK
+    sweep_at = None     # when the productive sweep started, for the HA re-check
     # Log BEFORE the long blocking agent call so Vector has a non-empty file
     # to ship even if the pod is killed mid-call (same fix as
     # warren_plan_refresh.py). Fixed vocabulary, no figures.
@@ -679,6 +732,7 @@ def main():
     while True:
         prompt = prompt_retry if drift_retry_used else prompt_first
         mid = "triage-cron-retry" if drift_retry_used else "triage-cron"
+        sweep_at = datetime.datetime.now(datetime.timezone.utc)
         text, state, turn = a2a_client.call_agent_detail(
             AGENT_URL, AGENT, prompt, budget=per_call, message_id=mid)
 
@@ -768,7 +822,12 @@ def main():
                     if body != text:
                         log("stripped preamble/narration/roster (%d -> %d chars)"
                             % (len(text), len(body)))
-                    mail_body = body
+                    if recheck_delay > 0:
+                        # Every finding is re-checked, not only RECHECK ones
+                        # (2026-12-11, Rob): nothing is mailed unconfirmed.
+                        rc_items = recheck.problem_items(body) + items
+                    else:
+                        mail_body = body
             else:
                 result = "malformed"
                 log("no PROBLEM:/ALL CLEAR tag — malformed agent output, not notifying")
@@ -784,22 +843,19 @@ def main():
             continue
         break
 
-    # Possibly-transient items: wait, re-check, and add only what persisted.
-    # Problems already found are held until then so the run sends ONE mail.
+    # Re-check: wait, re-check every item, and mail only what persisted, as one
+    # flat list in one mail.
     if rc_items:
-        lines, counts = run_recheck(rc_items, recheck_delay, per_call)
-        extra = ""
-        if lines:
-            gated = gate_body("PROBLEM:\n" + "\n".join(lines))
-            if not is_empty_finding(gated):
-                extra = _TAG_RE.sub("", gated, count=1).strip()
-        if extra:
-            mail_body = (mail_body + "\n\n" + extra) if mail_body else "PROBLEM:\n" + extra
+        mail, counts = run_recheck(rc_items, recheck_delay, per_call,
+                                   since=sweep_at)
+        mail_body = recheck_mail(mail, recheck_delay) if mail else None
+        if mail_body:
             result = "sent"
-        elif result == "allclear" and counts["cleared"]:
+        elif counts["cleared"] or result == "sent":
             result = "cleared"
     if mail_body:
-        notify_email("%s — %s" % (TITLE, day), mail_body)
+        # The protocol tag is for the gate, not the reader.
+        notify_email("%s — %s" % (TITLE, day), recheck.strip_tag(mail_body))
 
     log("TRIAGE_RESULT=%s agent=%s" % (result, AGENT_NAME))
     # Vikunja #88 / home-ops#15855-#15856: during the ~42h kagent 1.0 ATE

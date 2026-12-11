@@ -57,22 +57,50 @@ class DismissalCheck(unittest.TestCase):
         self.assertIn("[verified: %s unavailable since 2026-11-27 03:13 ET" % TREE_SW,
                       out)
 
-    def test_allowlisted_known_noise_keeps_its_dismissal(self):
+    def test_expected_down_entity_is_dropped(self):
+        # 2026-12-11: the winterized pool probe was mailed as "still present".
         body = ("PROBLEM: sensor.pool_controller_water_temperature unavailable; "
                 "winterized, expected unavailable until spring. No action needed.")
         out = ha_verify.verify(
             body,
             render=_renderer(_row("sensor.pool_controller_water_temperature")),
             now=NOW)
-        self.assertIn("expected unavailable until spring. No action needed.", out)
-        self.assertNotIn("unverified", out)
+        self.assertEqual(out.strip(), "")
 
-    def test_switched_kitchen_sink_keeps_its_dismissal(self):
+    def test_switched_kitchen_sink_is_dropped(self):
         body = ("light.kitchen_sink unavailable since 2026-11-27 16:54 ET; the "
                 "wall switch is off, by design. Not a fault.")
         out = ha_verify.verify(
             body, render=_renderer(_row("light.kitchen_sink")), now=NOW)
-        self.assertIn("by design. Not a fault.", out)
+        self.assertEqual(out.strip(), "")
+
+    def test_pool_probe_battery_is_dropped(self):
+        body = ("- sensor.weather_station_temperature_2 and "
+                "binary_sensor.weather_station_battery_2 are unavailable.")
+        out = ha_verify.verify(body, render=_renderer(
+            _row("sensor.weather_station_temperature_2"),
+            _row("binary_sensor.weather_station_battery_2")), now=NOW)
+        self.assertEqual(out.strip(), "")
+
+    def test_openplantbook_dropped_only_while_upload_disabled(self):
+        body = ("- binary_sensor.openplantbook_upload_problem is unavailable, "
+                "but by design.")
+        prob = _row("binary_sensor.openplantbook_upload_problem")
+        off = _row("sensor.openplantbook_upload_status", state="disabled")
+        out = ha_verify.verify(body, render=_renderer(prob, off), now=NOW)
+        self.assertEqual(out.strip(), "")
+        on = _row("sensor.openplantbook_upload_status", state="enabled")
+        out = ha_verify.verify(body, render=_renderer(prob, on), now=NOW)
+        self.assertIn("openplantbook_upload_problem", out)
+
+    def test_known_flaky_keeps_its_dismissal(self):
+        # Propane is reportable under conditions only the agent checks: never
+        # dropped, only its dismissal is protected.
+        body = ("- sensor.propane_percentage unavailable; drops out of BLE range, "
+                "expected unavailable.")
+        out = ha_verify.verify(
+            body, render=_renderer(_row("sensor.propane_percentage")), now=NOW)
+        self.assertIn("expected unavailable.", out)
         self.assertNotIn("unverified", out)
 
     def test_mixed_allowlisted_and_real_entity_is_flagged(self):
@@ -147,6 +175,86 @@ class EntityIdCheck(unittest.TestCase):
         self.assertNotIn("unverified entity", out)
 
 
+class BatteryLevelCheck(unittest.TestCase):
+    # 2026-12-11: the kitchen door lock's latched "Replace battery soon"
+    # maintenance status was mailed three days after a swap (battery 100%).
+    BODY = ("- %s reads \"Replace battery soon\"; propose replacing the "
+            "battery." % GOOD_KITCHEN)
+
+    def _out(self, level):
+        row = _row(GOOD_KITCHEN, state="Replace battery soon", battery_ok=True)
+        row["battery_min"] = level
+        return ha_verify.verify(self.BODY, render=_renderer(row), now=NOW)
+
+    def test_high_battery_level_drops_chunk(self):
+        self.assertEqual(self._out(100.0).strip(), "")
+
+    def test_low_battery_level_kept(self):
+        self.assertIn(GOOD_KITCHEN, self._out(21.0))
+
+    def test_unknown_level_kept(self):
+        self.assertIn(GOOD_KITCHEN, self._out(None))
+
+    def test_down_claim_is_not_a_battery_drop(self):
+        row = _row(TREE_SW, battery_ok=True)
+        row["battery_min"] = 100.0
+        body = "- %s is unavailable; check its battery." % TREE_SW
+        out = ha_verify.verify(body, render=_renderer(row), now=NOW)
+        self.assertIn(TREE_SW, out)
+
+
+class Formatting(unittest.TestCase):
+    def test_image_entities_are_recognised(self):
+        img = "image.demo_floor_map_custom"
+        out = ha_verify.verify("- %s is unavailable." % img,
+                               render=_renderer(_row(img, exists=False)), now=NOW)
+        self.assertIn(img + " [unverified entity]", out)
+
+    def test_dismissal_flag_is_inline(self):
+        body = "- %s unavailable. Seasonal, not a fault." % TREE_SW
+        out = ha_verify.verify(body, render=_renderer(_row(TREE_SW)), now=NOW)
+        self.assertIn("[unverified dismissal removed", out)
+        self.assertEqual(len(out.strip().splitlines()), 1)
+
+
+class RecheckVerdict(unittest.TestCase):
+    SWEEP = datetime.datetime(2026, 11, 27, 11, 0, tzinfo=datetime.timezone.utc)
+
+    def test_still_down_is_present(self):
+        v = ha_verify.recheck_verdict("- %s is unavailable." % TREE_SW, self.SWEEP,
+                                      render=_renderer(_row(TREE_SW)))
+        self.assertEqual(v, "present")
+
+    def test_recovered_down_claim_is_cleared(self):
+        v = ha_verify.recheck_verdict(
+            "- %s is unavailable." % TREE_SW, self.SWEEP,
+            render=_renderer(_row(TREE_SW, state="on",
+                                  changed="2026-11-27T11:05:00+00:00")))
+        self.assertEqual(v, "cleared")
+
+    def test_unchanged_non_down_claim_is_present(self):
+        v = ha_verify.recheck_verdict(
+            "- %s reads Replace battery soon." % GOOD_KITCHEN, self.SWEEP,
+            render=_renderer(_row(GOOD_KITCHEN, state="Replace battery soon")))
+        self.assertEqual(v, "present")
+
+    def test_changed_non_down_claim_asks_agent(self):
+        v = ha_verify.recheck_verdict(
+            "- %s reads Replace battery soon." % GOOD_KITCHEN, self.SWEEP,
+            render=_renderer(_row(GOOD_KITCHEN, state="ok",
+                                  changed="2026-11-27T11:05:00+00:00")))
+        self.assertIsNone(v)
+
+    def test_no_entities_or_error_asks_agent(self):
+        self.assertIsNone(ha_verify.recheck_verdict("- the hub is slow.", self.SWEEP,
+                                                    render=_renderer()))
+
+        def boom(ids):
+            raise RuntimeError("ha down")
+        self.assertIsNone(ha_verify.recheck_verdict("- %s down" % TREE_SW,
+                                                    self.SWEEP, render=boom))
+
+
 class FullEmail(unittest.TestCase):
     def test_2026_11_27_email(self):
         body = TREE_FINDING + "\n\nPROBLEM: " + EntityIdCheck.BODY[len("PROBLEM: "):]
@@ -155,6 +263,38 @@ class FullEmail(unittest.TestCase):
             _row(GOOD_KITCHEN, state="ok", battery_ok=True)), now=NOW)
         self.assertIn("[unverified dismissal removed", out)
         self.assertIn(BAD_KITCHEN + " [unverified entity]", out)
+
+
+class Email20261211(unittest.TestCase):
+    """The 2026-12-11 smart-home email, with the HA rows a live render
+    returned that afternoon. The lock battery, the by-design plant sensor and
+    the winterized pool probe must go; the dark lamp must stay."""
+    LOCK = GOOD_KITCHEN
+    PLANT = "binary_sensor.openplantbook_upload_problem"
+    LAMP = "light.family_room_tall_lamp"
+
+    def test_replay(self):
+        lock = _row(self.LOCK, state="Replace battery soon", battery_ok=True,
+                    changed="2026-12-11T14:13:41+00:00")
+        lock["battery_min"] = 100.0
+        body = "\n".join([
+            "PROBLEM:",
+            "- %s unavailable since 07:29 ET; check the bulb's power." % self.LAMP,
+            "- %s reads \"Replace battery soon\"; replace the battery." % self.LOCK,
+            "- %s is unavailable, but by design." % self.PLANT,
+            "- sensor.weather_station_temperature_2 and "
+            "binary_sensor.weather_station_battery_2 unavailable (winterized pool).",
+        ])
+        out = ha_verify.verify(body, render=_renderer(
+            _row(self.LAMP, changed="2026-12-11T12:29:00+00:00"), lock,
+            _row(self.PLANT),
+            _row("sensor.openplantbook_upload_status", state="disabled"),
+            _row("sensor.weather_station_temperature_2"),
+            _row("binary_sensor.weather_station_battery_2")),
+            now=datetime.datetime(2026, 12, 11, 17, 30, tzinfo=datetime.timezone.utc))
+        self.assertIn(self.LAMP, out)
+        for gone in (self.LOCK, self.PLANT, "weather_station"):
+            self.assertNotIn(gone, out)
 
 
 class LiveSiblingCheck(unittest.TestCase):

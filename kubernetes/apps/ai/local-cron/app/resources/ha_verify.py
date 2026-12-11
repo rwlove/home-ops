@@ -57,6 +57,26 @@ and the 2026-11-27 production email of the smart-home triage):
    gone. An entity with no device, or whose device has no live siblings
    (the whole device is dark), keeps the existing behaviour.
 
+7. BY-DESIGN ENTITIES MAILED ANYWAY (2026-12-11). The allowlist only used to
+   protect a dismissal, so a chunk about the winterized pool probe or the
+   disabled OpenPlantbook upload was still mailed once the model filed it as a
+   finding. A chunk whose named entities are ALL expected-down
+   (_EXPECTED_PREFIXES, plus the OpenPlantbook problem sensor while
+   sensor.openplantbook_upload_status reads `disabled`) is DROPPED. The KNOWN
+   FLAKY entities (propane, front-door camera) are not in that set: they are
+   reportable under conditions only the agent checks.
+
+8. STALE "REPLACE BATTERY" NOTIFICATIONS (2026-12-11). A Z-Wave lock kept
+   reporting its latched "Replace battery soon" maintenance status three days
+   after a battery swap, with its battery level at 100%. A battery chunk that
+   is not a down claim is DROPPED when every device behind it has a numeric
+   battery level of at least BATTERY_OK_PCT.
+
+recheck_verdict() is the deterministic re-check for triage_run's transient
+recheck: "present" when the named entities are still down, or none of them
+changed since the sweep; "cleared" when a down claim's entities all recovered;
+None (ask the agent) otherwise.
+
 FAIL-SAFE DIRECTION: HA_TOKEN unset, HA unreachable, a template error or an
 unparseable reply -> the body is returned UNCHANGED. Chunks naming no
 entity_id pass through byte-for-byte unless they carry dismissal wording.
@@ -77,12 +97,15 @@ BAD_STATES = ("unavailable", "unknown")
 # An entity down this long on a device that still reports is a leftover
 # (a removed NIC/disk, a retired child entity), not an outage.
 STALE_SECONDS = 86400
+# A battery level at or above this is not "replace the battery".
+BATTERY_OK_PCT = 50
 _DEVICE_UP = "[verified: device still reporting"
 
 _ENTITY = re.compile(
     r"\b((?:sensor|binary_sensor|camera|switch|light|lock|cover|climate|fan|"
     r"media_player|device_tracker|assist_satellite|alarm_control_panel|"
-    r"water_heater|vacuum|number|select|button|update|event)\.[a-z0-9_]+)\b"
+    r"water_heater|vacuum|number|select|button|update|event|image|text|siren|"
+    r"valve|remote|humidifier|lawn_mower|weather)\.[a-z0-9_]+)\b"
 )
 # Known-noise allowlist -- keep in sync with the KNOWN/EXPECTED, KNOWN FLAKY and
 # UNAVAILABLE BY DESIGN paragraphs in cronjob-smart-home-triage.yaml. An entity
@@ -92,7 +115,8 @@ _KNOWN_NOISE_PREFIXES = (
     "binary_sensor.pool_controller_",
     "sensor.outside_pool_controller_pool_pump_energy",
     "device_tracker.whisperflo_pool_pump",
-    "sensor.weather_station_temperature_2",   # winterized pool temp probe (+ battery)
+    "sensor.weather_station_temperature_2",   # winterized pool temp probe
+    "binary_sensor.weather_station_battery_2",  # ... and its battery
     "sensor.pro_check_universal_a2dc_battery",
     "sensor.propane_percentage",
     "camera.reolink_frontdoor",
@@ -100,9 +124,32 @@ _KNOWN_NOISE_PREFIXES = (
     "light.kitchen_sink",                     # Hue bulb on a dumb wall switch
     "select.0x0017880106758823_",             # ... and its Z2M config entities
     "number.0x0017880106758823_",
+    "text.0x0017880106758823_",
     "update.0x0017880106758823",
     "button.kitchen_sink_",
 )
+# The subset that is down BY DESIGN at any duration: a chunk naming only these
+# is dropped, not mailed. Remove the pool lines when the pool reopens (same
+# trigger as the KNOWN/EXPECTED paragraph in cronjob-smart-home-triage.yaml).
+_EXPECTED_PREFIXES = (
+    "sensor.pool_controller_",
+    "binary_sensor.pool_controller_",
+    "sensor.outside_pool_controller_pool_pump_energy",
+    "device_tracker.whisperflo_pool_pump",
+    "sensor.weather_station_temperature_2",
+    "binary_sensor.weather_station_battery_2",
+    "light.kitchen_sink",
+    "select.0x0017880106758823_",
+    "number.0x0017880106758823_",
+    "text.0x0017880106758823_",
+    "update.0x0017880106758823",
+    "button.kitchen_sink_",
+)
+# Expected-down only while another entity holds a state.
+_EXPECTED_WHEN = {
+    "binary_sensor.openplantbook_upload_problem":
+        ("sensor.openplantbook_upload_status", "disabled"),
+}
 # For a chunk that names no entity_id at all: these name-fragments stand in for
 # the allowlist.
 _KNOWN_NOISE_WORDS = re.compile(
@@ -146,13 +193,14 @@ _TEMPLATE = r"""
     {%- set ns.rows = ns.rows + [{'id': e, 'exists': false}] -%}
   {%- else -%}
     {%- set d = device_id(e) -%}
-    {%- set bn = namespace(ok=false, any=false) -%}
+    {%- set bn = namespace(ok=false, any=false, lvl=[]) -%}
     {%- if d -%}
       {%- for x in device_entities(d) -%}
         {%- if state_attr(x, 'device_class') == 'battery' -%}
           {%- set bn.any = true -%}
           {%- if x.startswith('sensor.') and states(x) | is_number -%}
             {%- set bn.ok = true -%}
+            {%- set bn.lvl = bn.lvl + [states(x) | float] -%}
           {%- elif x.startswith('binary_sensor.')
                 and states(x) in ['on', 'off'] -%}
             {%- set bn.ok = true -%}
@@ -179,6 +227,7 @@ _TEMPLATE = r"""
         'last_changed': s.last_changed.isoformat(),
         'has_device': d is not none,
         'battery_any': bn.any, 'battery_ok': bn.ok,
+        'battery_min': (bn.lvl | min) if bn.lvl else none,
         'live_siblings': lv.n}] -%}
   {%- endif -%}
 {%- endfor -%}
@@ -230,6 +279,13 @@ def _known_noise(entity_id):
     return entity_id.startswith(_KNOWN_NOISE_PREFIXES)
 
 
+def _expected_down(entity_id, facts):
+    if entity_id.startswith(_EXPECTED_PREFIXES):
+        return True
+    cond = _EXPECTED_WHEN.get(entity_id)
+    return bool(cond) and facts.get(cond[0], {}).get("state") == cond[1]
+
+
 def _mark_unverified(chunk, facts):
     """Append _UNVERIFIED after every entity_id HA does not know (idempotent).
     Known-noise ids and glob stems ("sensor.pool_controller_*") are left alone."""
@@ -265,7 +321,7 @@ def _strip_dismissals(chunk, facts):
     stripped = "\n".join(l for l in out if l.strip())
     flag = ("[unverified dismissal removed: %s not on the known-noise list -- "
             "treat as a real problem and check it]" % ", ".join(unbacked[:3]))
-    return stripped.rstrip() + "\n  " + flag
+    return stripped.rstrip() + " " + flag
 
 
 def _check_chunk(chunk, facts, now):
@@ -278,12 +334,20 @@ def _check_chunk(chunk, facts, now):
     named = [e for e in dict.fromkeys(_ENTITY.findall(work))]
     known = [facts[e] for e in named if facts.get(e, {}).get("exists")]
 
+    if named and all(_expected_down(e, facts) for e in named):
+        return None, "names only entities that are expected down by design"
+
     if known:
         prose = _ENTITY.sub("", work)  # "battery" inside an entity_id is not a claim
         if _BATTERY_CLAIM.search(prose):
             devs = [f for f in known if f["has_device"]]
             if devs and not any(f["battery_ok"] for f in devs):
                 return None, "battery claim, no device has a working battery sensor"
+            levels = [f.get("battery_min") for f in devs]
+            if (devs and not _DOWN_CLAIM.search(prose)
+                    and all(l is not None and l >= BATTERY_OK_PCT for l in levels)):
+                return None, ("battery claim, device battery level reads %d%%"
+                              % min(levels))
 
         if _DOWN_CLAIM.search(prose):
             if all(f["state"] not in BAD_STATES for f in known):
@@ -325,10 +389,44 @@ def _check_chunk(chunk, facts, now):
     return work, "; ".join(reasons)
 
 
+def _lookup_ids(text):
+    ids = set(_ENTITY.findall(text))
+    ids |= {_EXPECTED_WHEN[e][0] for e in ids if e in _EXPECTED_WHEN}
+    return sorted(ids)
+
+
+def recheck_verdict(text, since, render=None):
+    """Deterministic re-check of one finding against live HA state: "present",
+    "cleared", or None when HA can't tell (no known entity, no token, any
+    error) and the agent is asked instead. `since` is when the sweep ran."""
+    try:
+        named = list(dict.fromkeys(_ENTITY.findall(text or "")))
+        if not named:
+            return None
+        if render is None:
+            if not os.environ.get("HA_TOKEN"):
+                return None
+            render = _render
+        facts = {r["id"]: r for r in render(named)}
+        known = [facts[e] for e in named if facts.get(e, {}).get("exists")]
+        if not known:
+            return None
+        if _DOWN_CLAIM.search(_ENTITY.sub("", text)):
+            if any(f["state"] in BAD_STATES for f in known):
+                return "present"
+            return "cleared"
+        if all(datetime.datetime.fromisoformat(f["last_changed"]) < since
+               for f in known):
+            return "present"   # nothing the sweep saw has changed since
+        return None
+    except Exception:  # noqa: BLE001 -- unknown, let the agent answer
+        return None
+
+
 def verify(body, log=None, render=None, now=None):
     """Apply the HA backstops. On ANY failure the body is returned UNCHANGED."""
     try:
-        ids = sorted(set(_ENTITY.findall(body)))
+        ids = _lookup_ids(body)
         if ids:
             if render is None:
                 if not os.environ.get("HA_TOKEN"):

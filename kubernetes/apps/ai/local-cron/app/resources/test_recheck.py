@@ -80,6 +80,31 @@ class Split(unittest.TestCase):
             self.assertEqual(recheck.split(text), (text, []), tail)
 
 
+class MailShape(unittest.TestCase):
+    def test_strip_tag(self):
+        self.assertEqual(recheck.strip_tag("PROBLEM:\n- a\n- b"), "- a\n- b")
+        self.assertEqual(recheck.strip_tag("**PROBLEM:** x is down"), "x is down")
+        self.assertEqual(recheck.strip_tag("PROBLEMS\n- a"), "- a")
+        self.assertEqual(recheck.strip_tag("- a\nPROBLEM: b"), "- a\nPROBLEM: b")
+        self.assertEqual(recheck.strip_tag("Problematic sensor"), "Problematic sensor")
+
+    def test_as_bullet(self):
+        self.assertEqual(recheck.as_bullet("1. x\nmore"), "- x\n  more")
+        self.assertEqual(recheck.as_bullet("**x** down"), "- **x** down")
+
+    def test_problem_items_one_per_chunk(self):
+        items = recheck.problem_items("PROBLEM:\n" + PROBLEM_ITEM + "\n- second, "
+                                      "with\n  a continuation line")
+        self.assertEqual(len(items), 2)
+        self.assertTrue(all(i["origin"] == "problem" for i in items))
+        self.assertTrue(items[0]["key"].startswith("auto-"))
+        self.assertEqual(items[1]["desc"], "second, with a continuation line")
+        self.assertIn("\n", items[1]["text"])
+        self.assertEqual(recheck.problem_items("PROBLEM:\n" + PROBLEM_ITEM * 1
+                                               + "\n" + PROBLEM_ITEM)[0:2],
+                         recheck.problem_items("PROBLEM:\n" + PROBLEM_ITEM)[0:2])
+
+
 class Verdicts(unittest.TestCase):
     ITEMS = [{"key": "a/b", "desc": "x"}, {"key": "c.d", "desc": "y"},
              {"key": "e", "desc": "z"}]
@@ -183,22 +208,54 @@ class Main(unittest.TestCase):
             ["RECHECK:\n" + TRANSIENT, "[demo/deploy/app-b/rollout] STILL PRESENT"])
         mail.assert_called_once()
         body = mail.call_args[0][1]
-        self.assertTrue(body.startswith("PROBLEM:"))
-        self.assertIn("Still present after a 15-minute re-check:", body)
-        self.assertIn("Deployment app-b", body)
+        self.assertTrue(body.startswith("- Deployment app-b"))   # no tag, no header
+        self.assertNotIn("PROBLEM", body)
+        self.assertNotIn("Still present", body)
         self.assertNotIn("demo/deploy/app-b/rollout", body)  # key stays internal
         self.assertEqual(len(events(store, "present")), 1)
         self.assertIn("TRIAGE_RESULT=sent agent=test", logs)
 
-    def test_problem_and_present_go_in_one_mail(self):
-        _, mail, _, _, _, _ = run_main(
+    def test_problem_and_present_go_in_one_flat_list(self):
+        pkey = recheck.problem_items("PROBLEM:\n" + PROBLEM_ITEM)[0]["key"]
+        _, mail, calls, _, slp, _ = run_main(
             ["PROBLEM:\n" + PROBLEM_ITEM + "\nRECHECK:\n" + TRANSIENT,
-             "[demo/deploy/app-b/rollout] STILL PRESENT"])
+             "[%s] STILL PRESENT\n[demo/deploy/app-b/rollout] STILL PRESENT" % pkey])
         mail.assert_called_once()
+        slp.assert_called_once()
+        self.assertIn("[%s]" % pkey, calls[1][0])     # the PROBLEM item is re-asked too
+        body = mail.call_args[0][1]
+        self.assertNotIn("PROBLEM", body)
+        self.assertNotIn("re-check:", body)
+        self.assertNotIn("not re-confirmed", body)
+        lines = body.splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(all(l.startswith("- ") for l in lines))
+        self.assertIn("PVC 95% full", lines[0])
+        self.assertIn("Deployment app-b", lines[1])
+
+    def test_problem_item_is_rechecked_and_cleared(self):
+        pkey = recheck.problem_items("PROBLEM:\n" + PROBLEM_ITEM)[0]["key"]
+        _, mail, calls, logs, slp, store = run_main(
+            ["PROBLEM:\n" + PROBLEM_ITEM, "[%s] CLEARED" % pkey])
+        slp.assert_called_once_with(900)
+        mail.assert_not_called()
+        self.assertEqual(len(events(store, "cleared")), 1)
+        self.assertIn("TRIAGE_RESULT=cleared agent=test", logs)
+
+    def test_unanswered_problem_item_fails_open_with_marker(self):
+        _, mail, _, logs, _, store = run_main(["PROBLEM:\n" + PROBLEM_ITEM, "Let me look."])
         body = mail.call_args[0][1]
         self.assertIn("PVC 95% full", body)
-        self.assertIn("Deployment app-b", body)
-        self.assertEqual(body.count("PROBLEM:"), 1)
+        self.assertIn("_(not re-confirmed after the 15-minute re-check)_", body)
+        self.assertEqual(len(events(store, "mailed")), 1)
+        self.assertIn("TRIAGE_RESULT=sent agent=test", logs)
+
+    def test_problem_tag_stripped_when_recheck_off(self):
+        one = ("PROBLEM: demo/app-a backups failed three runs in a row. Proposed "
+               "fix: check the backup target.")
+        _, mail, _, _, slp, _ = run_main([one], delay="0")
+        slp.assert_not_called()
+        self.assertEqual(mail.call_args[0][1], one[len("PROBLEM: "):])
 
     def test_problem_still_sent_when_transient_clears(self):
         _, mail, _, _, slp, _ = run_main(
@@ -233,8 +290,9 @@ class Main(unittest.TestCase):
                                                  store=Store(hist))
         slp.assert_not_called()
         self.assertEqual(len(calls), 1)
-        self.assertIn("Recurring (flagged as transient 3+ times in 7 days):",
+        self.assertIn("_(recurring: flagged 3+ times in 7 days)_",
                       mail.call_args[0][1])
+        self.assertNotIn("Recurring (", mail.call_args[0][1])
         self.assertEqual(len(events(store, "recurring")), 1)
 
     def test_store_down_still_rechecks(self):
@@ -262,6 +320,45 @@ class Main(unittest.TestCase):
     def test_enabled_contract_mentions_recheck(self):
         _, _, calls, _, _, _ = run_main(["ALL CLEAR"])
         self.assertIn("TRANSIENT ITEMS", calls[0][0])
+
+
+HA_LAMP = "light.demo_lamp"
+
+
+def ha_render(state, changed):
+    return lambda ids: [{"id": i, "exists": True, "state": state,
+                         "last_changed": changed, "has_device": False,
+                         "battery_any": False, "battery_ok": False,
+                         "live_siblings": 0} for i in ids]
+
+
+class HaRecheck(unittest.TestCase):
+    BODY = "PROBLEM:\n- %s is unavailable; check its power." % HA_LAMP
+
+    def _run(self, state, changed, replies):
+        # The pre-wait gate sees the entity down; the re-check sees `state`.
+        renders = [ha_render("unavailable", "2026-01-01T00:00:00+00:00"),
+                   ha_render(state, changed)]
+        env = {"HA_VERIFY": "true", "HA_TOKEN": "x"}
+        with mock.patch.object(triage_run.ha_verify, "_render",
+                               side_effect=lambda ids: renders.pop(0)(ids)), \
+                mock.patch.dict(os.environ, env):
+            return run_main(replies)
+
+    def test_still_down_answered_from_ha_without_agent(self):
+        _, mail, calls, logs, _, _ = self._run("unavailable",
+                                               "2026-01-01T00:00:00+00:00", [self.BODY])
+        self.assertEqual(len(calls), 1)                  # no re-ask
+        self.assertIn(HA_LAMP, mail.call_args[0][1])
+        self.assertNotIn("not re-confirmed", mail.call_args[0][1])
+        self.assertTrue(any("answered from live HA state" in m for m in logs))
+
+    def test_recovered_answered_from_ha_without_agent(self):
+        _, mail, calls, _, _, store = self._run("on", "2099-01-01T00:00:00+00:00",
+                                                [self.BODY])
+        self.assertEqual(len(calls), 1)
+        mail.assert_not_called()
+        self.assertEqual(len(events(store, "cleared")), 1)
 
 
 ALERT_ITEM = ("- demo-db/ArchiveStalled-app-c: WAL archiving failed once in the "

@@ -14,7 +14,9 @@ waiting:
      the normal gate unchanged.
   3. Each item is recorded as `flagged` on a per-agent memory-mcp entity
      (`triage-recheck-<agent>`), so the history survives the stateless pod.
-  4. The runner sleeps RECHECK_DELAY_SECONDS, then re-checks. An item that names
+  4. The runner sleeps RECHECK_DELAY_SECONDS, then re-checks. With HA_VERIFY on,
+     an item naming HA entities is answered from live HA state first
+     (ha_verify.recheck_verdict). An item that names
      a Prometheus alert (`<namespace>/<AlertName>`, or an alert name anywhere in
      its description) is answered from live ALERTS (item_verdict); only the
      rest go back to the agent (fresh session): `[key] STILL PRESENT` / `[key] CLEARED`. An LLM re-diagnosis of a
@@ -22,6 +24,10 @@ waiting:
      (2026-12-06), so the deterministic path comes first.
   5. Only STILL PRESENT items are mailed. CLEARED and unanswered ones are
      recorded and stay silent; the next sweep covers a real problem.
+     PROBLEM items are re-checked the same way (problem_items, 2026-12-11:
+     "every issue raised should have been confirmed"). Those the agent already
+     judged persistent fail open: an unanswered one is still mailed, marked as
+     not re-confirmed. The mail is one flat list, with no section headers.
   6. Recurrence: an item flagged RECURRENCE_THRESHOLD times (default 3) without
      being mailed, within RECURRENCE_DAYS (default 7), is mailed as a recurring
      transient without waiting. A flap is a real problem
@@ -65,8 +71,8 @@ CONTRACT_TAIL = (
 )
 
 RECHECK_PROMPT = (
-    "RE-CHECK. About {minutes} minutes ago a sweep flagged the items below as "
-    "possibly transient. Using your read-only tools, check ONLY these items "
+    "RE-CHECK. About {minutes} minutes ago a sweep flagged the items below. "
+    "Using your read-only tools, check ONLY these items "
     "against live data now; do not look for anything else and do not ask any "
     "question. Reply in English with exactly one line per item and nothing else:\n"
     "[key] STILL PRESENT\n"
@@ -75,8 +81,8 @@ RECHECK_PROMPT = (
     "Write STILL PRESENT only if a tool result you read now shows the problem; "
     "write CLEARED if it does not. Copy each key exactly, brackets included. "
     "Prefer one status query per item (alert, metric or resource status); do not "
-    "read pod logs unless nothing else can answer, and use at most 6 tool calls "
-    "in total.\n\n"
+    "read pod logs unless nothing else can answer, and use at most {calls} tool "
+    "calls in total.\n\n"
     "Items:\n{items}\n"
 )
 
@@ -145,9 +151,52 @@ def split(text):
     return "\n".join(keep).strip(), items
 
 
+# The protocol tag that leads a reply ("PROBLEM:", "**PROBLEM:**"). It is for
+# the gate, not the reader, so it never reaches the mail.
+_LEAD_TAG = re.compile(
+    r"\A\s*[>*_#`.\-]*[ \t]*(?:PROBLEM|URGENT|FYI|ISSUE)S?\b[*_`]*[ \t]*"
+    r"(?::|(?=\n)|\Z)[*_`]*[ \t]*", re.IGNORECASE)
+_BULLET_LEAD = re.compile(r"^[ \t]*(?:[-*]|\d+[.)])[ \t]+")
+
+
+def strip_tag(body):
+    """The body without its leading protocol tag (the rest of that line is
+    kept: "PROBLEM: x is down" -> "x is down")."""
+    return _LEAD_TAG.sub("", body or "", count=1).strip()
+
+
+def as_bullet(text):
+    """One mail list item: a leading "- ", continuation lines indented so
+    markdown keeps them inside the item."""
+    lines = [l for l in (text or "").strip().split("\n") if l.strip()]
+    if not lines:
+        return ""
+    first = _BULLET_LEAD.sub("", lines[0], count=1)
+    rest = ["  " + l.strip() for l in lines[1:]]
+    return "\n".join(["- " + first.strip()] + rest)
+
+
+def problem_items(body):
+    """Turn a gated PROBLEM body into re-check items, one per finding chunk:
+    {"key", "desc" (one line, for the re-check prompt), "text" (the chunk as
+    gated, for the mail), "origin": "problem"}. Deduplicated by key."""
+    items, seen = [], set()
+    for chunk in longhorn_verify._split_chunks(strip_tag(body)):
+        desc = _BULLET_LEAD.sub("", " ".join(chunk.split()), count=1)[:MAX_DESC]
+        if not desc:
+            continue
+        key = _auto_key(desc)
+        if key in seen:
+            continue
+        seen.add(key)
+        items.append({"key": key, "desc": desc, "text": chunk,
+                      "origin": "problem"})
+    return items
+
+
 def recheck_prompt(items, minutes):
     return RECHECK_PROMPT.format(
-        minutes=minutes,
+        minutes=minutes, calls=min(12, max(6, 2 * len(items))),
         items="\n".join("- [%s] %s" % (i["key"], i["desc"]) for i in items))
 
 

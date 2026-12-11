@@ -115,14 +115,15 @@ def main():
         log("ARNOLD_QUEUE_RESULT=none-non-english agent=%s state=%s" % (AGENT_NAME, state))
         return 0
 
+    # Reminder text never reaches stdout (Loki): fingerprint only.
     log("----- %s (state=%s) -----" % (TITLE, state))
-    log(msg)
+    log("reminder %s" % a2a_client.fingerprint(msg))
     try:
         code = notify_email(TITLE, msg)
         log("reminder emailed via notify-mcp (HTTP %s)" % code)
         log("ARNOLD_QUEUE_RESULT=sent agent=%s" % AGENT_NAME)
     except Exception as e:  # noqa: BLE001
-        log("WARN: notify-mcp delivery failed: %r" % e)
+        log("WARN: notify-mcp delivery failed: %s" % type(e).__name__)
         log("ARNOLD_QUEUE_RESULT=delivery-failed agent=%s" % AGENT_NAME)
     return 0
 

@@ -169,13 +169,22 @@ _BENIGN_VERDICT = re.compile(
 _ITEM_KEEP = re.compile(r"(?i)propos|next[ \t]+step|\burgent\b|\bfix\b")
 
 
+def _is_item(line):
+    """A list item, but never the tag line: "**PROBLEM:** ... All clear." leads
+    with bold like an item, and dropping it drops the whole email."""
+    return bool(_ITEM_START.match(line)) and not _TAG_RE.match(line)
+
+
 def strip_benign_items(text, log=None):
     """Drop list items whose closing verdict is benign ("All clear.", "No action
     needed.") and that propose nothing. Line-preserving; non-item lines (the
     tag line, prose) are never touched. No benign item -> text unchanged."""
     items, cur = [], []
     for line in text.split("\n"):
-        if (_ITEM_START.match(line) or not line.strip()) and cur:
+        # Only an indented line continues the item above it. A heading, a
+        # re-check section header or a bare "All clear." line starts its own
+        # chunk, so it is never dropped with, or keeps alive, its neighbour.
+        if (_ITEM_START.match(line) or not line[:1].isspace()) and cur:
             items.append(cur)
             cur = []
         cur.append(line)
@@ -184,7 +193,7 @@ def strip_benign_items(text, log=None):
     kept, dropped = [], 0
     for lines in items:
         body = "\n".join(lines)
-        if (_ITEM_START.match(lines[0]) and _BENIGN_VERDICT.search(body.rstrip())
+        if (_is_item(lines[0]) and _BENIGN_VERDICT.search(body.rstrip())
                 and not _ITEM_KEEP.search(body)):
             dropped += 1
             continue

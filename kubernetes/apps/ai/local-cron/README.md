@@ -103,7 +103,9 @@ persona):
   `resources/cilium_verify.py` and dropped, together with the "Proposed fix"
   chunk that follows it, when contradicted. The `hubble status`
   "65,535/65,535 flows" figure is the observer ring buffer and always reads
-  100%. A claimed BGP authentication problem (`MissingAuthSecret`, "no auth
+  100%. A chunk naming `bpf-map-dynamic-size-ratio`, `flow-table-size` or a
+  "65,535" cap counts as a claim even with no exhaustion word, since the model
+  also words the misread as a question. A claimed BGP authentication problem (`MissingAuthSecret`, "no auth
   configured", MD5) is dropped the same way when every
   `cilium_bgp_control_plane_session_state` series stayed established over the
   window: the sessions are unauthenticated by design. A claimed Omada device

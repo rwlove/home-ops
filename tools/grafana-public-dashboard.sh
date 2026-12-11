@@ -97,9 +97,10 @@ fi
 [[ $code == 200 || $code == 404 ]] || die "share lookup failed (HTTP $code)"
 
 if (( DRY_RUN )); then echo "DRY-RUN: share missing; would create uid $SHARE_UID."; exit 0; fi
-# Token goes in on stdin, not argv.
-code=$(jq -n --arg uid "$SHARE_UID" --arg tok "$TOKEN" \
-  '{uid: $uid, accessToken: $tok, isEnabled: true, share: "public", timeSelectionEnabled: true}' \
+# The token reaches jq through its environment (env.TOK), not argv, so it
+# never shows in the process list; curl reads the body from stdin.
+code=$(TOK=$TOKEN jq -n --arg uid "$SHARE_UID" \
+  '{uid: $uid, accessToken: env.TOK, isEnabled: true, share: "public", timeSelectionEnabled: true}' \
   | curl -s -m 15 -o /dev/null -w '%{http_code}' -X POST \
     -H 'Content-Type: application/json' --data-binary @- \
     "$G/api/dashboards/uid/$DASHBOARD_UID/public-dashboards") || true

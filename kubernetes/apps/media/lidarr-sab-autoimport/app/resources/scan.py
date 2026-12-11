@@ -40,9 +40,10 @@ import urllib.request
 LIDARR_URL = os.environ.get("LIDARR_URL", "http://lidarr.media.svc.cluster.local:8686")
 LIDARR_API_KEY = os.environ["LIDARR__API_KEY"]
 
-# The python:*-alpine base uses musl libc, which returns EAI_AGAIN
-# ([Errno -3] Try again) on brief CoreDNS hiccups where glibc would
-# retry internally. Every call here targets an in-cluster Service, and
+# Brief CoreDNS hiccups surface as EAI_AGAIN ([Errno -3] Try again); this
+# bit hardest on the old python:*-alpine (musl) base, which doesn't retry
+# internally the way glibc (the -slim base now) does. Kept as a cheap
+# belt-and-braces. Every call here targets an in-cluster Service, and
 # the operations are idempotent (DownloadedAlbumsScan / DELETE queue
 # row), so retry connection-level failures and transient 5xx instead of
 # failing the whole run on one DNS blip.

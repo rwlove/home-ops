@@ -28,6 +28,60 @@ PROBLEM:
 - NetBox: no response available. Propose: human to verify NetBox MCP endpoint reachability."""
 
 
+# The 2026-12-11 07:05 ET network-triage email, re-check section as mailed.
+EMAIL_1211 = (
+    "PROBLEM:\nStill present after a 15-minute re-check:\n"
+    "- kube-system/cilium-config `bpf-map-dynamic-size-ratio` currently 0.0025 "
+    "\u2014 confirm if this governs the 65,535 per-node cap or if a different "
+    "parameter controls it"
+)
+
+
+class StripQuestionItems(unittest.TestCase):
+    def test_1211_email_suppressed(self):
+        out = triage_run.strip_question_items(EMAIL_1211)
+        self.assertNotIn("confirm if", out)
+        self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_1211_email_suppressed_through_gate_body(self):
+        self.assertTrue(triage_run.is_empty_finding(triage_run.gate_body(EMAIL_1211)))
+
+    def test_trailing_question_mark_dropped(self):
+        body = ("PROBLEM:\n- worker3 BGP session down 2h. Propose: check the "
+                "uplink.\n- Is the Omada site ID still current?")
+        out = triage_run.strip_question_items(body)
+        self.assertIn("worker3", out)
+        self.assertNotIn("Omada site ID", out)
+
+    def test_symptom_with_question_kept(self):
+        body = ("PROBLEM:\n- coredns: 40% SERVFAIL for 1h \u2014 confirm whether "
+                "the upstream resolver changed.")
+        self.assertEqual(triage_run.strip_question_items(body), body)
+
+    def test_symptom_inside_question_kept(self):
+        body = "PROBLEM:\n- verify whether the worker6 BGP session is down."
+        self.assertEqual(triage_run.strip_question_items(body), body)
+
+    def test_question_with_proposal_kept(self):
+        body = ("PROBLEM:\n- check whether NetBox matches Omada for port 12. "
+                "Propose: reconcile the record.")
+        self.assertEqual(triage_run.strip_question_items(body), body)
+
+    def test_statement_without_question_kept(self):
+        body = "PROBLEM:\n- Ceph OSD 4 out of the cluster since 03:00."
+        self.assertEqual(triage_run.strip_question_items(body), body)
+
+    def test_tag_line_and_prose_untouched(self):
+        body = "PROBLEM: confirm whether the new VLAN is intended?"
+        self.assertEqual(triage_run.strip_question_items(body), body)
+
+    def test_1130_real_items_survive(self):
+        out = triage_run.strip_question_items(triage_run.strip_benign_items(
+            triage_run.strip_roster(triage_run.strip_preamble(EMAIL_1130))))
+        for kept in ("Cilium BGP", "Omada", "NetBox"):
+            self.assertIn(kept, out)
+
+
 class StripBenignItems(unittest.TestCase):
     def test_1130_roster_items_dropped(self):
         out = triage_run.strip_benign_items(

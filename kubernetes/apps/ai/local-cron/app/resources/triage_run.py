@@ -194,6 +194,55 @@ def strip_benign_items(text, log=None):
     return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
 
 
+# The CONTRACT says the mail is one-way and the model must never ask a
+# question, but it still emits items that are only a request to Robert:
+# "- cilium-config bpf-map-dynamic-size-ratio currently 0.0025 -- confirm if
+# this governs the 65,535 per-node cap" (network-triage, 2026-12-11 07:05 ET).
+# Such an item reports nothing observed, so it is not a problem. One is dropped
+# only when it asks (a confirm/verify/check-whether request, or it ends in "?")
+# AND names no symptom or threshold AND proposes nothing. Any symptom word, even
+# inside the question ("confirm whether X is down"), keeps it: fail open.
+_QUESTION = re.compile(
+    r"(?i)\b(?:confirm|verify|check|determine|clarify|ascertain|investigate)"
+    r"[ \t]+(?:if|whether)\b|\?[ \t*_`]*$"
+)
+_SYMPTOM = re.compile(
+    r"(?i)\bdown\b|fail|error|firing|crash|\bdrop(?:s|ped|ping)?\b|degrad|"
+    r"unreachab|unhealthy|not[ \t-]*ready|pending|evict|\boom|restart|"
+    r"time[ \t-]*out|timed[ \t]+out|\blost\b|missing|stale|exceed|expir|"
+    r"backoff|stuck|refus|denied|corrupt|offline|disconnect|\bflap|saturat|"
+    r"exhaust|\bfull\b|\d+(?:\.\d+)?[ \t]*%|\babove\b|\bover\b|\bbelow\b|"
+    r"[<>]|breach|throttl|\bleak|\bslow|latency|backlog|\bwarn"
+)
+
+
+def strip_question_items(text, log=None):
+    """Drop list items that only ask Robert something (see _QUESTION) and report
+    no symptom. Same item split and line preservation as strip_benign_items."""
+    items, cur = [], []
+    for line in text.split("\n"):
+        if (_ITEM_START.match(line) or not line.strip()) and cur:
+            items.append(cur)
+            cur = []
+        cur.append(line)
+    if cur:
+        items.append(cur)
+    kept, dropped = [], 0
+    for lines in items:
+        body = "\n".join(lines)
+        if (_ITEM_START.match(lines[0]) and _QUESTION.search(body.rstrip())
+                and not _SYMPTOM.search(body) and not _ITEM_KEEP.search(body)):
+            dropped += 1
+            continue
+        kept.append(body)
+    if not dropped:
+        return text
+    if log:
+        log("dropped %d question-only item(s) (asks Robert, no observed symptom, "
+            "nothing proposed)" % dropped)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+
+
 # A real finding states each problem as its own itemized line -- a markdown
 # bullet/numbered-list/heading line (the CONTRACT explicitly allows "- bullets"
 # and short "#"/"##" headings), a line that LEADS with a **bold** term (the
@@ -481,6 +530,7 @@ def gate_body(text):
     contract (adherence wall), then any roster written as ordinary benign list
     items, then the per-domain verifiers the cron opted into."""
     body = strip_benign_items(strip_roster(strip_preamble(text)), log=log)
+    body = strip_question_items(body, log=log)
     if os.environ.get("LONGHORN_VERIFY_BACKUPS") == "true":
         body = longhorn_verify.suppress_confirmed(body, log=log)
     if os.environ.get("CILIUM_VERIFY_FLOWS") == "true":

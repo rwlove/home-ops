@@ -159,7 +159,11 @@ Every triage email body starts at the first `PROBLEM:` line: anything the
 model wrote before it (alert rosters, "Let me check …" working notes) and any
 later first-person narration lines are stripped by `triage_run.strip_preamble`.
 A list item whose closing verdict is "All clear" / "No action needed" and that
-proposes nothing is dropped by `triage_run.strip_benign_items`.
+proposes nothing is dropped by `triage_run.strip_benign_items`. A list item
+that only asks Robert something ("confirm if …", "check whether …", or ending
+in "?"), names no symptom or threshold, and proposes nothing is dropped by
+`triage_run.strip_question_items`: the email is one-way, so a question is not
+a problem.
 
 **Today's date in every prompt.** `a2a_client.call_agent_detail` prefixes
 every agent prompt with `date_preamble()`: today's weekday and date in

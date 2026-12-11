@@ -317,8 +317,9 @@ def is_empty_finding(body):
 #      and does not END on a benign verdict ("All clear.").
 # Still dropped: bare tags, roster dumps, narration, healthy narrative -- none
 # of them carries a proposal plus a failure word. Residual: a prose-only finding
-# with NO proposal is still demoted (the CONTRACT requires one; the raw reply is
-# already logged above the "not notifying" line).
+# with NO proposal is still demoted (the CONTRACT requires one). It cannot be
+# recovered afterwards: the reply is logged only as a fingerprint, never as text
+# (test_no_reply_logging), so a demotion here is final.
 _PROPOSAL = re.compile(
     r"(?i)\bnext[ \t]+step\b|\bproposed[ \t]+(?:fix|action|step|change)\b|"
     r"\bpropos(?:e|es|ed|al)\b|\brecommend(?:s|ed|ation)?\b|\bremediat\w*|"

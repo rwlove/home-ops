@@ -132,6 +132,11 @@ class Recurrence(unittest.TestCase):
                 ev("k", "recurring", "r2", 20), ev("k", "flagged", "r3", 10)]
         self.assertEqual(recheck.prior_flags(hist, "k", "now", 7, NOW), 1)
 
+    def test_unconfirmed_mail_resets_count(self):
+        hist = [ev("k", "flagged", "r1", 30), ev("k", "flagged", "r2", 20),
+                ev("k", "mailed", "r2", 20), ev("k", "flagged", "r3", 10)]
+        self.assertEqual(recheck.prior_flags(hist, "k", "now", 7, NOW), 1)
+
     def test_unknown_history_and_junk(self):
         self.assertIsNone(recheck.prior_flags(None, "k", "now", 7, NOW))
         self.assertEqual(recheck.prior_flags(["not json", "{}"], "k", "now", 7, NOW), 0)

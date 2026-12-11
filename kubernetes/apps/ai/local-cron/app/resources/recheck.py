@@ -296,7 +296,9 @@ def prior_flags(history, key, run, days, now=None):
             continue
         if ev.get("key") != key or at < cutoff:
             continue
-        if ev.get("event") in ("present", "recurring"):
+        # Every mailed outcome resets the count: "present", "recurring", and
+        # "mailed" (a PROBLEM finding mailed unconfirmed, 2026-12-11).
+        if ev.get("event") in ("present", "recurring", "mailed"):
             runs.clear()
         elif ev.get("event") == "flagged" and ev.get("run") != run:
             runs.add(ev.get("run"))

@@ -100,6 +100,33 @@ prompt-steering) the claims are tested here.
    chunk a section-1 missing-metrics claim, and a disk ("SMART self-test
    failed on sdc") is never a section-4 UPS self-test claim.
 
+6. PENDING-REBOOT AND KERNEL-DRIFT CLAIMS (added 2026-12-11: a run emailed
+   worker7 on 6.12.0-266 vs -292 on its peers as a "pending reboot". It was
+   not: worker7 versionlocks its kernel for the R580 NVIDIA driver, so -292
+   was never installed, and node_reboot_required was 0). Truth is the
+   node-exporter textfile series written every 30 min by ansible role
+   kubernetes/reboot_signal on the CentOS nodes (node_reboot_required, by
+   reason) plus node_uname_info. The nodes that export a fresh, successful
+   reboot check are the FLEET; spark (Ubuntu) and the off-cluster hosts
+   (beast, brain, security-storage) are not in it.
+   * a reboot claim ("pending reboot", "needs a reboot", "not yet rebooted
+     into") whose every named host is a fleet node with node_reboot_required
+     0 over the window is contradicted. If a named node's kernel differs from
+     the fleet's most common one, the sentence is REWRITTEN to the verified
+     kernels and "no reboot pending" (the drift is still a finding: every
+     node should run the same kernel). Otherwise it is dropped. Later
+     reboot sentences in the same chunk (the "drain and reboot" proposal)
+     and a following fix chunk that proposes a reboot go with it.
+   * a kernel/OS drift claim that names only off-fleet hosts is dropped
+     (drift between the nodes and beast/brain/security-storage/spark is out
+     of scope, by Rob's call on 2026-12-11), and one whose named fleet nodes
+     all run the fleet kernel is contradicted. A real drift on a node in
+     KERNEL_LOCKED_NODES gets the "held by a versionlock, move it with ..."
+     note appended.
+   A sentence naming no known host, or a host Prometheus doesn't know, is
+   KEPT. A drop or rewrite of the chunk's FIRST sentence that leaves nothing
+   behind drops the chunk.
+
 FAIL-SAFE DIRECTION: PROM_URL unset, Prometheus unreachable, an empty or
 unparseable result -> the body is returned UNCHANGED. A verify failure must
 never bury a real finding.
@@ -567,6 +594,160 @@ def _sentence_pass(chunk, ctx_fn, log):
     return re.sub(r"[ \t]{2,}", " ", "".join(out)).strip(), changed
 
 
+# --- 6. pending-reboot and kernel-drift claims --------------------------------
+Q_REBOOT = "max by (nodename) (max_over_time(node_reboot_required[%s]))" % WINDOW
+# Nodes whose reboot check ran cleanly all window and is fresh (timer: 30 min).
+Q_REBOOT_OK = (
+    "(min by (nodename) (min_over_time(node_reboot_required_check_success[%s])) == 1)"
+    " and on (nodename) "
+    "((time() - max by (nodename) (node_reboot_required_check_timestamp_seconds)) < 7200)"
+    % WINDOW)
+Q_UNAME = "max by (nodename, release) (node_uname_info)"
+# Nodes whose kernel is held on purpose, and how to move it.
+KERNEL_LOCKED_NODES = {
+    "worker7": "ansible playbooks/node-gpu-kernel.yaml (P40 R580 driver lock)",
+}
+_REBOOT = re.compile(
+    r"(?i)\breboot[ \t]+(?:is[ \t]+)?(?:pending|required|needed|outstanding|due)\b|"
+    r"\bpending[ \t]+(?:a[ \t]+)?(?:reboot|restart)\b|"
+    r"\b(?:needs?|requires?|requiring|awaiting|awaits|waiting[ \t]+(?:on|for))[ \t]+"
+    r"(?:an?[ \t]+)?(?:(?:kernel|node|host)[ \t]+)?(?:reboot|restart)\b|"
+    r"\bnot[ \t]+(?:yet[ \t]+)?rebooted\b|"
+    r"\breboot[ \t]+(?:to|into)[ \t]+(?:pick[ \t]+up|load|activate|apply|run|the[ \t]+new)")
+_REBOOT_ANY = re.compile(r"(?i)\breboot")
+# [^\n], not [^.\n]: kernel versions carry dots (6.12.0-292.el10); the
+# match runs per sentence anyway.
+_DRIFT = re.compile(
+    r"(?i)\b(?:kernels?|os|uname|release)\b[^\n]{0,60}?(?:\bdrift\w*|\bmismatch\w*|\bskew\w*|"
+    r"\blag\w*|\bbehind\b|\bolder\b|\boutdated\b|\bdiffer\w*|\bout[ \t]+of[ \t]+(?:line|sync|step)|"
+    r"\binconsistent\b|\bvs\b|\bversus\b|\bpeers?\b|\brest[ \t]+of\b)|"
+    r"\bdrift\w*\b[^\n]{0,40}?\bkernel")
+_LOCK_WORD = re.compile(r"(?i)versionlock|version[ \t]+lock|\bheld\b|\bpinned\b")
+_NODEISH = re.compile(r"(?i)\b(?:master|worker)[ \t-]?\d+\b")
+
+
+def _short(nodename):
+    return (nodename or "").split(".")[0].strip().lower()
+
+
+def _host_rx(name):
+    return re.compile(r"(?i)(?<![\w-])" + re.escape(name) + r"(?![\w-])")
+
+
+def _hosts_in(sentence, names):
+    return [n for n in names if _host_rx(n).search(sentence)]
+
+
+def _host_ctx(prom_url, series):
+    """{"reboot": {node: 0|1}, "release": {host: kernel}, "fleet": set,
+    "mode": fleet kernel}, or None with no label-capable source."""
+    if series is None and not prom_url:
+        return None
+    ok = {_short(l.get("nodename")) for l, _v in _series(prom_url, Q_REBOOT_OK, series)}
+    reboot = {}
+    for labels, v in _series(prom_url, Q_REBOOT, series):
+        n = _short(labels.get("nodename"))
+        if n in ok:
+            reboot[n] = int(v)
+    release = {}
+    for labels, _v in _series(prom_url, Q_UNAME, series):
+        release[_short(labels.get("nodename"))] = labels.get("release", "")
+    fleet = {n for n in reboot if release.get(n)}
+    if not fleet:
+        return None
+    counts = {}
+    for n in fleet:
+        counts[release[n]] = counts.get(release[n], 0) + 1
+    mode = max(sorted(counts), key=lambda r: counts[r])
+    return {"reboot": reboot, "release": release, "fleet": fleet, "mode": mode}
+
+
+def _needs_host_pass(chunk):
+    return bool(_REBOOT.search(chunk) or _DRIFT.search(chunk))
+
+
+def _lock_note(nodes):
+    return "".join("; %s's kernel is held by a dnf versionlock, move it with %s"
+                   % (n, KERNEL_LOCKED_NODES[n]) for n in nodes if n in KERNEL_LOCKED_NODES)
+
+
+def _drift_text(nodes, h):
+    return ", ".join("%s runs kernel %s" % (n, h["release"][n]) for n in nodes) + \
+        " vs %s on the other nodes" % h["mode"]
+
+
+def _host_fix(sent, h):
+    """(new_sentence_or_"", reason) or (sent, None) to keep."""
+    known = set(h["release"])
+    named = _hosts_in(sent, known)
+    unknown_nodes = [m.group(0) for m in _NODEISH.finditer(sent)
+                     if _short(re.sub(r"[ \t-]", "", m.group(0))) not in known]
+    if not named or unknown_nodes:
+        return sent, None
+    fleet_named = [n for n in named if n in h["fleet"]]
+    if _REBOOT.search(sent) and not _CONDITIONAL.search(sent):
+        if len(fleet_named) != len(named) or any(h["reboot"][n] for n in fleet_named):
+            return sent, None
+        drifted = sorted(n for n in fleet_named if h["release"][n] != h["mode"])
+        if drifted:
+            return ("[verified: %s; no reboot pending (node_reboot_required=0)%s]"
+                    % (_drift_text(drifted, h), _lock_note(drifted))), \
+                "no reboot pending (kernel drift kept)"
+        return "", "no reboot pending"
+    if _DRIFT.search(sent):
+        if not fleet_named:
+            return "", "drift off the node fleet is out of scope"
+        drifted = sorted(n for n in fleet_named if h["release"][n] != h["mode"])
+        if not drifted:
+            return "", "named nodes run the fleet kernel"
+        note = _lock_note(drifted)
+        if note and not _LOCK_WORD.search(sent):
+            return sent.rstrip() + " [verified%s]" % note, "versionlock note added"
+    return sent, None
+
+
+def _host_pass(chunk, ctx_fn, log):
+    """(new_chunk, n_changed, reboot_contradicted). A dropped headline with
+    nothing verified left drops the chunk."""
+    if not _needs_host_pass(chunk):
+        return chunk, 0, False
+    h = ctx_fn()
+    if not h:
+        return chunk, 0, False
+    out, changed, first, rebooted = [], 0, True, False
+    for m in _SENT.finditer(chunk):
+        sent = m.group(0)
+        if not sent.strip():
+            out.append(sent)
+            continue
+        if rebooted and _REBOOT_ANY.search(sent):
+            # the "drain and reboot it" proposal for a reboot nobody needs
+            changed += 1
+            out.append("")
+            continue
+        new, why = _host_fix(sent, h)
+        if why:
+            changed += 1
+            rebooted = rebooted or why.startswith("no reboot pending")
+            if log:
+                log("infra-verify: host sentence %s (%s)" % ("fixed" if new else "dropped", why))
+            if first and not new:
+                if log:
+                    log("infra-verify: chunk dropped (%s)" % why)
+                return "", changed, rebooted
+            lead = re.match(r"\s*", sent).group(0)
+            out.append((lead + new) if new else "")
+        else:
+            out.append(sent)
+        first = False
+    if not changed:
+        return chunk, 0, False
+    text = re.sub(r"[ \t]{2,}", " ", "".join(out)).strip()
+    if not re.sub(r"[\s*_>#:-]|PROBLEM|RECHECK", "", text):
+        return "", changed, rebooted
+    return text, changed, rebooted
+
+
 def verify(body, log=None, query=None, series=None, today=None):
     """Drop chunks Prometheus positively contradicts (plus the fix chunk that
     follows each). Anything unconfirmed, and any failure, leaves the body
@@ -576,7 +757,8 @@ def verify(body, log=None, query=None, series=None, today=None):
         if not prom_url and query is None:
             return body
         chunks = longhorn_verify._split_chunks(body)
-        if not any(_is_claim_any(c) or _needs_sentence_pass(c) for c in chunks):
+        if not any(_is_claim_any(c) or _needs_sentence_pass(c) or _needs_host_pass(c)
+                   for c in chunks):
             return body
         q = _q(prom_url, query)
         cache = {}
@@ -683,19 +865,37 @@ def verify(body, log=None, query=None, series=None, today=None):
                         "results": results, "today": today or datetime.date.today()}
             return cached("sentence-ctx", build) or None
 
-        fixed_total, final, prev_gone = 0, [], False
+        def host_ctx_fn():
+            def build():
+                h = _host_ctx(prom_url, series)
+                if log:
+                    log("infra-verify: reboot-checked nodes=%d kernels=%d"
+                        % (len(h["fleet"]) if h else 0, len(h["release"]) if h else 0))
+                return h
+            return cached("host-ctx", build) or None
+
+        fixed_total, final, prev_gone, prev_reboot = 0, [], False, False
         for c in kept:
             if prev_gone and cilium_verify._FIX_LEAD.match(c):
                 fixed_total += 1
                 continue
-            c2, n = _sentence_pass(c, ctx_fn, log)
+            if prev_reboot and cilium_verify._FIX_LEAD.match(c) and _REBOOT_ANY.search(c):
+                fixed_total += 1
+                continue
+            c1, n1, prev_reboot = _host_pass(c, host_ctx_fn, log)
+            if not c1.strip():
+                fixed_total += n1
+                prev_gone = True
+                continue
+            c2, n = _sentence_pass(c1, ctx_fn, log)
+            n += n1
             fixed_total += n
             prev_gone = bool(n) and not c2.strip()
             if c2.strip():
                 final.append(c2)
         if fixed_total and log:
-            log("infra-verify: fixed %d sentence(s) contradicted by live UPS "
-                "series (semantics/units)" % fixed_total)
+            log("infra-verify: fixed %d sentence(s) contradicted by live UPS / "
+                "node series (semantics/units/reboot)" % fixed_total)
         if not dropped and not fixed_total:
             return body
         return "\n\n".join(final).rstrip()

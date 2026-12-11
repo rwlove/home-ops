@@ -10,7 +10,7 @@ signature behind two real 2026-11-17 incidents, both invisible to CR status
 and only found by rolling to prod and watching a real call fail. This job
 automates that watch.
 
-Three check types:
+Four check types:
 
   Check A -- catalog scan (one tools/list per consumer profile). The prefix-presence sub-check (did a whole backend silently
     vanish from the served catalog -- the single-version
@@ -43,6 +43,22 @@ Three check types:
     kagent re-discovered while they were gone and re-syncs on its own once
     they return (2026-12-04: 324/328 for the 4 netbox_* tools, back to 328
     within 15 min). That case is logged, not reported a second time.
+
+  Check D -- strict 2025 client: Checks A-C speak protocol 2026-07-28 and
+    only ask "did the call succeed". A strict 2025-family client (the
+    TypeScript and Python MCP SDKs) also rejects any tools/call result that
+    lacks the structuredContent its tool's outputSchema promises. That is
+    the break fork patch 0002 fixed, upstream as Kuadrant/mcp-gateway#1695
+    in v1.2.0: github-mcp v2 advertises no outputSchema on a 2025 session
+    and returns no structuredContent, but the broker served 2025 clients
+    the schema from its 2026 listing (home-ops#15717). Check D opens one
+    2025-06-18 session on the laptop profile, and for each canary tool that
+    advertises an outputSchema there, requires structuredContent that is
+    an object holding the schema's required top-level fields. It also
+    fails when the broker answers a 2025-06-18 initialize with another
+    version, which a 2025-only client refuses. A mismatch is confirmed once
+    on a fresh session before it counts; a call that errors is left to
+    Check B.
 
 Backend pod health: every per-backend finding (Check A vanished, Check B
 failing) reads the backend's own pods -- MCPServerRegistration -> HTTPRoute
@@ -115,6 +131,9 @@ AGENT_NAME = "mcp-platform"
 HTTP_TIMEOUT = 15
 INIT_TIMEOUT = 20
 FULL_AGGREGATE_PROFILE = "unscoped"  # the one profile with no VS header
+PROTOCOL_VERSION = "2026-07-28"  # what Checks A-C negotiate
+STRICT_PROFILE = "laptop"  # Check D's profile: the broadest /mcp/stateful view
+STRICT_PROTOCOL_VERSION = "2025-06-18"  # Check D: a strict 2025-family SDK client
 CONFIRM_DELAY_S = 5  # wait before the one in-run confirm retry of a failed canary
 # Cap on confirm retries per run: each costs up to ~CONFIRM_DELAY_S + INIT_TIMEOUT
 # + HTTP_TIMEOUT, and a multi-backend outage must still report inside the
@@ -266,6 +285,13 @@ def _post(url, headers, payload, timeout):
 def mcp_session(token, path, vs_header):
     """Open a fresh session against one consumer profile. Returns
     (session_id, tools, error) -- tools is the live tools/list result."""
+    session_id, tools, err, _ = open_session(token, path, vs_header, PROTOCOL_VERSION)
+    return session_id, tools, err
+
+
+def open_session(token, path, vs_header, protocol_version):
+    """mcp_session at a chosen protocol version. Returns (session_id, tools,
+    error, negotiated) -- negotiated is the version the broker answered."""
     url = "https://%s%s" % (BROKER_HOST, path)
     headers = {"Authorization": "Bearer %s" % token}
     if vs_header:
@@ -273,25 +299,28 @@ def mcp_session(token, path, vs_header):
     init_payload = {
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {
-            "protocolVersion": "2026-07-28",
+            "protocolVersion": protocol_version,
             "capabilities": {},
             "clientInfo": {"name": "mcp-conformance-probe", "version": "1.0"},
         },
     }
-    _, recv_headers, _, err = _post(url, headers, init_payload, INIT_TIMEOUT)
+    init_body, recv_headers, _, err = _post(url, headers, init_payload, INIT_TIMEOUT)
     if err:
-        return None, None, "initialize failed: %s" % err
+        return None, None, "initialize failed: %s" % err, None
+    negotiated = ((init_body or {}).get("result") or {}).get("protocolVersion")
     session_id = (recv_headers or {}).get("mcp-session-id")
     if not session_id:
-        return None, None, "initialize returned no Mcp-Session-Id header"
+        return None, None, "initialize returned no Mcp-Session-Id header", negotiated
     headers["Mcp-Session-Id"] = session_id
+    if protocol_version != PROTOCOL_VERSION:
+        headers["MCP-Protocol-Version"] = protocol_version
     list_body, _, _, err = _post(url, headers, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, INIT_TIMEOUT)
     if err:
-        return session_id, None, "tools/list failed: %s" % err
+        return session_id, None, "tools/list failed: %s" % err, negotiated
     tools = ((list_body or {}).get("result") or {}).get("tools") or []
     if not tools:
-        return session_id, [], "tools/list returned zero tools"
-    return session_id, tools, None
+        return session_id, [], "tools/list returned zero tools", negotiated
+    return session_id, tools, None, negotiated
 
 
 def close_session(token, path, vs_header, session_id):
@@ -317,25 +346,33 @@ def close_session(token, path, vs_header, session_id):
 
 
 def call_tool(token, path, vs_header, session_id, tool, args):
+    ok, elapsed, err, _ = call_tool_result(token, path, vs_header, session_id, tool, args)
+    return ok, elapsed, err
+
+
+def call_tool_result(token, path, vs_header, session_id, tool, args, protocol_version=None):
+    """call_tool, also returning the tools/call result object (None on failure)."""
     url = "https://%s%s" % (BROKER_HOST, path)
     headers = {"Authorization": "Bearer %s" % token, "Mcp-Session-Id": session_id}
     if vs_header:
         headers["X-Mcp-Virtualserver"] = vs_header
+    if protocol_version and protocol_version != PROTOCOL_VERSION:
+        headers["MCP-Protocol-Version"] = protocol_version
     d, _, elapsed, err = _post(
         url, headers,
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": tool, "arguments": args}},
         HTTP_TIMEOUT,
     )
     if err:
-        return False, elapsed, err
+        return False, elapsed, err, None
     if not d:
-        return False, elapsed, "empty/unparseable response body"
+        return False, elapsed, "empty/unparseable response body", None
     if "error" in d:
-        return False, elapsed, "jsonrpc error: %s" % json.dumps(d["error"])[:300]
+        return False, elapsed, "jsonrpc error: %s" % json.dumps(d["error"])[:300], None
     result = d.get("result") or {}
     if result.get("isError"):
-        return False, elapsed, "tool-reported error: %s" % json.dumps(result)[:300]
-    return True, elapsed, None
+        return False, elapsed, "tool-reported error: %s" % json.dumps(result)[:300], None
+    return True, elapsed, None, result
 
 
 # --------------------------------------------------------------------------
@@ -474,6 +511,118 @@ def render_call_failures(call_failures):
             % (name.upper(), join_and([consumer_label(c) for c in f["consumers"]]), name,
                f["tool"], CONFIRM_DELAY_S, cause, look, " | ".join(f["errors"]))
         )
+    return findings
+
+
+# --------------------------------------------------------------------------
+# Check D -- a strict 2025-family client: structuredContent must honor the
+# outputSchema the 2025 listing advertises.
+# --------------------------------------------------------------------------
+def structured_output_problem(tool_def, result):
+    """What a strict SDK client would reject in this tools/call result, or
+    None. Mirrors the SDKs' rule at the top level only: a tool with an
+    outputSchema must return structuredContent, as an object, carrying the
+    schema's required fields (the SDKs then run full JSON Schema validation;
+    the broker-side bug class is a missing or wrong-shape payload)."""
+    schema = tool_def.get("outputSchema")
+    if not schema:
+        return None
+    sc = result.get("structuredContent")
+    if sc is None:
+        return "it advertises an outputSchema but returned no structuredContent"
+    if not isinstance(sc, dict):
+        return "its structuredContent is a %s, not a JSON object" % type(sc).__name__
+    missing = sorted(k for k in (schema.get("required") or []) if k not in sc)
+    if missing:
+        return "its structuredContent lacks required field(s) %s" % ", ".join(missing)
+    return None
+
+
+def _strict_call(token, profile, tool, args):
+    """One canary call on a fresh 2025 session. Returns (result, err)."""
+    vs = profile.get("virtualserver")
+    session_id, _, err, _ = open_session(token, profile["path"], vs, STRICT_PROTOCOL_VERSION)
+    if not session_id:
+        return None, err
+    ok, _, err, result = call_tool_result(
+        token, profile["path"], vs, session_id, tool, args, STRICT_PROTOCOL_VERSION)
+    close_session(token, profile["path"], vs, session_id)
+    return (result if ok else None), err
+
+
+def check_d_strict_client(token, profiles, backends):
+    profile = next((p for p in profiles if p["name"] == STRICT_PROFILE), None)
+    if not profile:
+        return ["Check D: consumer profile %r is missing from canary-tools.yaml" % STRICT_PROFILE]
+    vs = profile.get("virtualserver")
+    label = "%s @%s" % (STRICT_PROFILE, STRICT_PROTOCOL_VERSION)
+    session_id, tools, err, negotiated = open_session(token, profile["path"], vs, STRICT_PROTOCOL_VERSION)
+    if err or not tools:
+        close_session(token, profile["path"], vs, session_id)
+        log("Check D [%s] session failed (%s) -- confirming in %ds" % (label, err, CONFIRM_DELAY_S))
+        time.sleep(CONFIRM_DELAY_S)
+        session_id, tools, err2, negotiated = open_session(token, profile["path"], vs, STRICT_PROTOCOL_VERSION)
+        if err2 or not tools:
+            close_session(token, profile["path"], vs, session_id)
+            return [
+                "2025 MCP CLIENTS CAN'T REACH THE TOOL GATEWAY\n"
+                "  What's broken: a client speaking MCP %s (the TypeScript/Python SDKs, older "
+                "Claude Code) can't open a session, though the %s check passed.\n"
+                "  Likely cause: a broker regression on its 2025 code path (Router202511).\n"
+                "  Where to look: kubectl -n mcp-system logs deploy/mcp-gateway | grep -i 2025\n"
+                "  Raw error: %s; confirm retry: %s" % (STRICT_PROTOCOL_VERSION, PROTOCOL_VERSION, err, err2)
+            ]
+    if negotiated != STRICT_PROTOCOL_VERSION:
+        close_session(token, profile["path"], vs, session_id)
+        return [
+            "THE GATEWAY NO LONGER SPEAKS MCP %s\n"
+            "  What's broken: asked for %s, the broker answered %r. A client that only "
+            "supports 2025 versions (the TypeScript/Python SDKs before 2026) disconnects.\n"
+            "  Likely cause: a broker upgrade dropped the 2025 protocol family.\n"
+            "  Where to look: the Kuadrant/mcp-gateway release notes for the running broker image"
+            % (STRICT_PROTOCOL_VERSION, STRICT_PROTOCOL_VERSION, negotiated)
+        ]
+    defs = {t.get("name", ""): t for t in tools}
+    with_schema = sum(1 for t in tools if t.get("outputSchema"))
+    log("Check D [%s]: %d tools, %d with an outputSchema" % (label, len(tools), with_schema))
+    findings = []
+    for b in backends:
+        canary = b.get("canary")
+        if not canary or not defs.get(canary["tool"], {}).get("outputSchema"):
+            continue
+        tool, args = canary["tool"], canary.get("args", {})
+        ok, _, err, result = call_tool_result(
+            token, profile["path"], vs, session_id, tool, args, STRICT_PROTOCOL_VERSION)
+        if not ok:
+            log("Check D [%s] %-35s skipped: call failed (Check B owns that): %s" % (label, tool, err))
+            continue
+        problem = structured_output_problem(defs[tool], result)
+        if problem:
+            log("Check D [%s] %s %s -- confirming in %ds on a fresh session"
+                % (label, tool, problem, CONFIRM_DELAY_S))
+            time.sleep(CONFIRM_DELAY_S)
+            result2, err2 = _strict_call(token, profile, tool, args)
+            problem = structured_output_problem(defs[tool], result2) if result2 is not None else None
+            if result2 is None:
+                log("Check D [%s] %s confirm call failed (%s) -- not reported" % (label, tool, err2))
+        if problem:
+            name = backend_label(b["registration"])
+            findings.append(
+                "%s TOOLS BREAK STRICT MCP CLIENTS\n"
+                "  Who's affected: clients on MCP %s that validate results (the TypeScript and "
+                "Python SDKs) reject every %s call whose tool advertises an output schema.\n"
+                "  How we know: %s returned a result a strict client rejects, twice, %ds apart: %s.\n"
+                "  Likely cause: the gateway is serving 2025 clients an outputSchema the backend "
+                "doesn't honor on 2025 (the home-ops#15717 / Kuadrant/mcp-gateway#1695 class), "
+                "or the backend's own schema and payload disagree.\n"
+                "  Where to look: compare the tool's outputSchema in a 2025 vs a 2026 tools/list; "
+                "kubectl -n mcp-system logs deploy/mcp-gateway | grep -i outputschema"
+                % (name.upper(), STRICT_PROTOCOL_VERSION, name, tool, CONFIRM_DELAY_S, problem)
+            )
+            log("Check D [%s] %-35s FAIL %s" % (label, tool, problem))
+        else:
+            log("Check D [%s] %-35s OK" % (label, tool))
+    close_session(token, profile["path"], vs, session_id)
     return findings
 
 
@@ -772,6 +921,7 @@ def main():
     findings += virtualserver_fail_open_findings(tool_counts, profiles)
     findings += render_call_failures(call_failures)
     findings += check_c_kagent_discovery_staleness(vanished)
+    findings += check_d_strict_client(token, profiles, backends)
 
     if findings:
         body = "\n\n".join(findings)

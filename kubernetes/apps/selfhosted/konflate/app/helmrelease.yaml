@@ -93,7 +93,7 @@ spec:
     # routine PR set (home-operations/konflate#331) — so the limit has
     # to leave the GC room to work, not just cover steady state.
     #
-    # 2Gi again. The 1Gi chart-default drop-in (Aug 12) was a deliberate
+    # 2Gi (Oct 16). The 1Gi chart-default drop-in (Aug 12) was a deliberate
     # experiment: "if a sweeping PR OOMKills this, raise it back." It
     # recurred 2026-10-16 — the 20-file kagent Pushover→email sink
     # migration (#15010) triggered OOMKilled + CrashLoopBackOff for ~2h
@@ -112,8 +112,17 @@ spec:
     # Do not "restore" 512Mi: that was #12803's bulk backfill halving the
     # chart default, and it is what OOMKilled 0.5.0 75 times in 9h.
     #
-    # If it recurs again, the next levers are config `maxDiffConcurrency`
-    # (concurrent PR renders, auto-capped at 4) and `renderConcurrency`
+    # 3Gi since 2026-12-10. Within 5h of the 0.7.2 trial (#17022), three
+    # separate PRs (#17036 flux-operator bump, #17049 databases namespace
+    # kustomization, #17053 internal-gateway SecurityPolicy) each OOMKilled
+    # 2Gi three times while konflate was rendering them *alone* ("rendering an
+    # interrupted PR alone"), and konflate gave up on each one. That means
+    # `maxDiffConcurrency` can't help here. On 0.6.6 the same limit peaked at
+    # ~1.87Gi over 14 days with no OOMs, so 0.7.x (flate v0.8+) needs more per
+    # sweeping render. The chart's own sizing note puts a repo-wide PR at ~2Gi
+    # for ~180 apps, and we're right at that size.
+    #
+    # If it recurs at 3Gi, the next lever is config `renderConcurrency`
     # (reconcile goroutines *within* one render, auto = NumCPU*4 = 40 on
     # a 10-core node, since no CPU limit is set here).
     #
@@ -123,4 +132,4 @@ spec:
         cpu: 50m
         memory: 256Mi
       limits:
-        memory: 2Gi
+        memory: 3Gi

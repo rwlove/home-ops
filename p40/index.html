@@ -799,6 +799,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#kernel-and-driver-versionlock" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Kernel and driver versionlock
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2882,6 +2893,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#kernel-and-driver-versionlock" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Kernel and driver versionlock
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3102,6 +3124,43 @@ subsystem. As of 2026-12-08 this is merged but not yet deployed on beast.</p>
 <code>cuda-rhel10</code> repo. EL10 has no dnf module streams, so there is no <code>module install nvidia-driver:580-dkms</code>
 step. The P40 stays on the R580 branch.</p>
 <p>Verify with <code>nvidia-smi</code>. The GPU should report 24 GiB and <code>sm_61</code>.</p>
+<h3 id="kernel-and-driver-versionlock">Kernel and driver versionlock<a class="headerlink" href="#kernel-and-driver-versionlock" title="Permanent link">&para;</a></h3>
+<p><code>worker7</code> carries a <code>dnf versionlock</code> on its kernel packages (<code>kernel</code>,
+<code>kernel-core</code>, <code>kernel-modules</code>, <code>kernel-modules-core</code>, <code>kernel-modules-extra</code>,
+<code>kernel-devel</code>, <code>kernel-devel-matched</code>) and on the R580 driver packages. A routine <code>dnf upgrade</code> therefore never moves the kernel out from
+under the DKMS module or jumps the driver past Pascal's last branch.</p>
+<p>The cost is that <code>worker7</code> falls behind the other CentOS nodes on every kernel
+release. That is expected, not a pending reboot (<code>dnf needs-restarting -r</code> says
+so), and it is closed by moving the lock, not by rebooting. Every CentOS node
+should run the same kernel.</p>
+<p>To move <code>worker7</code> to the kernel the other nodes run, use the ansible playbook
+<code>playbooks/node-gpu-kernel.yaml</code> in the <code>ansible</code> repo. It:</p>
+<ol>
+<li>Installs, at the target version, every kernel package the running kernel
+   has (including <code>kernel-modules-extra</code> and <code>kernel-devel</code>), with the NVIDIA
+   packages excluded, and lets DKMS build the driver for it.</li>
+<li>Checks that <code>modinfo -k &lt;target&gt; nvidia</code> reports the locked driver version,
+   that every module loaded on the running kernel also exists for the target,
+   and that the new boot entry keeps the <code>nouveau</code> blacklist arguments. If any
+   check fails, it restores the old lock and boot default and stops without
+   rebooting.</li>
+<li>Locks the kernel at the target, then (after a go/no-go) sets <code>noout</code>,
+   drains, reboots, and gates on the node's kernel, Cilium agent health, the
+   Longhorn CSI registration, Ceph PGs, <code>nvidia-smi</code> and the
+   <code>nvidia.com/gpu</code> allocatable.</li>
+</ol>
+<div class="admonition warning">
+<p class="admonition-title">Install <code>kernel-modules-extra</code> with the kernel</p>
+<p>The netfilter matches Cilium needs (<code>xt_mark</code> among them) ship in
+<code>kernel-modules-extra</code>, not <code>kernel-modules</code>. A target kernel without it
+boots and reports Ready, but Cilium cannot install its iptables rules:
+pod DNS on the node times out and the Longhorn CSI plugin crash-loops, so
+no Longhorn volume can attach there. This happened on the 2026-12-11
+kernel move. The fix is to install the matching <code>kernel-modules-extra</code>;
+no reboot is needed.</p>
+</div>
+<p>The previous kernel stays installed as the boot fallback. The reboot takes the
+P40 workloads (Ollama, Whisper voice, Immich ML) down for about 10–15 minutes.</p>
 <h2 id="cluster-integration--nvidia-gpu-operator">Cluster integration — NVIDIA GPU Operator<a class="headerlink" href="#cluster-integration--nvidia-gpu-operator" title="Permanent link">&para;</a></h2>
 <p>Everything above the kernel driver is managed declaratively by the GPU Operator HelmRelease at <a href="https://github.com/rwlove/home-ops/blob/main/kubernetes/apps/kube-system/gpu-operator/app/helmrelease.yaml"><code>kubernetes/apps/kube-system/gpu-operator/app/helmrelease.yaml</code></a>.</p>
 <table>

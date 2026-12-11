@@ -16,6 +16,7 @@ for _k in ("AGENT_URL", "AGENT", "AGENT_NAME", "TITLE", "PROMPT", "REPO"):
     os.environ.setdefault(_k, "test")
 
 import a2a_client  # noqa: E402
+import arnold_queue_check  # noqa: E402
 import crusher_review  # noqa: E402
 import crusher_weight_sync  # noqa: E402
 import doer_pipeline  # noqa: E402
@@ -174,6 +175,31 @@ class HomeopsHygiene(unittest.TestCase):
             _, out = run_main(homeops_hygiene)
         self.assertNotIn(MARK, out)
         self.assertIn("HYGIENE_RESULT=delivery-failed", out)
+
+
+class ArnoldQueueCheck(unittest.TestCase):
+    def _run(self, reply, notify=None):
+        notify = notify or mock.Mock(return_value=200)
+        with mock.patch.object(a2a_client, "call_agent", return_value=(reply, "completed")), \
+             mock.patch.object(arnold_queue_check, "notify_email", notify):
+            return run_main(arnold_queue_check)
+
+    def test_sent_reminder_not_logged(self):
+        _, out = self._run("REMIND: queue is stale %s" % MARK)
+        self.assertNotIn(MARK, out)
+        self.assertIn("ARNOLD_QUEUE_RESULT=sent", out)
+        self.assertIn("sha256=", out)
+
+    def test_none_not_logged(self):
+        _, out = self._run("NONE %s" % MARK)
+        self.assertNotIn(MARK, out)
+        self.assertIn("ARNOLD_QUEUE_RESULT=none", out)
+
+    def test_delivery_failure_not_logged(self):
+        _, out = self._run("REMIND: queue is stale %s" % MARK,
+                           notify=mock.Mock(side_effect=OSError("echo %s" % MARK)))
+        self.assertNotIn(MARK, out)
+        self.assertIn("ARNOLD_QUEUE_RESULT=delivery-failed", out)
 
 
 class DoerPipeline(unittest.TestCase):

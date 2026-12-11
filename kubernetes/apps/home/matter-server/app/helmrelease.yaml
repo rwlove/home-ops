@@ -83,11 +83,12 @@ spec:
 
     service:
       *app :
-        type: LoadBalancer
-        annotations:
-          lbipam.cilium.io/ips: ${SVC_MATTER_ADDR}
+        # ClusterIP only: 5580 is an unauthenticated control WebSocket (it can
+        # commission and remove devices), so it is not published on a LAN VIP.
+        # Reach it via the gated HTTPRoute below or in-cluster Service DNS.
+        # Matter device traffic does not use this Service (multus net1).
+        type: ClusterIP
         controller: *app
-        externalTrafficPolicy: Local
         ports:
           http:
             port: *httpPort
@@ -99,12 +100,6 @@ spec:
           glance/show: "true"
           glance/icon: "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/matter.png"
           glance/id: "Home Automation"
-          # Point the Glance tile at the LoadBalancer VIP:5580 rather than
-          # the https://matter route. The bundled dashboard auto-connects
-          # its WebSocket only when the page URL contains ":5580" (or an HA
-          # ingress path); on the plain https host it prompts for a WS URL.
-          # Hitting the VIP on 5580 makes it self-connect — no prompt.
-          glance/url: "http://${SVC_MATTER_ADDR}:5580/"
 
         hostnames:
           - "matter.${SECRET_DOMAIN}"
@@ -137,8 +132,8 @@ spec:
           egress: false
           ingress: false
         ingress:
-          # Internal HTTPRoute (envoy → matter-server:5580) — debug UI.
-          # LAN clients hit the LoadBalancer VIP (SVC_MATTER_ADDR) directly.
+          # Internal HTTPRoute (envoy -> matter-server:5580): dashboard + /ws,
+          # gated by the route's extAuth SecurityPolicy.
           - fromEndpoints:
               - matchLabels:
                   io.kubernetes.pod.namespace: network
@@ -147,20 +142,21 @@ spec:
               - ports:
                   - port: "5580"
                     protocol: TCP
-          # LoadBalancer VIP (SVC_MATTER_ADDR) from the trusted LAN only: the
-          # Glance tile opens the bundled dashboard at VIP:5580 from a LAN
-          # browser. 5580 is an unauthenticated control WebSocket, so IoT,
-          # Guest and Security VLANs are deliberately not listed. Routed
-          # clients arrive source-NATed to the gateway's LAN address (inside
-          # 192.168.0.0/16; verified live 2026-12-10, see emqx-allow).
-          # host / remote-node (kubelet probes) are covered by the baseline
-          # allow-host-probes policy.
-          - fromCIDR:
-              - 192.168.0.0/16
+          # Home Assistant's Matter integration, should it be configured, is
+          # the one other legitimate API client (in-cluster Service DNS). The
+          # baseline allow-intra-namespace already admits it; listed here so
+          # the intent survives if that baseline is ever narrowed.
+          - fromEndpoints:
+              - matchLabels:
+                  io.kubernetes.pod.namespace: home
+                  app.kubernetes.io/name: home-assistant
             toPorts:
               - ports:
                   - port: "5580"
                     protocol: TCP
+          # No LAN CIDR rule: 5580 is deliberately not reachable from LAN
+          # hosts. host / remote-node (kubelet probes) are covered by the
+          # baseline allow-host-probes policy.
         # NOTE: Matter devices live on the IoT VLAN and are reached via
         # the multus-attached secondary NIC (matter-server-iot-static,
         # --primary-interface=net1). All device traffic bypasses Cilium

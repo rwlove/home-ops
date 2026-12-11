@@ -12,22 +12,22 @@ bypasses Cilium. The pod's primary `eth0` stays on the cluster network for the
 WebSocket API, the LoadBalancer VIP, and startup egress (PAA certs / DCL vendor
 info — see the `egress` block in `app/cnp-allow.yaml`).
 
-## Dashboard UI
+## Dashboard UI and API access
 
-The image bundles the matter-server dashboard, served on port `5580` and exposed
-at `https://matter.${SECRET_DOMAIN}/` (internal HTTPRoute) and on the
-LoadBalancer VIP (`${SVC_MATTER_ADDR}`).
+The image bundles the matter-server dashboard, served on port `5580`. Port
+`5580` is an **unauthenticated control WebSocket**: it can commission and remove
+devices. It is therefore **not** published on a LoadBalancer VIP; the Service is
+ClusterIP only, and the CNP admits `5580` only from envoy (the HTTPRoute) and
+Home Assistant. Matter device traffic never uses this Service (it rides the
+multus `net1` NIC), so removing the VIP does not affect devices.
 
-The bundled dashboard auto-connects its WebSocket **only** when the page URL
-contains `:5580` (or an HA add-on ingress path); otherwise it prompts for a WS
-URL. So there are two ways in:
-
-- **Zero-prompt (recommended):** hit the LoadBalancer VIP on 5580 —
-  `http://${SVC_MATTER_ADDR}:5580/`. The `:5580` in the URL makes the dashboard
-  self-connect to `ws://${SVC_MATTER_ADDR}:5580/ws`, no prompt. This is what the
-  Glance tile links to (`glance/url` on the HTTPRoute in `helmrelease.yaml`).
-- **Pretty HTTPS host:** `https://matter.${SECRET_DOMAIN}/` (internal HTTPRoute).
-  Because the URL has no `:5580`, the dashboard prompts once — enter
-  `wss://matter.${SECRET_DOMAIN}/ws` (envoy proxies the `/ws` upgrade over
-  HTTP/1.1). The value is stored in that browser's localStorage, so it's a
-  one-time step per browser.
+- **Dashboard:** `https://matter.${SECRET_DOMAIN}/` (internal HTTPRoute, gated
+  by `matter-server-extauth`, an admin-only Authelia policy). The dashboard
+  auto-connects its WebSocket only when the page URL contains `:5580`; on the
+  HTTPS host it prompts once for a WS URL. Enter
+  `wss://matter.${SECRET_DOMAIN}/ws` (envoy proxies the upgrade over
+  HTTP/1.1). The value is stored in that browser's localStorage, so it is a
+  one-time step per browser. The Glance tile links to this host.
+- **Home Assistant (if the Matter integration is configured):** use in-cluster
+  Service DNS, `ws://matter-server.home.svc.cluster.local:5580/ws`, never a
+  LAN address.

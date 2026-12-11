@@ -47,9 +47,12 @@ operator's instruction.
   `nvidia-modprobe`/`nvidia-settings` packages; upgrade k8s + non-driver
   packages only; handle driver currency separately.
 - **worker7 (P40; worker8 until 2026-12) NVIDIA must stay on R580** — `dnf upgrade` on worker7
-  runs with `--exclude='nvidia*,cuda*,libnvidia*,kmod-nvidia*'` (no
-  versionlock is set; the cuda-rhel9 repo could otherwise jump the
-  driver past Pascal's last branch).
+  runs with `--exclude='nvidia*,cuda*,libnvidia*,kmod-nvidia*'`. Its kernel
+  and the R580 driver packages are also `dnf versionlock`-ed (the
+  cuda-rhel10 repo could otherwise jump the driver past Pascal's last
+  branch), so a plain `dnf upgrade` leaves worker7 on its old kernel.
+  After the other nodes take a new kernel, move worker7 with the ansible
+  playbook described in [P40 § Kernel and driver versionlock](p40.md#kernel-and-driver-versionlock).
 - **CoreDNS preflight gotcha (new with kubeadm 1.36):** `kubeadm upgrade
   plan/apply` fails preflight with `CoreDNSUnsupportedPlugins` /
   `CoreDNSMigration` because our Flux-managed CoreDNS (app 1.14.6) is not

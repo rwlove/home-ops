@@ -13,7 +13,7 @@ tests:
   # Sample interval 5m: a coarser one falls outside the 5m staleness lookback.
   # Run timestamp is written every night. Case 1: timeout nights with
   # success==0 but a fresh timestamp -> silent (the accepted backlog-drain
-  # state). Case 2: timestamp frozen at t=0 -> fires after 3d + 1h.
+  # state). Case 2: timestamp frozen at t=0 -> fires after 49h + 1h.
   - interval: 5m
     input_series:
       - series: 'age_move_last_run_timestamp_seconds{instance="brain.example:9100",job="node-exporter"}'
@@ -35,10 +35,10 @@ tests:
       - series: 'up{instance="brain.example:9100",job="node-exporter"}'
         values: "1x1000"
     alert_rule_test:
-      - eval_time: 72h
+      - eval_time: 49h
         alertname: AgeMoveStale
         exp_alerts: []
-      - eval_time: 74h
+      - eval_time: 51h
         alertname: AgeMoveStale
         exp_alerts:
           - exp_labels:
@@ -46,8 +46,8 @@ tests:
               instance: "brain.example:9100"
               job: node-exporter
             exp_annotations:
-              summary: The brain to beast aged-file move job (age-move) has not run in over 3 days
-              description: "age-move records a run timestamp every night whether it succeeds or times out, so no run for 3+ days (or no metric at all while brain's node-exporter is up) means the timer or service has stopped. On brain check `systemctl status age-move.timer age-move.service`, `systemctl list-timers age-move.timer`, and `journalctl -u age-move.service`, and that the textfile collector file is still being written."
+              summary: The brain to beast aged-file move job (age-move) has not run in over 49 hours
+              description: "age-move records a run timestamp every night whether it succeeds or times out, so no run for 49+ hours (or no metric at all while brain's node-exporter is up) means the timer or service has stopped. On brain check `systemctl status age-move.timer age-move.service`, `systemctl list-timers age-move.timer`, and `journalctl -u age-move.service`, and that the textfile collector file is still being written."
 
   # Series absent while the target is up -> fires; target down -> silent.
   - interval: 5m
@@ -64,8 +64,8 @@ tests:
           - exp_labels:
               severity: warning
             exp_annotations:
-              summary: The brain to beast aged-file move job (age-move) has not run in over 3 days
-              description: "age-move records a run timestamp every night whether it succeeds or times out, so no run for 3+ days (or no metric at all while brain's node-exporter is up) means the timer or service has stopped. On brain check `systemctl status age-move.timer age-move.service`, `systemctl list-timers age-move.timer`, and `journalctl -u age-move.service`, and that the textfile collector file is still being written."
+              summary: The brain to beast aged-file move job (age-move) has not run in over 49 hours
+              description: "age-move records a run timestamp every night whether it succeeds or times out, so no run for 49+ hours (or no metric at all while brain's node-exporter is up) means the timer or service has stopped. On brain check `systemctl status age-move.timer age-move.service`, `systemctl list-timers age-move.timer`, and `journalctl -u age-move.service`, and that the textfile collector file is still being written."
   - interval: 5m
     input_series:
       - series: 'up{instance="brain.example:9100",job="node-exporter"}'
@@ -74,6 +74,44 @@ tests:
       - eval_time: 90m
         alertname: AgeMoveStale
         exp_alerts: []
+
+  # --- AgeMoveRunFailing ---
+  # a: success=0 held (two failed nights) -> fires after 30h.
+  # b: one failed night then success at 24h (a lone budget night) -> silent.
+  # c: success=0 but age_move_configured=0 -> silent.
+  # d: success=1 -> silent.
+  - interval: 5m
+    input_series:
+      - series: 'age_move_last_run_success{instance="brain.a:9100",job="node-exporter"}'
+        values: "0x400"
+      - series: 'age_move_configured{instance="brain.a:9100",job="node-exporter"}'
+        values: "1x400"
+      - series: 'age_move_last_run_success{instance="brain.b:9100",job="node-exporter"}'
+        values: "0x288 1x112"
+      - series: 'age_move_configured{instance="brain.b:9100",job="node-exporter"}'
+        values: "1x400"
+      - series: 'age_move_last_run_success{instance="brain.c:9100",job="node-exporter"}'
+        values: "0x400"
+      - series: 'age_move_configured{instance="brain.c:9100",job="node-exporter"}'
+        values: "0x400"
+      - series: 'age_move_last_run_success{instance="brain.d:9100",job="node-exporter"}'
+        values: "1x400"
+      - series: 'age_move_configured{instance="brain.d:9100",job="node-exporter"}'
+        values: "1x400"
+    alert_rule_test:
+      - eval_time: 29h
+        alertname: AgeMoveRunFailing
+        exp_alerts: []
+      - eval_time: 31h
+        alertname: AgeMoveRunFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: "brain.a:9100"
+              job: node-exporter
+            exp_annotations:
+              summary: The brain to beast aged-file move job (age-move) did not complete on two consecutive nights
+              description: "The last two age-move runs both reported failure (timeout, run-budget exit, or error), so aged files are not draining from brain. A single budget night is tolerated; two in a row means the nightly volume exceeds what one run can move, or something is failing. On brain check `journalctl -u age-move.service` for the last two runs and the bulk storage fill level."
 
   # --- AgeMoveConflicts ---
   # a: conflicts>0 + success=1 held -> fires only after 30h.

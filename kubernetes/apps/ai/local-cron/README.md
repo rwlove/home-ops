@@ -140,10 +140,18 @@ persona):
   unavailable", "by design") from any finding that names an entity not on its
   known-noise allowlist (`_KNOWN_NOISE_*` in `ha_verify.py`, mirroring the
   KNOWN/EXPECTED paragraphs of the cronjob prompt) and appends a visible
-  `[unverified dismissal removed …]` line, so a real outage still reaches the
-  email; and it marks every entity_id HA does not know with `[unverified
-  entity]`. **Adding a known-noise entity means updating both the prompt and the
-  allowlist.** HA unreachable → body passes through unchanged. Tests:
+  `[unverified dismissal removed …]` note on the same item, so a real outage
+  still reaches the email; and it marks every entity_id HA does not know with
+  `[unverified entity]`. A finding that names only entities that are down by
+  design (`_EXPECTED_PREFIXES`: the winterized pool, the switched kitchen-sink
+  bulb; plus OpenPlantbook's problem sensor while its upload status reads
+  `disabled`) is dropped, and so is a non-outage battery claim when every device
+  behind it reads a battery level of at least 50% (a Z-Wave lock's latched
+  "Replace battery soon" survived a battery swap, 2026-12-11). The KNOWN FLAKY
+  entities (propane, front-door camera) only keep their dismissal: they are
+  reportable under conditions the agent checks. `ha_verify.recheck_verdict`
+  answers the transient recheck from live HA state (below). **Adding a
+  known-noise entity means updating both the prompt and the allowlist.** HA unreachable → body passes through unchanged. Tests:
   `cd resources && PYTHONPATH=. python3 -m unittest test_ha_verify` (stdlib
   only; not shipped in the ConfigMap).
 - `storage-triage` / `storage-doer`
@@ -206,17 +214,31 @@ makes the item present. Only the remaining items go back to the agent (fresh ses
 `[key] STILL PRESENT` or `[key] CLEARED`. On 2026-12-06 an LLM re-check of
 three archiver alerts read pod logs until it overflowed the model's context, so
 named alerts no longer depend on the model. A `PROBLEM:` bullet naming the same
-alert as a `RECHECK:` item is dropped, so the re-check alone decides it. Only
-still-present items are mailed, in the same mail as any `PROBLEM:` findings and
-through the same gate. Cleared items, and items the re-check did not answer
+alert as a `RECHECK:` item is dropped, so the re-check alone decides it. With
+`HA_VERIFY=true`, an item naming HA entities is answered first from live HA
+state (`ha_verify.recheck_verdict`): still down, or unchanged since the sweep,
+is present; a recovered outage is cleared.
+
+Every `PROBLEM:` finding is re-checked too, not only `RECHECK:` items
+(2026-12-11: every mailed item must have been confirmed). The gated `PROBLEM:`
+body is split into one item per finding, and those go through the same wait,
+verdicts and recurrence. A cleared one is not mailed. One nothing could answer
+fails open: it is still mailed, marked `(not re-confirmed after the 15-minute
+re-check)`, because the agent judged it persistent. A `RECHECK:` item nothing
+answered stays silent, as before.
+
+The mail is one flat bullet list with no section headers and no protocol tag
+(`PROBLEM:` is for the gate, not the reader; it is stripped on every cron,
+recheck or not). A recurring item carries `(recurring: flagged N+ times in D
+days)`. Cleared items, and `RECHECK:` items the re-check did not answer
 (a task that did not complete, or a reply with zero tool calls), are recorded
 and stay silent; the next sweep covers a real problem. An item flagged
 `RECHECK_RECUR_THRESHOLD` times (default 3) within `RECHECK_RECUR_DAYS`
 (default 7) without being mailed is mailed as recurring, without waiting, and
 mailing resets its count. If memory-mcp is unreachable the recurrence count is
 skipped and the re-check still runs. The log carries
-`RECHECK_RESULT cleared= present= recurring= inconclusive=`, and a run whose
-only items all cleared ends `TRIAGE_RESULT=cleared`. A cron that turns this on
+`RECHECK_RESULT cleared= present= recurring= inconclusive=`, and a run that
+found items but mailed none ends `TRIAGE_RESULT=cleared`. A cron that turns this on
 needs `activeDeadlineSeconds` raised by the delay plus one re-check call
 (all six: 3300). Tests:
 `cd resources && PYTHONPATH=. python3 -m unittest test_recheck`.

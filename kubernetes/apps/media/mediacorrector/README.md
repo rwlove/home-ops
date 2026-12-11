@@ -14,7 +14,7 @@ only how the cluster runs it.
 | | |
 |---|---|
 | Schedule | 23:00 America/New_York, `concurrencyPolicy: Forbid` |
-| Window | `--max-runtime 6h`; the Job deadline is 7h (it also counts Pending time) so the script's own clean stop always wins |
+| Window | `--max-runtime 8h` (done by 07:00); the Job deadline is 9h (it also counts Pending time) so the script's own clean stop always wins |
 | Node | the Spark (arm64, GB10): one time-sliced `nvidia.com/gpu` slot for NVENC |
 | Priority | default (0): evicted before the inference path under memory pressure |
 | Library | direct NFS PV, `${NFS_HOST}` / `${NFS_PATH}` from the 1Password item `mediacorrector` |
@@ -35,7 +35,7 @@ stop, so `KubeJobFailed` fires only when a night needs a look:
 - **exit 1**: the run aborted (e.g. the library is out of space) or another
   run holds the tree lock;
 - **exit 2**: every encode failed, i.e. NVENC or the GPU slot is broken;
-- **eviction or the 7h deadline**: Kubernetes fails the Job regardless of
+- **eviction or the 9h deadline**: Kubernetes fails the Job regardless of
   exit code. Nothing is lost (the in-flight encode is discarded and its
   source kept), but it means the Spark was under pressure or the pod sat
   Pending.

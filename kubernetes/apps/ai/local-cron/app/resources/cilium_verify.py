@@ -95,8 +95,19 @@ def _plain(chunk):
     return re.sub(r"[`*]", "", chunk)
 
 
+# Subjects that only ever appear in the ring-buffer misread. The model has
+# learned to phrase it as a question with no exhaustion word ("confirm if this
+# governs the 65,535 per-node cap", 2026-12-11 07:05 ET), so these count as a
+# claim on their own. A real exhaustion still survives the Prometheus gate.
+_CAP_SUBJECT = re.compile(
+    r"(?i)bpf-map-dynamic-size-ratio|flow-table-size|\b65,535\b"
+)
+
+
 def is_flow_exhaustion_claim(chunk):
     chunk = _plain(chunk)
+    if _CAP_SUBJECT.search(chunk):
+        return True
     return bool(_SUBJECT.search(chunk) and _EXHAUST.search(chunk))
 
 

@@ -57,6 +57,16 @@ EMAIL_1206 = (
 )
 
 
+# The 2026-12-11 07:05 ET network-triage email: the same misread phrased as a
+# question, with no exhaustion word for _EXHAUST to match.
+EMAIL_1211 = (
+    "PROBLEM:\n\n"
+    "Still present after a 15-minute re-check:\n\n"
+    "- kube-system/cilium-config `bpf-map-dynamic-size-ratio` currently 0.0025 "
+    "\u2014 confirm if this governs the 65,535 per-node cap or if a different "
+    "parameter controls it"
+)
+
 def _prom(pressure=0.1, drops=None):
     def q(expr):
         if "pressure" in expr:
@@ -105,6 +115,21 @@ class Suppress(unittest.TestCase):
         out = cilium_verify.suppress_false_exhaustion(EMAIL_1206, query=_prom())
         self.assertNotIn("bpf-map-dynamic-size-ratio", out)
         self.assertIn("switch-b CPU", out)
+
+    def test_1211_question_form_suppressed(self):
+        out = cilium_verify.suppress_false_exhaustion(EMAIL_1211, query=_prom())
+        self.assertNotIn("65,535", out)
+        self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_1211_question_form_real_pressure_keeps_body(self):
+        out = cilium_verify.suppress_false_exhaustion(
+            EMAIL_1211, query=_prom(pressure=0.95))
+        self.assertEqual(out, EMAIL_1211)
+
+    def test_port_65535_untouched(self):
+        body = "- **envoy** listener on port 65535 refused connections for 2h."
+        out = cilium_verify.suppress_false_exhaustion(body, query=_prom())
+        self.assertEqual(out, body)
 
     def test_insertion_drops_keep_body(self):
         out = cilium_verify.suppress_false_exhaustion(

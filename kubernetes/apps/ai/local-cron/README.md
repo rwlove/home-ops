@@ -38,7 +38,7 @@ proposals on the local models (paired with the matching kagent operator
 persona):
 
 - `infra-triage` — the physical/host layer (rack UPS runtime vs load, BMC
-  hardware health, host-OS drift and pending reboots), paired with the
+  hardware health, node kernel drift and pending reboots), paired with the
   `infra-operator` agent. Read-only; every reboot, power or firmware item is a
   human-only proposal. `resources/infra_verify.py` (`INFRA_VERIFY`) tests a
   claim that UPS/BMC metrics are missing, and UPS on-battery / low-runtime /
@@ -67,8 +67,16 @@ persona):
   smartctl_exporter disk SMART), so a sentence reporting its missing BMC or
   proposing a BMC export is dropped, unless it also carries a real disk signal.
   A SMART (disk) self-test claim is never checked against the UPS self-test
-  series. Tests: `cd resources && PYTHONPATH=. python3 -m unittest
-  test_infra_verify`.
+  series. A "pending reboot" claim is checked against `node_reboot_required`
+  (the ansible `kubernetes/reboot_signal` timer on the CentOS nodes) over the
+  window: when every named node reads 0 it is dropped, or rewritten to the
+  verified kernels when the node's kernel differs from the fleet's (drift is
+  still a finding; worker7's versionlocked kernel gets a pointer to ansible
+  `playbooks/node-gpu-kernel.yaml`), and the reboot proposal after it goes too.
+  Kernel/OS drift claims are compared only across the CentOS nodes:
+  drift naming only beast, brain, security-storage or spark is dropped, and a
+  claim about a node that runs the fleet kernel is contradicted. Tests:
+  `cd resources && PYTHONPATH=. python3 -m unittest test_infra_verify`.
 - `cypher-posture-digest` — weekly (Mon 07:30 ET) problems-only security
   posture digest from the read-only `cypher` agent: certificates expiring in
   under 21 days or not Ready, ExternalSecrets not synced, and long-open

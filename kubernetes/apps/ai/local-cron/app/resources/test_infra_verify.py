@@ -597,6 +597,122 @@ class DiskSelfTestIsNotUps(unittest.TestCase):
         self.assertNotIn("self-test failed", out)
 
 
+FLEET = ("master1", "master2", "master3", "worker1", "worker2", "worker3",
+         "worker4", "worker5", "worker6", "worker7")
+NEW, OLD = "6.12.0-292.el10.x86_64", "6.12.0-266.el10.x86_64"
+OFF_FLEET = {"beast": "6.12.0-271.el10.x86_64", "brain": "7.0.9-205.fc44.x86_64",
+             "security-storage": "4.18.0-500.el8.x86_64", "spark": "7.0.0-1027-nvidia"}
+
+
+def host_series(release=None, reboot=None, ok=FLEET, fail=False):
+    """series_stub plus the section-6 node series (FQDN nodenames, as live)."""
+    rel = dict({n: NEW for n in FLEET}, **OFF_FLEET)
+    rel.update(release or {})
+    rb = {n: 0 for n in FLEET}
+    rb.update(reboot or {})
+    ups = series_stub(dates=LIVE_DATES)
+
+    def fq(n):
+        return {"nodename": n + ".example.com"}
+
+    def s(expr):
+        if expr in (infra_verify.Q_REBOOT_OK, infra_verify.Q_REBOOT, infra_verify.Q_UNAME) and fail:
+            raise OSError("prometheus down")
+        if expr == infra_verify.Q_REBOOT_OK:
+            return [(fq(n), 1.0) for n in ok]
+        if expr == infra_verify.Q_REBOOT:
+            return [(fq(n), float(v)) for n, v in rb.items()]
+        if expr == infra_verify.Q_UNAME:
+            return [(dict(fq(n), release=r), 1.0) for n, r in rel.items()]
+        return ups(expr)
+    return s
+
+
+# The 2026-12-11 email: worker7's versionlocked kernel reported as a pending reboot.
+REBOOT_EMAIL = (
+    "PROBLEM:\n"
+    "- worker7 kernel drift: running 6.12.0-266.el10 while the other nodes run "
+    "6.12.0-292.el10, a pending reboot. Propose: drain and reboot worker7 in a "
+    "window, human-only.\n"
+    "- **apc-ups-1500 battery overdue**: recommended-replace `06/15/2025`. "
+    "Propose: human-only battery replacement.\n"
+)
+
+
+class RebootAndKernelDrift(unittest.TestCase):
+    """Section 6: node_reboot_required / node_uname_info are the truth."""
+
+    def v(self, body, **kw):
+        logs = []
+        out = infra_verify.verify(body, log=logs.append, query=prom(),
+                                  series=host_series(**kw), today=DEC7)
+        return out, logs
+
+    def test_dec11_email_keeps_the_drift_and_drops_the_reboot(self):
+        out, logs = self.v(REBOOT_EMAIL, release={"worker7": OLD})
+        self.assertNotIn("pending reboot", out)
+        self.assertNotIn("drain and reboot", out)
+        self.assertIn("worker7 runs kernel %s vs %s" % (OLD, NEW), out)
+        self.assertIn("no reboot pending", out)
+        self.assertIn("node-gpu-kernel.yaml", out)
+        self.assertIn("apc-ups-1500 battery overdue", out)
+        self.assertTrue(any("no reboot pending" in l for l in logs), logs)
+
+    def test_reboot_claim_on_an_aligned_node_is_dropped_whole(self):
+        out, _ = self.v(REBOOT_EMAIL)
+        self.assertNotIn("worker7", out)
+        self.assertIn("apc-ups-1500 battery overdue", out)
+
+    def test_a_real_pending_reboot_is_kept(self):
+        out, _ = self.v(REBOOT_EMAIL, release={"worker7": OLD}, reboot={"worker7": 1})
+        self.assertIn("a pending reboot", out)
+        self.assertIn("drain and reboot worker7", out)
+
+    def test_fix_chunk_proposing_the_reboot_goes_too(self):
+        body = ("PROBLEM:\n\n- worker2 needs a reboot to pick up the new kernel.\n\n"
+                "Next step: drain and reboot worker2 in a window.\n\n"
+                "- master1 etcd fsync p99 at 40ms.")
+        out, _ = self.v(body)
+        self.assertNotIn("worker2", out)
+        self.assertIn("master1 etcd fsync", out)
+
+    def test_drift_against_off_fleet_hosts_is_out_of_scope(self):
+        for body in ("PROBLEM:\n- beast kernel 6.12.0-271 lags the nodes' 6.12.0-292.",
+                     "PROBLEM:\n- OS drift: brain runs Fedora 44, security-storage CentOS 8."):
+            out, logs = self.v(body)
+            self.assertTrue(triage_run.is_empty_finding(out), (body, out))
+            self.assertTrue(any("out of scope" in l for l in logs), logs)
+
+    def test_drift_on_an_aligned_node_is_dropped(self):
+        out, _ = self.v("PROBLEM:\n- master1 kernel drift vs peers.")
+        self.assertTrue(triage_run.is_empty_finding(out), out)
+
+    def test_real_drift_on_an_unlocked_node_is_kept_verbatim(self):
+        body = "PROBLEM:\n- worker3 kernel 6.12.0-266 lags its peers on 6.12.0-292."
+        out, _ = self.v(body, release={"worker3": OLD})
+        self.assertEqual(out, body)
+
+    def test_real_drift_on_the_locked_node_gets_the_playbook(self):
+        out, _ = self.v("PROBLEM:\n- worker7 kernel 6.12.0-266 lags its peers.",
+                        release={"worker7": OLD})
+        self.assertIn("worker7 kernel 6.12.0-266 lags its peers.", out)
+        self.assertIn("node-gpu-kernel.yaml", out)
+
+    def test_unknown_or_unchecked_hosts_are_kept(self):
+        for body, kw in (
+                ("PROBLEM:\n- worker8 has a pending reboot.", {}),
+                ("PROBLEM:\n- worker7 and worker8 need a reboot.", {}),
+                ("PROBLEM:\n- worker7 has a pending reboot.", {"ok": ()}),
+                ("PROBLEM:\n- beast has a pending reboot.", {}),
+                ("PROBLEM:\n- If worker7 needs a reboot, drain it first.", {})):
+            out, _ = self.v(body, **kw)
+            self.assertEqual(out, body, (body, kw))
+
+    def test_prometheus_failure_passes_the_body_through(self):
+        out, _ = self.v(REBOOT_EMAIL, fail=True)
+        self.assertEqual(out, REBOOT_EMAIL)
+
+
 class SeriesHttpPath(unittest.TestCase):
     def test_series_parses_prometheus_json(self):
         import json

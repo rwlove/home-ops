@@ -74,7 +74,7 @@ spec:
           app:
             image:
               repository: ghcr.io/rwlove/mediacorrector
-              tag: v0.2.1@sha256:cf764a826bf8dce66324af835b33412e1fc38b63b009a3fcbcb4008c49461047
+              tag: v0.3.0
             args:
               - --apply
               - --delete-source
@@ -102,9 +102,11 @@ spec:
                 memory: 1Gi
                 nvidia.com/gpu: 1
               limits:
-                # The decode-verify software-decodes AV1/VC-1 on every Grace
-                # core it can get; cap it so vLLM/TEI keep CPU headroom.
-                cpu: 6
+                # One file's decode-verify (~6 cores) runs while the next file's
+                # CPU source decode (~3) feeds NVENC; at 6 they fight and the
+                # overlap gains ~1.1x, at 12 1.36x. Leaves 8 of the Spark's 20
+                # for vLLM/TEI, whose requests keep their share under contention.
+                cpu: 12
                 memory: 4Gi
                 nvidia.com/gpu: 1
             securityContext:

@@ -50,7 +50,9 @@ The runner records every item, PROBLEM findings included, in memory-mcp,
 waits, re-checks them (live HA state, live ALERTS, then the agent), and mails
 only the ones still present (or recurring) as one flat list. A PROBLEM finding
 nothing could re-check is still mailed, marked as not re-confirmed. The
-leading protocol tag never reaches the mail.
+leading protocol tag never reaches the mail. RECHECK items the cilium
+verifiers already disprove are dropped before the wait (gate_recheck_items),
+neither re-asked nor mailed.
 
 Env: AGENT_URL AGENT AGENT_NAME TITLE PROMPT
      [BUDGET_SECONDS=800] [NOTIFY_URL=http://notify-mcp.mcp-system:8060/send]
@@ -488,20 +490,24 @@ def is_ungrounded(turn, tool_calls=None):
     return n == 0
 
 
-def gate_body(text):
+def gate_body(text, recheck=False):
     """Deterministic backstops applied to everything that can be mailed: drop
     any trailing healthy/"not actionable" roster the model appended despite the
     contract (adherence wall), then any roster written as ordinary benign list
-    items, then the per-domain verifiers the cron opted into."""
+    items, then the per-domain verifiers the cron opted into. recheck=True: the
+    body holds RECHECK items (one-line notes), which the cilium verifiers
+    match on subject alone; their Prometheus checks are unchanged."""
     body = strip_benign_items(strip_roster(strip_preamble(text)), log=log)
     if os.environ.get("LONGHORN_VERIFY_BACKUPS") == "true":
         body = longhorn_verify.suppress_confirmed(body, log=log)
     if os.environ.get("CILIUM_VERIFY_FLOWS") == "true":
-        body = cilium_verify.suppress_false_exhaustion(body, log=log)
+        body = cilium_verify.suppress_false_exhaustion(body, log=log,
+                                                       recheck=recheck)
     if os.environ.get("CILIUM_VERIFY_BGP") == "true":
         body = cilium_verify.suppress_false_bgp_auth(body, log=log)
     if os.environ.get("CILIUM_VERIFY_BGP_ROUTES") == "true":
-        body = cilium_verify.suppress_false_bgp_routes(body, log=log)
+        body = cilium_verify.suppress_false_bgp_routes(body, log=log,
+                                                       recheck=recheck)
     if os.environ.get("OMADA_VERIFY_LOAD") == "true":
         body = cilium_verify.suppress_false_device_load(body, log=log)
     if os.environ.get("OBS_VERIFY") == "true":
@@ -537,6 +543,41 @@ def _ha_verdict(item, since):
     if since is None or os.environ.get("HA_VERIFY") != "true":
         return None
     return ha_verify.recheck_verdict(item.get("text") or item["desc"], since)
+
+
+def gate_recheck_items(items):
+    """Drop RECHECK-origin items the cilium verifiers already disprove, before
+    the wait. Without this, a claim the agent wrote under both tags lost its
+    PROBLEM copy to a verifier and its RECHECK copy was re-asked and mailed
+    (2026-12-12 07:01 ET). Only these verifiers run here: they read windowed
+    Prometheus data (flows with extra headroom), so their answer now holds
+    after the wait. Everything else in gate_body judges instant state (pending
+    alerts, HA entities) and stays after the wait, in recheck_mail. An item is
+    dropped only when a verifier removed it; logs carry a count, never the
+    item's key or text."""
+    flows = os.environ.get("CILIUM_VERIFY_FLOWS") == "true"
+    routes = os.environ.get("CILIUM_VERIFY_BGP_ROUTES") == "true"
+    if not (flows or routes):
+        return items
+    kept, dropped = [], 0
+    for it in items:
+        if it.get("origin") != "problem":
+            body = "PROBLEM:\n- " + it["desc"]
+            out = body
+            if flows:
+                out = cilium_verify.suppress_false_exhaustion(
+                    out, log=log, recheck=True)
+            if routes:
+                out = cilium_verify.suppress_false_bgp_routes(
+                    out, log=log, recheck=True)
+            if it["desc"].strip() not in out:
+                dropped += 1
+                continue
+        kept.append(it)
+    if dropped:
+        log("recheck: dropped %d RECHECK item(s) before the wait — "
+            "contradicted by cilium-verify" % dropped)
+    return kept
 
 
 def run_recheck(items, delay, per_call, since=None):
@@ -665,7 +706,7 @@ def recheck_mail(mail, delay):
             transient.append("- " + it["desc"]
                              + (" " + marker[st] if st in marker else ""))
     if transient:
-        gated = gate_body("PROBLEM:\n" + "\n".join(transient))
+        gated = gate_body("PROBLEM:\n" + "\n".join(transient), recheck=True)
         if not is_empty_finding(gated):
             out.append(recheck.strip_tag(gated))
     return "\n".join(l for l in out if l.strip())
@@ -855,6 +896,7 @@ def main():
 
     # Re-check: wait, re-check every item, and mail only what persisted, as one
     # flat list in one mail.
+    rc_items = gate_recheck_items(rc_items)
     if rc_items:
         mail, counts = run_recheck(rc_items, recheck_delay, per_call,
                                    since=sweep_at)

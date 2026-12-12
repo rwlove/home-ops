@@ -120,6 +120,19 @@ class TriageRun(unittest.TestCase):
         self.assertNotIn(MARK, out)
         self.assertIn("TRIAGE_RESULT=allclear", out)
 
+    def test_recheck_item_dropped_before_wait_not_logged(self):
+        reply = ("RECHECK:\n- [cilium/%s] Cilium flow table utilization — "
+                 "monitor if it stabilizes after capacity is adjusted." % MARK)
+        env = {"RECHECK_DELAY_SECONDS": "900", "CILIUM_VERIFY_FLOWS": "true",
+               "PROM_URL": "http://prom.example.test"}
+        with mock.patch.dict(os.environ, env), \
+             mock.patch.object(triage_run.cilium_verify, "_query",
+                               side_effect=lambda _u, e: [0.1] if "pressure" in e else [0.0]), \
+             mock.patch.object(triage_run.time, "sleep"):
+            _, out = self._run(reply)
+        self.assertNotIn(MARK, out)
+        self.assertIn("dropped 1 RECHECK item(s) before the wait", out)
+
 
 class RadarBrief(unittest.TestCase):
     def test_invoke_failed_reply_not_logged(self):

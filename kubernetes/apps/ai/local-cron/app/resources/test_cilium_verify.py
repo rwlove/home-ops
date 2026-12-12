@@ -450,5 +450,108 @@ class BgpRoutes(unittest.TestCase):
             cilium_verify.suppress_false_bgp_routes(ROUTES_1209), ROUTES_1209)
 
 
+# 2026-12-12 07:01 ET: the two RECHECK lines mailed after the same run's
+# PROBLEM versions were dropped (keys invented). Neither carries the
+# exhaustion word / route count the PROBLEM-mode regexes need.
+RECHECK_FLOW_1212 = ("PROBLEM:\n- Cilium flow table utilization — monitor if it "
+                     "stabilizes after capacity is adjusted.")
+RECHECK_ROUTES_1212 = ("PROBLEM:\n- worker7 BGP received routes — check if routes "
+                       "start populating within hours.")
+
+
+class RecheckMode(unittest.TestCase):
+    def test_1212_lines_are_not_problem_mode_claims(self):
+        # Why recheck mode exists: the default regexes miss both lines.
+        self.assertFalse(cilium_verify.is_flow_exhaustion_claim(RECHECK_FLOW_1212))
+        self.assertFalse(cilium_verify.is_bgp_routes_claim(RECHECK_ROUTES_1212))
+
+    def test_1212_flow_line_suppressed(self):
+        out = cilium_verify.suppress_false_exhaustion(
+            RECHECK_FLOW_1212, query=_prom(), recheck=True)
+        self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_1212_flow_line_real_pressure_kept(self):
+        self.assertEqual(cilium_verify.suppress_false_exhaustion(
+            RECHECK_FLOW_1212, query=_prom(pressure=0.95), recheck=True),
+            RECHECK_FLOW_1212)
+
+    def test_1212_flow_line_insertion_drops_kept(self):
+        self.assertEqual(cilium_verify.suppress_false_exhaustion(
+            RECHECK_FLOW_1212, query=_prom(drops=4.0), recheck=True),
+            RECHECK_FLOW_1212)
+
+    def test_1212_routes_line_suppressed(self):
+        out = cilium_verify.suppress_false_bgp_routes(
+            RECHECK_ROUTES_1212, query=_routes(), recheck=True)
+        self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_1212_routes_line_real_zero_kept(self):
+        self.assertEqual(cilium_verify.suppress_false_bgp_routes(
+            RECHECK_ROUTES_1212, query=_routes({"worker7": 0.0}), recheck=True),
+            RECHECK_ROUTES_1212)
+
+    def test_flow_line_mid_pressure_kept(self):
+        # Judged before the wait on an instant reading: needs headroom.
+        self.assertEqual(cilium_verify.suppress_false_exhaustion(
+            RECHECK_FLOW_1212, query=_prom(pressure=0.6), recheck=True),
+            RECHECK_FLOW_1212)
+
+    def test_1212_routes_line_one_below_best_kept(self):
+        # Recheck mode: every named node must hold the fleet best.
+        self.assertEqual(cilium_verify.suppress_false_bgp_routes(
+            RECHECK_ROUTES_1212, query=_routes({"worker7": 13.0}), recheck=True),
+            RECHECK_ROUTES_1212)
+
+    def test_real_findings_not_matched(self):
+        # Warden's 2026-12-12 probe corpus: real issues the metrics say nothing
+        # about. None may be read as a recheck-mode claim.
+        for line in NOT_CLAIMS:
+            with self.subTest(line=line):
+                body = "PROBLEM:\n- " + line
+                self.assertEqual(cilium_verify.suppress_false_exhaustion(
+                    body, query=_prom(), recheck=True), body)
+                self.assertEqual(cilium_verify.suppress_false_bgp_routes(
+                    body, query=_routes(), recheck=True), body)
+
+    def test_routes_line_unknown_node_untouched(self):
+        body = "PROBLEM:\n- worker9 BGP received routes — re-check if they populate."
+        self.assertEqual(cilium_verify.suppress_false_bgp_routes(
+            body, query=_routes(), recheck=True), body)
+
+
+NOT_CLAIMS = [
+    "Hubble flows show policy drops from ns-a to ns-b on TCP/5432 — re-check "
+    "whether the CNP denies it.",
+    "conntrack entries for DNS on worker3 time out — re-check resolver latency.",
+    "conntrack table entries for UDP/53 timing out on worker3 - DNS latency "
+    "up; re-check.",
+    "CT map garbage collection interval on worker5 keeps shrinking "
+    "(cilium-agent log); re-check GC.",
+    "BPF map for policy on worker2 at 92% of its entries (cilium_policy_map "
+    "size); raise policy-map-max.",
+    "bpf map lb4_services_v2 near capacity after adding 40 Services; raise "
+    "bpf-lb-map-max.",
+    "NAT table exhaustion on worker6 egress gateway - SNAT port allocation "
+    "failures in agent log; check egress gw.",
+    "65535 open connections on the ingress pod; check for connection leak.",
+    "worker7 BGP advertised routes missing the new LB IP — re-check after the "
+    "pool sync.",
+    "worker7 BGP session idle, received routes stale — re-check the peer.",
+    "worker4 BGP received routes dropped from 14 to 13 after the gateway "
+    "config push; re-check whether the LB pool route came back.",
+    "worker2 BGP learned routes include a stale 10.9.0.0/24 from the old "
+    "VLAN; re-check after gateway route cleanup.",
+    "spark BGP received routes but default route missing from kernel table; "
+    "re-check route install.",
+    "BGP received routes on all nodes show the wrong next-hop after gateway "
+    "swap; verify next-hop.",
+    "master2 BGP routes received from the gateway are not being installed; "
+    "re-check.",
+    "worker7 BGP received routes from gateway are a different set than the "
+    "other nodes (missing the 10.20 pod CIDR); re-check.",
+    "CoreDNS SERVFAIL rate spiking on the internal zone; re-check upstream "
+    "forwarder.",
+]
+
 if __name__ == "__main__":
     unittest.main()

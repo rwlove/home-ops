@@ -55,6 +55,9 @@ import urllib.request
 import longhorn_verify  # reuse its markdown chunk splitter (same discipline)
 
 PRESSURE_MAX = 0.9
+# A RECHECK item is judged before the re-check wait on an instant pressure
+# reading, so it is dropped only with headroom a map cannot close in 15 min.
+PRESSURE_MAX_RECHECK = 0.5
 WINDOW = "6h"  # matches the network-triage cadence
 
 # A chunk is a flow-exhaustion CLAIM only when it names a flow/conntrack/BPF-map
@@ -104,9 +107,36 @@ _CAP_SUBJECT = re.compile(
 )
 
 
-def is_flow_exhaustion_claim(chunk):
+# A RECHECK: item is the agent's one-line "this may be a problem" note:
+# 2026-12-12 07:01 ET "Cilium flow table utilization — monitor if it
+# stabilizes" carried no exhaustion word and was mailed after the same run's
+# PROBLEM version had been dropped. In recheck mode a CT/flow table named with
+# a usage word is a claim, and Prometheus still decides. Only what
+# Q_PRESSURE / Q_INSERT_DROPS measure: a GC, timeout, leak, policy/LB-map or
+# relay item is not a CT-capacity claim, so the metrics cannot contradict it.
+_RECHECK_FLOW_SUBJECT = re.compile(
+    r"(?i)flow[ \t-]*(table|map)|conntrack[ \t_-]*(table|map)|"
+    r"\bct[ \t_-]*(map|table)")
+_RECHECK_FLOW_USAGE = re.compile(
+    r"(?i)utiliz|usage|capacity|\bsize|sizing|\bfill|pressure|headroom|"
+    r"stabiliz")
+_RECHECK_FLOW_EXCLUDE = re.compile(
+    r"(?i)garbage|\bgc\b|interval|time[ \t-]*out|timing[ \t]+out|latency|"
+    r"leak|polic|\blb\b|lb[46]|service|\boom|relay|hubble|lost[ \t]+events|"
+    r"\bdns\b|udp/53|snat|port[ \t]+alloc")
+
+
+def _recheck_flow_claim(chunk):
+    return bool(_RECHECK_FLOW_SUBJECT.search(chunk)
+                and _RECHECK_FLOW_USAGE.search(chunk)
+                and not _RECHECK_FLOW_EXCLUDE.search(chunk))
+
+
+def is_flow_exhaustion_claim(chunk, recheck=False):
     chunk = _plain(chunk)
     if _CAP_SUBJECT.search(chunk):
+        return True
+    if recheck and _recheck_flow_claim(chunk):
         return True
     return bool(_SUBJECT.search(chunk) and _EXHAUST.search(chunk))
 
@@ -135,7 +165,7 @@ def _query(prom_url, expr, timeout=10):
     return [float(s["value"][1]) for s in data["data"]["result"]]
 
 
-def maps_confirmed_healthy(prom_url, log=None, query=None):
+def maps_confirmed_healthy(prom_url, log=None, query=None, limit=PRESSURE_MAX):
     """True only when both ground-truth signals positively confirm no
     flow/conntrack exhaustion. Any failure or ambiguity -> False."""
     q = query or (lambda expr: _query(prom_url, expr))
@@ -146,7 +176,7 @@ def maps_confirmed_healthy(prom_url, log=None, query=None):
         if log:
             log("cilium-verify: prometheus query failed (%s) -- not confirmed" % e)
         return False
-    ok = (bool(pressure) and max(pressure) < PRESSURE_MAX
+    ok = (bool(pressure) and max(pressure) < limit
           and sum(drops) == 0)
     if log:
         log("cilium-verify: ct/nat map pressure max=%s insertion_drops(%s)=%s "
@@ -156,21 +186,29 @@ def maps_confirmed_healthy(prom_url, log=None, query=None):
     return ok
 
 
-def suppress_false_exhaustion(body, log=None, query=None):
+def suppress_false_exhaustion(body, log=None, query=None, recheck=False):
     """Drop every chunk that claims flow/conntrack/BPF-map exhaustion when
     Prometheus positively confirms the maps are healthy. Everything else is
-    returned unchanged; on ANY failure the body is returned UNCHANGED."""
+    returned unchanged; on ANY failure the body is returned UNCHANGED.
+    recheck=True: the body holds RECHECK items (_recheck_flow_claim), judged
+    against PRESSURE_MAX_RECHECK."""
     try:
         prom_url = os.environ.get("PROM_URL", "").rstrip("/")
         if not prom_url and query is None:
             return body
         chunks = longhorn_verify._split_chunks(body)
-        claims = [c for c in chunks if is_flow_exhaustion_claim(c)]
+
+        def is_claim(c):
+            return is_flow_exhaustion_claim(c, recheck=recheck)
+
+        claims = [c for c in chunks if is_claim(c)]
         if not claims:
             return body
-        if not maps_confirmed_healthy(prom_url, log=log, query=query):
+        limit = PRESSURE_MAX_RECHECK if recheck else PRESSURE_MAX
+        if not maps_confirmed_healthy(prom_url, log=log, query=query,
+                                      limit=limit):
             return body
-        kept, dropped = _drop_claims(chunks)
+        kept, dropped = _drop_claims(chunks, is_claim)
         if log:
             log("cilium-verify: dropped %d flow-exhaustion claim/fix chunk(s) "
                 "contradicted by live map pressure / insertion-drop metrics"
@@ -299,9 +337,35 @@ Q_BGP_ROUTES = (
 )
 
 
-def is_bgp_routes_claim(chunk):
+# Recheck mode (see _RECHECK_FLOW_SUBJECT): "worker7 BGP received routes —
+# check if routes start populating" (2026-12-12 07:01 ET) names the subject
+# with a population word but no count. The metric is a per-node route COUNT,
+# so it can only contradict a count claim: a stale, wrong, missing-prefix,
+# next-hop, install or "dropped from 14 to 13" item is never matched, and
+# advertised routes are not received routes.
+_RECHECK_ROUTES_SUBJECT = re.compile(
+    r"(?i)\b(?:receiv\w*|learn\w*)\b[^.\n]{0,20}?\broutes?\b|"
+    r"\broutes?\b[^.\n]{0,20}?\b(?:receiv\w*|learn\w*)\b")
+_RECHECK_ROUTES_COUNT = re.compile(
+    r"(?i)populat|\bcount\b|number[ \t]+of|how[ \t]+many|\bempty\b|"
+    r"\b(?:0|zero|no|few)\b|start\w*[ \t]+(?:receiv|learn|arriv|com)")
+_RECHECK_ROUTES_EXCLUDE = re.compile(
+    r"(?i)stale|next[ \t-]*hop|install|kernel|prefix|cidr|missing|wrong|"
+    r"different|default[ \t]+route|withdraw|advertis|dropp|decreas|\bfell\b|"
+    r"fewer|lower|\d+\.\d+")
+
+
+def _recheck_routes_claim(chunk):
+    return bool(_RECHECK_ROUTES_SUBJECT.search(chunk)
+                and _RECHECK_ROUTES_COUNT.search(chunk)
+                and not _RECHECK_ROUTES_EXCLUDE.search(chunk))
+
+
+def is_bgp_routes_claim(chunk, recheck=False):
     chunk = _plain(chunk)
-    return bool(_BGP.search(chunk) and _ROUTES_CLAIM.search(chunk)
+    claim = _ROUTES_CLAIM.search(chunk) or (
+        recheck and _recheck_routes_claim(chunk))
+    return bool(_BGP.search(chunk) and claim
                 and not _ROUTES_SESSION_FAULT.search(chunk))
 
 
@@ -317,9 +381,10 @@ def _routes_by_node(series):
     return nodes
 
 
-def _routes_confirmed_flowing(chunk, nodes):
+def _routes_confirmed_flowing(chunk, nodes, strict=False):
     """True when every node the chunk names (all nodes if none) has data and
-    stayed healthy for the window."""
+    stayed healthy for the window. strict (recheck mode): every such node held
+    the fleet's best count for the whole window, not just half of it."""
     if not nodes:
         return False
     best = max(nodes.values())
@@ -328,20 +393,22 @@ def _routes_confirmed_flowing(chunk, nodes):
     if any(t.lower() not in nodes for t in _NODE_TOKEN.findall(chunk)):
         return False  # names a node Prometheus has no series for
     targets = named or list(nodes)
-    return all(nodes[n] > 0 and nodes[n] >= best / 2.0 for n in targets)
+    floor = best if strict else best / 2.0
+    return all(nodes[n] > 0 and nodes[n] >= floor for n in targets)
 
 
-def suppress_false_bgp_routes(body, log=None, query=None):
+def suppress_false_bgp_routes(body, log=None, query=None, recheck=False):
     """Drop every chunk claiming a BGP peer receives 0/few routes, plus the fix
     chunk that follows it, when Prometheus shows every node it names received
     routes for the whole window. On ANY failure the body is returned
-    UNCHANGED."""
+    UNCHANGED. recheck=True: the body holds RECHECK items
+    (_recheck_routes_claim), and every named node must hold the fleet best."""
     try:
         prom_url = os.environ.get("PROM_URL", "").rstrip("/")
         if not prom_url and query is None:
             return body
         chunks = longhorn_verify._split_chunks(body)
-        if not any(is_bgp_routes_claim(c) for c in chunks):
+        if not any(is_bgp_routes_claim(c, recheck) for c in chunks):
             return body
         q = query or (lambda expr: _query_series(prom_url, expr))
         try:
@@ -353,7 +420,8 @@ def suppress_false_bgp_routes(body, log=None, query=None):
             return body
 
         def is_false(c):
-            return is_bgp_routes_claim(c) and _routes_confirmed_flowing(c, nodes)
+            return (is_bgp_routes_claim(c, recheck)
+                    and _routes_confirmed_flowing(c, nodes, strict=recheck))
 
         kept, dropped = _drop_claims(chunks, is_false)
         if log:

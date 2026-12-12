@@ -275,7 +275,13 @@ needs `activeDeadlineSeconds` raised by the delay plus one re-check call
   only a claim: the runner reads the entity back from memory-mcp and exits
   non-zero unless at least one new `OWL_SOLVE_OUTPUT` observation landed during
   the run and no new `OWL_SOLVE_FAILED` one did (result tokens `no-outputs`,
-  `solve-failed`, `unverified`, `memory-unreadable`). Logs carry counts and
+  `solve-failed`, `unverified`, `memory-unreadable`). It also requires this run's
+  new `OWL_SOLVE_INPUTS` (balances source + `as_of` no older than
+  `MAX_INPUT_AGE_DAYS`, default 3; else `stale-inputs`) and `OWL_SOLVE_SETTINGS`
+  (`rate_method` equal to `EXPECT_RATE_METHOD`, default `historical_average`, and
+  no assumed default for rate method, initial allocation or state; else
+  `wrong-rates`). The agent loads the canonical Owl parameters from the finance
+  memory namespace and fails loudly if they are missing. Logs carry counts and
   `a2a_client.fingerprint` only. Tests: `cd resources && PYTHONPATH=. python3
   -m unittest test_warren_plan_refresh`.
 

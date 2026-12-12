@@ -39,10 +39,20 @@ NEW `OWL_SOLVE_OUTPUT` observation since before the call and no new
 `OWL_SOLVE_FAILED` one (an Owl validation failure returned "ok" in ~3s on
 2026-12-05). Only observation COUNTS are logged, never contents.
 
+Input freshness + rate pinning (2026-12-12): a new output observation alone is
+not enough -- a run once re-seeded from the previous plan's balances and Owl
+silently fell back to its `conservative` rate method when the rate settings were
+dropped. The agent must also add this run's `OWL_SOLVE_INPUTS` (balances source +
+as_of date) and `OWL_SOLVE_SETTINGS` (rate method + assumed defaults)
+observations; the runner fails `stale-inputs` / `wrong-rates` unless they are
+new, fresh, and correct. Only dates, names and result tags are ever logged.
+
 Env: AGENT_URL AGENT AGENT_NAME PROMPT [BUDGET_SECONDS=1500]
+     [EXPECT_RATE_METHOD=historical_average] [MAX_INPUT_AGE_DAYS=3]
 """
 import datetime
 import os
+import re
 import sys
 from zoneinfo import ZoneInfo
 
@@ -58,10 +68,17 @@ AGENT_NAME = os.environ.get("AGENT_NAME", "warren")
 # this client-side timeout fires first on each, matching the old curl
 # --max-time 1500 ceiling.
 BUDGET = int(os.environ.get("BUDGET_SECONDS", "1500"))
+EXPECT_RATE_METHOD = os.environ.get("EXPECT_RATE_METHOD", "historical_average")
+MAX_INPUT_AGE_DAYS = int(os.environ.get("MAX_INPUT_AGE_DAYS", "3"))
+# Owl defaults that must never be silently assumed: a name in assumed_defaults
+# means the agent omitted the argument.
+FORBIDDEN_DEFAULTS = ("rate_method", "initial_allocation", "state")
 
 
 OUTPUT_MARK = "OWL_SOLVE_OUTPUT"
 FAILED_MARK = "OWL_SOLVE_FAILED"
+INPUTS_MARK = "OWL_SOLVE_INPUTS"
+SETTINGS_MARK = "OWL_SOLVE_SETTINGS"
 
 
 def log(m):
@@ -81,14 +98,55 @@ def build_prompt(base, name):
             "exists (an earlier attempt this month), add observations to it instead of "
             "creating another entity. Prefix each observation holding solved outputs "
             "with \"%s:\". If Owl errors or fails validation, add one observation "
-            "starting \"%s:\" (no figures) and reply ERROR:."
-            % (base, name, OUTPUT_MARK, FAILED_MARK))
+            "starting \"%s:\" (no figures) and reply ERROR:. Also add exactly one "
+            "observation starting \"%s:\" (balances_source and as_of date, "
+            "format as_of=YYYY-MM-DD) and exactly one starting \"%s:\" (rate_method, "
+            "frm, to, assumed_defaults); the run is not complete without both."
+            % (base, name, OUTPUT_MARK, FAILED_MARK, INPUTS_MARK, SETTINGS_MARK))
 
 
 def mark_counts(obs):
     obs = obs or []
     return (sum(1 for o in obs if str(o).lstrip().startswith(OUTPUT_MARK)),
             sum(1 for o in obs if str(o).lstrip().startswith(FAILED_MARK)))
+
+
+def new_marked(before, after, mark):
+    """Observations carrying `mark` that were appended since `before` (the
+    entity may already hold an earlier attempt's). Latest first-wins is not
+    assumed: we return the newest one, or None."""
+    b = [o for o in (before or []) if str(o).lstrip().startswith(mark)]
+    a = [str(o).lstrip() for o in (after or []) if str(o).lstrip().startswith(mark)]
+    fresh = a[len(b):]
+    return fresh[-1] if fresh else None
+
+
+def check_inputs(obs, today):
+    """True iff the INPUTS observation carries a parseable as_of that is not
+    older than MAX_INPUT_AGE_DAYS."""
+    if obs is None:
+        return False
+    m = re.search(r"\bas_of=(\d{4}-\d{2}-\d{2})\b", obs)
+    if not m:
+        return False
+    try:
+        as_of = datetime.date.fromisoformat(m.group(1))
+    except ValueError:
+        return False
+    return (today - as_of).days <= MAX_INPUT_AGE_DAYS
+
+
+def check_settings(obs):
+    """True iff the SETTINGS observation pins the expected rate method and none
+    of the forbidden Owl defaults were assumed."""
+    if obs is None:
+        return False
+    m = re.search(r"\brate_method=([\w-]+)", obs)
+    if not m or m.group(1) != EXPECT_RATE_METHOD:
+        return False
+    d = re.search(r"\bassumed_defaults=(.*)$", obs)
+    names = set(re.split(r"[\s,;]+", d.group(1).strip().lower())) if d else set()
+    return not names.intersection(FORBIDDEN_DEFAULTS)
 
 
 def main():
@@ -136,6 +194,18 @@ def main():
             log("warren-plan-refresh: REFRESHED ok claimed but no new solve outputs "
                 "in memory (state=%s, reply %s)" % (state, a2a_client.fingerprint(t)))
             log("WARREN_REFRESH_RESULT=no-outputs agent=%s" % AGENT_NAME)
+            return 1
+        today = datetime.datetime.now(ZoneInfo("America/New_York")).date()
+        if not check_inputs(new_marked(before, after, INPUTS_MARK), today):
+            log("warren-plan-refresh: REFRESHED ok claimed but this run recorded no "
+                "fresh solve inputs (state=%s, max_age_days=%d)" % (state, MAX_INPUT_AGE_DAYS))
+            log("WARREN_REFRESH_RESULT=stale-inputs agent=%s" % AGENT_NAME)
+            return 1
+        if not check_settings(new_marked(before, after, SETTINGS_MARK)):
+            log("warren-plan-refresh: REFRESHED ok claimed but rate settings missing, "
+                "not %s, or a pinned default was assumed (state=%s)"
+                % (EXPECT_RATE_METHOD, state))
+            log("WARREN_REFRESH_RESULT=wrong-rates agent=%s" % AGENT_NAME)
             return 1
         log("warren-plan-refresh: REFRESHED ok verified (state=%s, new_output_obs=%d)"
             % (state, out_after - out_before))

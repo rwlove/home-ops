@@ -21,6 +21,23 @@ OUT = w.OUTPUT_MARK + ": synthetic"
 FAIL = w.FAILED_MARK + ": synthetic"
 
 
+def today():
+    return datetime.datetime.now(ET).date()
+
+
+def inputs(days_old=0):
+    d = today() - datetime.timedelta(days=days_old)
+    return "%s: balances_source=ghostfolio as_of=%s" % (w.INPUTS_MARK, d.isoformat())
+
+
+def settings(method="historical_average", defaults="none"):
+    return ("%s: rate_method=%s frm=YFROM to=YTO assumed_defaults=%s"
+            % (w.SETTINGS_MARK, method, defaults))
+
+
+GOOD = [OUT, inputs(), settings()]
+
+
 def run(reply, obs_seq, state="completed"):
     buf = io.StringIO()
     with mock.patch.object(a2a_client, "call_agent", return_value=(reply, state)) as ca, \
@@ -49,7 +66,7 @@ class Naming(unittest.TestCase):
 
 class Verification(unittest.TestCase):
     def test_ok_with_new_outputs(self):
-        rc, out, ca, _ = run("REFRESHED ok " + MARK, [["x", OUT], ["x", OUT, OUT]])
+        rc, out, ca, _ = run("REFRESHED ok " + MARK, [["x"], ["x"] + GOOD])
         self.assertEqual(rc, 0)
         self.assertIn("WARREN_REFRESH_RESULT=ok", out)
         self.assertNotIn(MARK, out)
@@ -57,13 +74,13 @@ class Verification(unittest.TestCase):
 
     def test_ok_token_but_no_new_outputs_fails(self):
         # prior successful run this month must not mask a failed retry
-        rc, out, _, _ = run("REFRESHED ok " + MARK, [[OUT], [OUT]])
+        rc, out, _, _ = run("REFRESHED ok " + MARK, [[OUT] + GOOD[1:], [OUT] + GOOD[1:]])
         self.assertEqual(rc, 1)
         self.assertIn("WARREN_REFRESH_RESULT=no-outputs", out)
         self.assertNotIn(MARK, out)
 
     def test_ok_token_with_recorded_failure_fails(self):
-        rc, out, _, _ = run("REFRESHED ok", [[], [OUT, FAIL]])
+        rc, out, _, _ = run("REFRESHED ok", [[], GOOD + [FAIL]])
         self.assertEqual(rc, 1)
         self.assertIn("WARREN_REFRESH_RESULT=solve-failed", out)
 
@@ -89,6 +106,64 @@ class Verification(unittest.TestCase):
         rc, out, _, _ = run("prose " + MARK, [[]])
         self.assertEqual(rc, 1)
         self.assertNotIn(MARK, out)
+
+
+class InputsAndSettings(unittest.TestCase):
+    def test_fresh_and_correct_ok(self):
+        rc, out, _, _ = run("REFRESHED ok", [[], GOOD])
+        self.assertEqual(rc, 0)
+        self.assertIn("WARREN_REFRESH_RESULT=ok", out)
+
+    def test_stale_as_of(self):
+        rc, out, _, _ = run("REFRESHED ok", [[], [OUT, inputs(days_old=10), settings()]])
+        self.assertEqual(rc, 1)
+        self.assertIn("WARREN_REFRESH_RESULT=stale-inputs", out)
+
+    def test_missing_inputs(self):
+        rc, out, _, _ = run("REFRESHED ok", [[], [OUT, settings()]])
+        self.assertEqual(rc, 1)
+        self.assertIn("WARREN_REFRESH_RESULT=stale-inputs", out)
+
+    def test_unparseable_as_of(self):
+        bad = w.INPUTS_MARK + ": balances_source=ghostfolio as_of=soon"
+        rc, out, _, _ = run("REFRESHED ok", [[], [OUT, bad, settings()]])
+        self.assertIn("WARREN_REFRESH_RESULT=stale-inputs", out)
+
+    def test_prior_attempt_inputs_do_not_count(self):
+        # an earlier attempt's fresh INPUTS must not satisfy this run
+        prior = [OUT, inputs(), settings()]
+        rc, out, _, _ = run("REFRESHED ok", [prior, prior + [OUT]])
+        self.assertEqual(rc, 1)
+        self.assertIn("WARREN_REFRESH_RESULT=stale-inputs", out)
+
+    def test_wrong_rate_method(self):
+        rc, out, _, _ = run("REFRESHED ok", [[], [OUT, inputs(), settings("conservative")]])
+        self.assertEqual(rc, 1)
+        self.assertIn("WARREN_REFRESH_RESULT=wrong-rates", out)
+
+    def test_missing_settings(self):
+        rc, out, _, _ = run("REFRESHED ok", [[], [OUT, inputs()]])
+        self.assertIn("WARREN_REFRESH_RESULT=wrong-rates", out)
+
+    def test_assumed_default_rate_method(self):
+        rc, out, _, _ = run("REFRESHED ok", [[], [OUT, inputs(), settings(defaults="rate_method")]])
+        self.assertEqual(rc, 1)
+        self.assertIn("WARREN_REFRESH_RESULT=wrong-rates", out)
+
+    def test_assumed_default_state_in_list(self):
+        rc, out, _, _ = run("REFRESHED ok",
+                            [[], [OUT, inputs(), settings(defaults="heirs_tax_rate, state")]])
+        self.assertIn("WARREN_REFRESH_RESULT=wrong-rates", out)
+
+    def test_benign_assumed_defaults_ok(self):
+        rc, out, _, _ = run("REFRESHED ok",
+                            [[], [OUT, inputs(), settings(defaults="heirs_tax_rate,slcsp")]])
+        self.assertEqual(rc, 0)
+
+    def test_prompt_requires_marks(self):
+        p = w.build_prompt("base", "n")
+        self.assertIn(w.INPUTS_MARK, p)
+        self.assertIn(w.SETTINGS_MARK, p)
 
 
 if __name__ == "__main__":

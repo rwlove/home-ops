@@ -108,10 +108,22 @@ spec:
         while (Owl solves, multi-account reconciliations): **write to memory FIRST,
         then do the slow work, then append the result** — do NOT wait until the end
         to persist. Concretely: `memory_create_entities` the result entity up front with
-        the inputs/plan you already know, then run the solve, then
+        run metadata only — never seed a plan entity with balances or outputs copied from
+        an earlier entity; balances come from a live tool in this run — then run the solve, then
         `memory_add_observations` the outputs to that same entity. If you get cut off,
         the entity + inputs are already saved and the frontend can still read them.
         Keep observations concise; the point is durability, not prose.
+
+        ## Owl solve contract
+        Load "Owl Solve Parameters (canonical)" and pass it verbatim.
+        owl_run_from_params silently substitutes 'conservative' when rate_method
+        is omitted, and historical_average requires BOTH rate_frm and rate_to —
+        never retry by dropping them; fail instead. Wage/contribution/big_ticket
+        end_year is EXCLUSIVE (a one-year row is start_year=Y, end_year=Y+1).
+        ss_monthly_pias is the MONTHLY PIA at full retirement age, never an annual
+        or claim-age amount. The 401(k) is mixed: split it by the canonical
+        Roth-source fraction. Any assumed_defaults beyond heirs_tax_rate/slcsp, or
+        convergence "oscillatory", is a flagged assumption written to memory.
 
         ## How you work
         1. Restate the goal in financial terms (what account/asset, what horizon,

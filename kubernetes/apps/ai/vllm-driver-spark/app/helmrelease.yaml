@@ -103,7 +103,7 @@ spec:
               # Qwen3.6's hybrid Gated-DeltaNet (Mamba) layers profiled to only
               # 1.44x KV concurrency + 95 Mamba cache blocks at 128k — under the
               # default max_num_seqs (256), so CUDA graph capture failed to init.
-              # Native max is 262144; 131072 already leaves ample KV.
+              # Native max is 262144 (now served; see below).
               #
               # Sized from measurement, not guesswork. opencode's in-cluster
               # baseline is 39,821 tokens with the read-only kubectl MCP set
@@ -120,53 +120,30 @@ spec:
               # allocator), kv_cache_size_tokens=1,688,739, kv_cache_max_concurrency
               # =12.88 at 131072.
               #
-              # HOLD on 262144 (2026-09-29) — flagged for Rob, NOT auto-bumped.
-              # The physics: Mamba/Gated-DeltaNet state is a FIXED ~2.57 MiB per
-              # sequence, INDEPENDENT of context length (PyTorch "Hybrid models as
-              # first-class citizens in vLLM"). The unified pool (num_gpu_blocks,
-              # and thus the mamba cache-block count) is MEMORY-bound — set by
-              # gpu-memory-utilization 0.36, NOT by max-model-len — so raising the
-              # length does NOT shrink the mamba block pool; it halves *attention*
-              # concurrency (12.88 -> ~6.4). By that reasoning max-num-seqs 32 stays
-              # well under the ~95 mamba-block cap at 262144, and CUDA-graph capture
-              # (the assert num_cache_lines >= batch in causal_conv1d_update fixed by
-              # vllm-project/vllm#34571) would still pass.
-              #
-              # WHY IT IS STILL A HOLD, NOT AN EXECUTE: (1) the mamba-block count at
-              # 262144 cannot be LIVE-measured from here — the pod runs at 131072,
-              # the mamba gauge is not exported, the Spark's startup log is not in
-              # Loki, and the init lines have rotated out of the pod buffer; the
-              # "95 stays 95" conclusion is DERIVED, not observed. (2) this is a
-              # third-party dev build (the tag lies about the engine version), so it
-              # cannot be confirmed to carry #34571's mamba-cudagraph-cap safety net.
-              # If the derivation is wrong AND the safety cap is absent, the failure
-              # mode is CUDA-graph capture failing at startup -> the pod never
-              # becomes Ready -> cluster-wide inference outage (lightrag,
-              # opencode, paperless AI, every kagent agent). Prime directive: an
-              # inference-path change that cannot be PROVEN safe is propose-only.
-              # The overflow bug is fixed by the persona tool-footprint trims in this
-              # same PR; 262144 is not needed for the fix, only for extra headroom,
-              # so the risk is not worth taking unattended.
-              #
-              # TO BUMP SAFELY (Rob, on-box, low-traffic window): set 262144, restart
-              # vllm-driver-spark, and watch startup for the causal_conv1d_update
-              # assertion / a mamba-cache-block CUDA-graph failure. If it captures
-              # graphs and reaches Ready, it is good (prefill ~doubles to ~52s to
-              # first token; concurrency ~6.4, still ample for the ~1-3 fleet). If it
-              # fails, either revert to 131072 or lower --max-num-seqs to fit the
-              # observed mamba-block count. Do NOT bump max-model-len and max-num-seqs
-              # together.
+              # RAISED to the native 262144 (2026-12-12, Rob present for the
+              # restart). The 2026-09-29 hold had two reasons, both now gone:
+              # (1) the Mamba-block headroom could not be observed; and (2) the
+              # third-party GB10 build might lack vllm#34571's mamba-cudagraph cap.
+              # On the official v0.35.0 image (#16204), the 12-09 startup log shows:
+              # - attention block 2112 tokens, mamba page padded to match;
+              # - KV pool 1,569,223 tokens (~743 unified blocks), 11.97x at 131072;
+              # - FULL CUDA-graph capture of 7 sizes in 1 s.
+              # Capture is sized by --max-num-seqs (32, unchanged), not by length,
+              # and 743 blocks is far above 32, so the old ~95-block ceiling does
+              # not bind. Expected at 262144: ~6x concurrency (fleet runs 1-3).
+              # Prefill time rises only for prompts that actually use the extra
+              # window. If a future build fails capture at startup, revert to
+              # 131072 first. Do NOT change max-model-len and max-num-seqs together.
               - --max-model-len
-              - "131072"
+              - "262144"
               # Cap concurrent sequences under the Mamba cache-block count (~95;
               # it is MEMORY-bound via gpu-memory-utilization, NOT context-bound —
               # see the max-model-len note above, which corrects the earlier
               # "more at 65k" framing). 32 is ample for this low-traffic fleet
               # (~1-3 concurrent) and lets FULL-decode CUDA-graph capture proceed
               # (max-num-seqs must stay <= available mamba blocks, else the
-              # causal_conv1d_update assert fires — vllm#34571). If max-model-len is
-              # ever raised to 262144, re-confirm this still holds on-box before
-              # accepting the change.
+              # causal_conv1d_update assert fires — vllm#34571). Re-checked against
+              # the pool for the 262144 raise (2026-12-12): ~743 blocks >> 32.
               - --max-num-seqs
               - "32"
               # Explicit cap. TUNED FROM LIVE MEASUREMENT (2026-07-23):

@@ -322,15 +322,19 @@ _QUAL_WORDS = frozenset(("positive", "negative", "reactive", "nonreactive", "non
 _STARRED = re.compile(r"^([<>]?=?\d+(?:[.,]\d+)*)\*$")
 # "Not Estab." printed in the reference-range column.
 _NOT_ESTAB = "Not Estab."
-# A "name" made only of these words is an interpretation line under a result
-# ("Desirable <200 mg/dL", "Very High >=240") or a header fragment ("Result
-# Negative"), not a test.
-_NOT_TEST_WORDS = frozenset((
+# A "name" made only of interpretation words is an interpretation line under a
+# result ("Desirable <200 mg/dL", "Very High >=240"), never a test.
+_INTERP_WORDS = frozenset((
     "desirable", "optimal", "near", "above", "below", "borderline", "high", "very", "low",
     "normal", "ideal", "acceptable", "deficient", "deficiency", "insufficient",
     "insufficiency", "sufficient", "toxic", "toxicity", "risk", "average", "moderate",
-    "elevated", "result", "results", "value", "test", "tests", "reference", "range",
-    "interval", "flag", "units", "comment", "comments", "status", "final", "note"))
+    "elevated"))
+# A "name" made only of header words (and interpretation words) with a
+# qualitative value is a header fragment ("Result Negative"). With a numeric
+# value it is still a row ("Result 5 mg/dL 0-10"), so a dropped one is caught.
+_HEADER_WORDS = frozenset((
+    "result", "results", "value", "test", "tests", "reference", "range", "interval", "flag",
+    "units", "comment", "comments", "status", "final", "note"))
 # A page footer ending in a phone number: "800-555-0100", "(800) 555-0100",
 # or "Phone 800 555-0100". Never a result row.
 _PHONE_END = re.compile(
@@ -393,6 +397,38 @@ def _merge_not_estab(toks: list[str]) -> list[str]:
         out.append(toks[k])
         k += 1
     return out
+
+
+def split_glued_flag(value: str | None, flag: str | None) -> tuple[str | None, str | None]:
+    """A value printed with its flag glued on ("6.1*") as value "6.1" + flag
+    "*". Anything else, including a glued star with a different flag, is
+    returned unchanged (and then fails the row match)."""
+    m = _STARRED.match(norm_ws(value)) if value else None
+    if m and flag in (None, "", "*"):
+        return m.group(1), "*"
+    return value, flag
+
+
+def _not_estab_at(toks: list[str], k: int) -> bool:
+    return (k + 1 < len(toks) and toks[k].casefold() == "not"
+            and toks[k + 1].casefold() in ("estab.", "estab"))
+
+
+def match_result(tokens: list[str], r: dict, hdr: TableHeader) -> str | None:
+    """match_row, tolerant of two model answers that carry the printed row
+    exactly: a glued flag left on the value ("6.1*" with flag null or "*"),
+    and a null ref_range on a row whose range column reads "Not Estab.". The
+    row must still show the star right after the value, and "Not Estab." in
+    the range column, so a changed digit or a moved column still rejects."""
+    value, flag = split_glued_flag(r.get("value"), r.get("flag"))
+    r = dict(r, value=value, flag=flag)
+    miss = match_row(tokens, r, hdr)
+    if miss is not None and not norm_ws(r.get("ref_range")):
+        for k in range(len(tokens)):
+            if _not_estab_at(tokens, k) and match_row(
+                    tokens, dict(r, ref_range=tokens[k] + " " + tokens[k + 1]), hdr) is None:
+                return None
+    return miss
 
 
 def match_row(tokens: list[str], r: dict, hdr: TableHeader) -> str | None:
@@ -488,7 +524,7 @@ def locate_result(lines: list[str], headers: dict, r: dict,
             why = "no results-table header above the row"
             continue
         toks = row_tokens(rest)
-        miss = match_row(toks, r, hdr)
+        miss = match_result(toks, r, hdr)
         if miss is None:
             return [i], ""
         why = miss
@@ -500,7 +536,7 @@ def locate_result(lines: list[str], headers: dict, r: dict,
             if _column_wise(lines, i, headers):
                 why = "column-wise OCR: values are not on the test's row"
                 continue
-            miss = match_row(toks + nxt, r, hdr)
+            miss = match_result(toks + nxt, r, hdr)
             if miss is None:
                 return [i, i + 1], ""
             why = miss
@@ -543,27 +579,31 @@ def _column_token(tok: str) -> bool:
                 or tok.casefold() in _QUAL_WORDS or _units_like(tok))
 
 
-def _name_ok(toks: list[str]) -> bool:
+def _name_ok(toks: list[str], value: str = "") -> bool:
     """Tokens that can form a test name: no date, no label or time (':'), and
     at least one word of 2+ letters that is not a flag or qualitative word
     ("25-OH Vitamin D", "WBC" and "eGFR" qualify; "Negative" or "H" alone do not),
     and not only interpretation or header words ("Desirable", "Result")."""
     return (bool(toks) and not any(_DATE_TOKEN.match(t) or ":" in t for t in toks)
-            and not _label_only(toks)
+            and not _label_only(toks, value)
             and any(len(re.findall(r"[A-Za-z]", t)) >= 2 and not is_flag_token(t)
                     and t.casefold() not in _QUAL_WORDS for t in toks))
 
 
-def _label_only(toks: list[str]) -> bool:
-    """`toks` are only interpretation or header words (see _NOT_TEST_WORDS)."""
-    words = [t.strip(".,()").casefold() for t in toks]
-    return all(w in _NOT_TEST_WORDS for w in words if w)
+def _label_only(toks: list[str], value: str = "") -> bool:
+    """`toks` are only interpretation words, or only interpretation and header
+    words before a value that is not a number (see _INTERP_WORDS)."""
+    words = [w for w in (t.strip(".,()").casefold() for t in toks) if w]
+    if all(w in _INTERP_WORDS for w in words):
+        return True
+    return (not _NUM_TOKEN.match(value)
+            and all(w in _INTERP_WORDS or w in _HEADER_WORDS for w in words))
 
 
 def _row_value_index(toks: list[str]) -> int | None:
     """Index of the value when `toks` read as a test name then a value."""
     v = next((k for k in range(1, len(toks)) if _is_value(toks[k])), None)
-    return v if v is not None and _name_ok(toks[:v]) else None
+    return v if v is not None and _name_ok(toks[:v], toks[v]) else None
 
 
 def _qual_groups(toks: list[str]) -> int:
@@ -620,10 +660,29 @@ def field_problem(r: dict) -> str | None:
     if rr and not _RANGE_GRAMMAR.fullmatch(rr):
         return "reference range is not a single printed range"
     u = norm_ws(r.get("units") or "")
-    if u and (" " in u or _NUM_TOKEN.match(u) or _RANGE_TOKEN.match(u)
-              or not re.search(r"[A-Za-z%]", u)):
+    if u and not _units_field_ok(u):
         return "units are not a single unit token"
     return None
+
+
+def _units_field_ok(u: str) -> bool:
+    """One unit token ("mg/dL", "x10E3/uL"), or a ratio unit plus one
+    lower-case qualifier word as printed ("mg/g creat"). The qualifier may not
+    be a number, range, flag, qualitative or interpretation word, so a model
+    that folds a column into the units ("mg/dL 70-99", "mg/dL high") still
+    fails."""
+    toks = u.split(" ")
+    head = toks[0]
+    if (len(toks) > 2 or _NUM_TOKEN.match(head) or _RANGE_TOKEN.match(head)
+            or not re.search(r"[A-Za-z%]", head)):
+        return False
+    if len(toks) == 1:
+        return True
+    q = toks[1]
+    return (re.search(r"[A-Za-z]/[A-Za-z]", head) is not None
+            and re.fullmatch(r"[a-z]{3,8}", q) is not None
+            and not is_flag_token(q) and q not in _QUAL_WORDS and q not in _INTERP_WORDS
+            and q not in _HEADER_WORDS and not _RANGE_GRAMMAR.fullmatch(q))
 
 
 def two_up_lines(lines: list[str], headers: dict) -> list[int]:
@@ -686,7 +745,8 @@ def result_row_lines(lines: list[str], headers: dict) -> list[int]:
             continue
         first = _value_then_range(ln)
         if first is not None:
-            if first >= 1 and not _label_only(row_tokens(ln)[:first]):
+            head = row_tokens(ln)
+            if first >= 1 and not _label_only(head[:first], head[first]):
                 out.append(i)
             continue
         name = toks[:-1] if len(toks) > 1 and _FOOTNOTE.match(toks[-1]) else toks
@@ -734,21 +794,27 @@ def date_renderings(d: dt.date) -> list[str]:
 # A role label owns the text after it, up to the next patient label. That text is
 # somebody else's identity (the guarantor, the ordering physician ...), so it never
 # counts as the patient's name or DOB.
+# The broad role words count anywhere. The ones that also appear in ordinary
+# patient fields ("Member ID", "Client #", "Acct") count only as a label:
+# the word, optional "Name", then a colon ("Member: ...", "Bill To: ...").
 _ROLE_LABEL = (r"\b(?:guarantor|subscriber|insured|responsible\s+party|policy\s*holder|parent"
-               r"|guardian|ordering|physician|provider|referring|doctor|spouse|emergency\s+contact"
-               r"|account\s*holder|owner|client|member|bill(?:ed)?\s+to|mother|father)\b")
-# "Pt" counts as a patient label only as "Pt Name" / "Pt:" ("PT" is also a test).
-_PT = r"\bpt\.?(?=\s*(?:name\b|:))"
-_OWNER = re.compile(r"(?P<role>" + _ROLE_LABEL + r")|(?P<patient>\bpatient\b(?!['’]s)|" + _PT + ")",
-                    re.I)
-_PATIENT_LABEL = re.compile(r"\b(?:patient|pt(?=\.?\s*(?:name\b|:))|name|dob|d\.o\.b\.?|date of birth|birth\s?date|born)\b", re.I)
+               r"|guardian|ordering|physician|provider|referring|doctor|spouse|emergency\s+contact)\b"
+               r"|\b(?:account\s*holder|owner|client|member|bill(?:ed)?\s+to|mother|father)"
+               r"(?=\s*(?:name\s*)?:)")
+# "Pt" is a patient label only as "Pt Name" / "Pt:", matched case-sensitively
+# (capital P, lower-case t) on the raw line and never with a number after the
+# colon: "PT", "PT:INR" and "PT: 11.2 sec" are the prothrombin time test.
+# patient_gate rewrites such a label to "Patient" before it casefolds the line.
+_PT_LABEL = re.compile(r"\bPt\.?(?=\s*(?:[Nn]ame\b|NAME\b|:(?!\s*[\d.<>])))")
+_OWNER = re.compile(r"(?P<role>" + _ROLE_LABEL + r")|(?P<patient>\bpatient\b(?!['’]s))", re.I)
+_PATIENT_LABEL = re.compile(r"\b(?:patient|name|dob|d\.o\.b\.?|date of birth|birth\s?date|born)\b", re.I)
 _DOB_LABEL = re.compile(r"(?:\bdob|\bd\.o\.b\.?|\bdate of birth|\bbirth\s?date|\bborn)(?!\w)\s*[:#.-]?\s*", re.I)
 # A patient-name label. "patient:" counts anywhere on the line; a bare
 # "Patient" or "Name" only at the line start, and then only when a LAST, FIRST
 # name or a DOB label follows on the line ("Patient Report" is a heading).
 _NAME_LABEL = re.compile(
-    r"(?P<explicit>\b(?:patient(?:['’]?s)?|pt\.?)\s+(?:(?:full|legal)\s+)?name\b|\bname\s+of\s+patient\b)"
-    r"|(?P<colon>\b(?:patient|pt\.?)\s*:|^\W*name\s*:)"
+    r"(?P<explicit>\bpatient(?:['’]?s)?\s+(?:(?:full|legal)\s+)?name\b|\bname\s+of\s+patient\b)"
+    r"|(?P<colon>\bpatient\s*:|^\W*name\s*:)"
     r"|(?P<bare>^\W*(?:patient|name)\b)", re.I)
 _LAST_FIRST = re.compile(r"^\W*[a-z][a-z'’-]+\s*,\s*[a-z][a-z'’-]+", re.I)
 _VALUE_END = re.compile(r"(?:\bdob|\bd\.o\.b|\bdate of birth|\bbirth\s?date|\bborn|\bsex\b|\bgender\b"
@@ -792,11 +858,12 @@ def patient_gate(ocr: str, name: str, dob: str) -> list[str]:
     "Patient ... / Date of Birth ..." layout), plus the value line under a
     tabular header made only of labels ("Patient Name  DOB"). Text after a
     role label (guarantor, subscriber, insured, responsible party, policy
-    holder, account holder, owner, client, member, bill to, parent/guardian,
-    mother/father, spouse, ordering physician/provider ...) is not part of any
-    block, so a document where the patient is only the guarantor, account
-    holder or pet owner fails. A patient-name label ("Patient:", "Patient
-    Name", "Pt Name", "Pt:", or a bare "Patient" / "Name" at a line start
+    holder, parent/guardian, spouse, ordering physician/provider ...; account
+    holder, owner, client, member, bill to, mother, father only as "Word:" or
+    "Word Name:") is not part of any block, so a document where the patient
+    is only the guarantor, account holder or pet owner fails. A patient-name
+    label ("Patient:", "Patient Name", "Pt Name", "Pt:" with a capital P, or
+    a bare "Patient" / "Name" at a line start
     followed by LAST, FIRST) must name this patient, and the first full date
     within _DOB_REACH characters after a DOB label ("DOB/Age: 01/02/1980")
     must be this patient's DOB.
@@ -808,7 +875,7 @@ def patient_gate(ocr: str, name: str, dob: str) -> list[str]:
         d = dt.date.fromisoformat(dob.strip())
     except ValueError:
         return ["PATIENT_DOB is not YYYY-MM-DD"]
-    lines = [_patient_text(ln.casefold()) for ln in ocr_lines(ocr)]
+    lines = [_patient_text(_PT_LABEL.sub("Patient", ln).casefold()) for ln in ocr_lines(ocr)]
     tokens = [t for t in re.split(r"[\s,]+", name.casefold()) if len(t) >= 2]
     renderings = {r.casefold() for r in date_renderings(d)}
     is_label = [bool(_PATIENT_LABEL.search(ln)) for ln in lines]
@@ -1145,7 +1212,10 @@ order or requisition without results, "non_record" for benefits/plan documents,
 formulary letters, invoices or bills, risk-calculator printouts and prep or
 patient instructions. For anything that is not "lab_report", return "panels": [].
 Include every result row exactly once. Do not include headers, comments or
-interpretation text as results.""" % ", ".join(COMPONENT_CATEGORIES)
+interpretation text as results.
+A flag printed glued to the value goes in "flag", not "value": a printed
+"6.1*" is "value": "6.1", "flag": "*". A reference range printed as
+"Not Estab." is copied into "ref_range" exactly as "Not Estab.".""" % ", ".join(COMPONENT_CATEGORIES)
 
 
 DOCUMENT_KINDS = ("lab_report", "visit_note", "imaging_report", "prescription", "order",
@@ -1181,12 +1251,13 @@ def validate_lab_schema(raw: dict) -> dict:
             if not isinstance(r, dict):
                 raise ValueError("bad result")
             cat = _s(r.get("category"))
+            value, flag = split_glued_flag(_s(r.get("value")), _s(r.get("flag")))
             results.append({
                 "test_name": _s(r.get("test_name")),
-                "value": _s(r.get("value")),
+                "value": value,
                 "units": _s(r.get("units")),
                 "ref_range": _s(r.get("ref_range")),
-                "flag": _s(r.get("flag")),
+                "flag": flag,
                 "category": cat.lower() if cat and cat.lower() in COMPONENT_CATEGORIES else None,
             })
         panels.append({"panel_name": _s(p.get("panel_name")),
@@ -1332,9 +1403,10 @@ _OWN_CITE = re.compile(r"Source: Paperless (\d{1,7}) .*\(imported by paperless-i
 # status word counts only where a report status is printed: alone at a line
 # start ("PRELIMINARY", "CORRECTED 03/05/2025"), as a right-aligned stamp at a
 # line end, before "report"/"result", after "status" ("Specimen Status:
-# Incomplete"), in "has been / were corrected", or "previously reported". A
-# result that reads "Pending" (last on its line, or in a column after a 2+
-# space gap) counts too. Test names that contain the word (CALCIUM,
+# Incomplete"), in "has been / was / were corrected", or "previously
+# reported". A result that reads "Pending" in a column (after a 2+ space gap)
+# counts too; prose such as "results pending" or "is corrected for albumin"
+# does not. Test names that contain the word (CALCIUM,
 # CORRECTED / CORRECTED CALCIUM / PARTIAL PRESSURE OF CO2 / PARTIAL
 # THROMBOPLASTIN TIME) never count.
 _STATUS_WORD = r"(?:PRELIMINARY|CORRECTED|AMENDED|PARTIAL|INCOMPLETE|PENDING)"
@@ -1345,9 +1417,8 @@ _REPORT_STATUS = re.compile(
     r"|(?i:\bstatus[ \t]*[:-]?[ \t]*"
     r"(?:preliminary|corrected|amended|partial|incomplete|pending|in[ \t]+progress)\b)"
     r"|(?i:\b(?:has|have)[ \t]+been[ \t]+(?:corrected|amended)\b)"
-    r"|(?i:\b(?:was|were|is|are)[ \t]+(?:corrected|amended)\b)"
+    r"|(?i:\b(?:was|were)[ \t]+(?:corrected|amended)\b)"
     r"|(?i:\bpreviously[ \t]+reported\b)"
-    r"|(?im:\bpending[ \t]*$)"
     r"|(?i:(?<=\S)[ \t]{2,}pending\b)")
 
 _CITE = re.compile(r"paperless(?:://document/|\W{0,3}(?:doc(?:ument)?\W{0,3})?(?:id\W{0,3})?#?\s*)(\d{1,7})\b",

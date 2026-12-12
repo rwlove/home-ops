@@ -76,9 +76,10 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   - The extracted fields must each be one field. The reference range must be
     exactly one printed range (`70-99`, `65 - 99`, `<1.0`, `>=60`,
     `> OR = 60`, `Negative`, `Non Reactive`), and the units one token
-    (`mg/dL`, `mL/min/1.73`, `x10E3/uL`). A range with units or a flag folded
-    in, or units that are a number or a range, fail even when the row text
-    matches.
+    (`mg/dL`, `mL/min/1.73`, `x10E3/uL`), or a ratio unit plus one lower-case
+    qualifier word as printed (`mg/g creat`). A range with units or a flag
+    folded in, or units that are a number, a range, a flag or an
+    interpretation word, fail even when the row text matches.
   - The table needs a header with a Result column (and Units or Reference).
     A layout with no Result column, such as an `In Range / Out Of Range`
     report, is rejected rather than parsed: no document in the current
@@ -96,13 +97,17 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
     or a urinalysis colour/clarity word such as `Yellow`, `Amber`, `Clear`,
     `Cloudy`, `Hazy`, `Turbid`), then only column tokens: flag, units, range
     (including `Not Estab.`) and site code, in either order. A flag glued to
-    the value (`6.1*`) reads as value then flag. A numeric value needs at
+    the value (`6.1*`) reads as value then flag. The model is told to put that
+    flag in `flag` and to copy `Not Estab.` as printed; verify also accepts
+    `6.1*` left on the value (the star must be printed right after it) and a
+    null range on a row whose range column reads `Not Estab.`. A numeric value needs at
     least one column after it; a qualitative value needs none. Extra numbers
     after the value count only as a previous-result column, with its date,
     under a header that has one. Lines that only look like rows are not: an
     interpretation line whose value is a label (`Optimal: 70 - 99`) or whose
     "name" is only interpretation words (`Desirable <200 mg/dL`,
-    `Borderline High 200-239`), a header fragment (`Result Negative`), the
+    `Borderline High 200-239`), a header fragment with a non-numeric value
+    (`Result Negative`; `Result 5 mg/dL 0-10` is still a row), the
     low end of a spaced range, a line of ranges (an age table), a risk table
     under a result (`2X Avg.Risk 9.6 7.1`), a line ending in a phone number
     (`800-555-0100`, `(800) 555-0100`, `Phone 800 555-0100`), and prose such
@@ -119,10 +124,14 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   `Patient Name ... DOB` header plus the line of values under it. A line that
   starts with the name and carries `DOB:` also counts. The date must be a whole
   token (`1/2/80` does not match inside `11/2/80`). Text after a role label
-  (guarantor, subscriber, insured, responsible party, policy holder, account
-  holder, owner, client, member, bill to, parent/guardian, mother/father,
-  spouse, emergency contact, ordering/referring physician, provider) is never
-  part of a patient block. A Patient, Pt (`Pt Name`, `Pt:`) or Name label that
+  (guarantor, subscriber, insured, responsible party, policy holder,
+  parent/guardian, spouse, emergency contact, ordering/referring physician,
+  provider; and, only as a label followed by a colon, account holder, owner,
+  client, member, bill to, mother, father) is never part of a patient block,
+  so `Member ID: 123` or `Client #` on the patient's own line does not count
+  as a role. `Pt` counts as a patient label only spelled `Pt Name` / `Pt:`
+  with no number after the colon (`PT: 11.2 sec` is the prothrombin time
+  test). A Patient, Pt or Name label that
   names somebody else, or a different full date within 20 characters after a
   DOB label (`DOB/Age: 05/06/1990 (36)`), rejects the document. So a document
   that names the patient only as guarantor, account holder or pet owner does
@@ -132,9 +141,10 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   **needs-manual**. The word counts only where a status is printed: alone at a
   line start, as a stamp at a line end, before "report" or "result", after
   "status" (`Specimen Status: Incomplete`, `Status: In Progress`), in "has
-  been corrected" / "were corrected", or "previously reported". A result
-  that reads `Pending` (last on its line, or in a column after a wide gap)
-  counts too. Test names that contain the word (PARTIAL THROMBOPLASTIN TIME,
+  been corrected" / "was corrected" / "were corrected", or "previously
+  reported". A result that reads `Pending` in a column (after a wide gap)
+  counts too. Prose such as "results pending" or "is corrected for albumin"
+  does not. Test names that contain the word (PARTIAL THROMBOPLASTIN TIME,
   CALCIUM, CORRECTED, PARTIAL PRESSURE OF CO2) do not count.
 - **Forms are never interpreted.** Checkbox glyphs, `[ ]` / `[x]` boxes, or a
   run of yes/no options mark the document as a form. A form's OCR lists every

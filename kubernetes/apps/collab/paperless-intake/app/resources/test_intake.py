@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -137,6 +138,8 @@ class FakeMedikeep(intake.MedikeepLabHandler):
         self.calls.append(("GET", path))
         if path.startswith("/lab-results/"):
             return [dict(r) for r in self.store_results]
+        if "/?patient_id=" in path:
+            return []
         if path.startswith("/lab-test-components/lab-result/"):
             comps = [dict(c) for c in self.store_comps.get(int(path.split("/")[3]), [])]
             if self.corrupt_readback and comps:
@@ -182,7 +185,7 @@ class VerifyGateTest(unittest.TestCase):
     def test_mutated_ocr_value_rejects(self):
         mutated = LAB_OCR.replace("Glucose            105", "Glucose            106")
         fails = self.verify(LAB_EXTRACTION, mutated)
-        self.assertEqual(len(fails), 1)
+        self.assertTrue(fails)
         self.assertIn("Glucose", fails[0])
 
     def test_mutated_extraction_value_rejects(self):
@@ -245,7 +248,20 @@ class WrappedRowTest(unittest.TestCase):
         return intake.verify_lab(ex, lab_with_row(rows), NAME, DOB, today=TODAY)
 
     def test_continuation_line_passes(self):
-        self.assertEqual(self.verify("Long Wrapped Analyte Name 07\n42 01 03/04/2025 mg/L 5-100"), [])
+        self.assertEqual(self.verify("Long Wrapped Analyte Name 07\n42 mg/L 5-100"), [])
+        self.assertEqual(self.verify("Long Wrapped Analyte Name\n42 mg/L 5-100"), [])
+
+    def test_continuation_with_extra_columns_rejects(self):
+        # No "Previous" column in this table: nothing may sit between value and units.
+        fails = self.verify("Long Wrapped Analyte Name 07\n42 01 03/04/2025 mg/L 5-100")
+        self.assertTrue(any("Long Wrapped" in f for f in fails))
+
+    def test_continuation_never_swallows_a_digit_led_test_row(self):
+        r = dict(self.ROW, value="25", units="ng/mL", ref_range="30-100")
+        fails = self.verify("Long Wrapped Analyte Name\n25 Hydroxy Widget 42 ng/mL 30-100", r)
+        self.assertTrue(any("Long Wrapped" in f for f in fails))
+        fails = self.verify("Long Wrapped Analyte Name\n25-OH Widget 42 ng/mL 30-100", r)
+        self.assertTrue(any("Long Wrapped" in f for f in fails))
 
     def test_continuation_naming_another_test_rejects(self):
         fails = self.verify("Long Wrapped Analyte Name 07\n42 Sodium mg/L 5-100")
@@ -269,6 +285,14 @@ class WrappedRowTest(unittest.TestCase):
             with self.subTest(cont=cont):
                 fails = self.verify("Long Wrapped Analyte Name 07\n" + cont, r)
                 self.assertTrue(any("Long Wrapped" in f for f in fails))
+
+    def test_dropped_wrapped_row_is_caught_by_completeness(self):
+        for rows in ("Long Wrapped Analyte Name 07\n42 mg/L 5-100",
+                     "Long Wrapped Analyte Name\n42 01 03/04/2025 mg/L 5-100"):
+            with self.subTest(rows=rows):
+                fails = intake.verify_lab(copy.deepcopy(LAB_EXTRACTION), lab_with_row(rows),
+                                          NAME, DOB, today=TODAY)
+                self.assertTrue(any("not extracted" in f for f in fails), fails)
 
     def test_mutated_continuation_value_rejects(self):
         fails = self.verify("Long Wrapped Analyte Name 07\n43 01 03/04/2025 mg/L 5-100")
@@ -314,6 +338,130 @@ class SignMangledRowTest(unittest.TestCase):
         self.assertEqual(h.calls, [], "a rejected document must write nothing")
 
 
+LABCORP_OCR = """ACME Reference Laboratory
+Patient: EXAMPLE, ALEX    DOB: 01/02/1980
+Collected: 03/04/2025 08:15
+Comprehensive Panel    Test Code 123456
+Test        Current Result and Flag   Previous Result and Date   Units    Reference Interval
+Glucose 01         105   High          98   02/03/2024         mg/dL    70-99
+Sodium 01          140                 139  02/03/2024         mmol/L   134-144
+Widget Antibody    <1                                                 <1.0
+"""
+
+
+def labcorp_extraction() -> dict:
+    ex = copy.deepcopy(LAB_EXTRACTION)
+    ex["panels"][0]["results"][0]["flag"] = "High"
+    return ex
+
+
+class ColumnAwareGateTest(unittest.TestCase):
+    """The value, flag, units and range must sit in their own columns of the row."""
+
+    def verify(self, ex, ocr=LAB_OCR):
+        return intake.verify_lab(ex, ocr, NAME, DOB, today=TODAY)
+
+    def one(self, ocr_row: str, **result) -> list[str]:
+        base = {"test_name": "Glucose", "value": "130", "units": "mg/dL",
+                "ref_range": "70-99", "flag": "H", "category": "chemistry"}
+        ex = copy.deepcopy(LAB_EXTRACTION)
+        ex["panels"][0]["results"][0] = dict(base, **result)
+        ocr = LAB_OCR.replace("Glucose            105     H     mg/dL    70-99", ocr_row)
+        return self.verify(ex, ocr)
+
+    def test_labcorp_layout_passes(self):
+        self.assertEqual(self.verify(labcorp_extraction(), LABCORP_OCR), [])
+
+    def test_labcorp_previous_result_is_never_the_value(self):
+        ex = labcorp_extraction()
+        ex["panels"][0]["results"][0]["value"] = "98"
+        self.assertTrue(self.verify(ex, LABCORP_OCR))
+
+    def test_plain_row_passes(self):
+        self.assertEqual(self.one("Glucose  130  H  mg/dL  70-99"), [])
+
+    def test_must_reject(self):
+        cases = [
+            ("range low end as value", "Glucose 130 H mg/dL 65-99",
+             dict(value="65", ref_range="65-99")),
+            ("range high end as value", "Glucose 130 H 65 - 99 mg/dL",
+             dict(value="99", ref_range="65 - 99")),
+            ("footnote code as value", "Glucose 01 130 High mg/dL 70-99",
+             dict(value="01", flag="High")),
+            ("flag not printed", "Glucose 130 mg/dL 70-99", dict(flag="L")),
+            ("units letter read as a flag", "Glucose 130 H mg/dL 70-99",
+             dict(units="L")),
+            ("wrong flag", "Glucose 130 H mg/dL 70-99", dict(flag="L")),
+            ("dangling sign", "Glucose - 130 mg/dL 70-99", dict(flag=None)),
+        ]
+        for label, row, result in cases:
+            with self.subTest(label):
+                fails = self.one(row, **result)
+                self.assertTrue(any("Glucose" in f for f in fails), fails)
+
+    def test_flag_extracted_but_units_follow_the_value(self):
+        ex = copy.deepcopy(LAB_EXTRACTION)
+        ex["panels"][0]["results"][1]["flag"] = "L"      # "Sodium 140 mmol/L"
+        self.assertTrue(any("Sodium" in f for f in self.verify(ex)))
+
+    def test_dangling_minus_before_value(self):
+        ex = extraction_with({"test_name": "Base Excess", "value": "2.1", "units": None,
+                              "ref_range": None, "flag": None, "category": "chemistry"})
+        fails = self.verify(ex, lab_with_row("Base Excess - 2.1"))
+        self.assertTrue(any("Base Excess" in f for f in fails))
+
+    def test_substring_test_name_never_matches_a_longer_row(self):
+        ex = extraction_with({"test_name": "HDL CHOLESTEROL", "value": "160", "units": None,
+                              "ref_range": None, "flag": "H", "category": "chemistry"})
+        fails = self.verify(ex, lab_with_row("NON HDL CHOLESTEROL 160 H"))
+        self.assertTrue(any("HDL CHOLESTEROL" in f for f in fails))
+        both = lab_with_row("HDL CHOLESTEROL 45\nNON HDL CHOLESTEROL 160 H")
+        self.assertTrue(any("HDL CHOLESTEROL" in f for f in self.verify(ex, both)))
+
+    def test_column_wise_ocr_rejects(self):
+        ex = extraction_with({"test_name": "Creatinine", "value": "95", "units": None,
+                              "ref_range": None, "flag": None, "category": "chemistry"})
+        ocr = lab_with_row("Glucose\nBUN\nCreatinine\n95\n14\n1.0")
+        self.assertTrue(any("Creatinine" in f for f in self.verify(ex, ocr)))
+
+    def test_units_string_as_test_name_rejects(self):
+        ex = extraction_with({"test_name": "mg/dL", "value": "105", "units": "mg/dL",
+                              "ref_range": "70-99", "flag": "H", "category": "chemistry"})
+        self.assertTrue(any("mg/dL" in f for f in self.verify(ex)))
+
+    def test_name_problem(self):
+        units = {"mg/dl", "mmol/l"}
+        self.assertIsNone(intake.name_problem("Glucose", units))
+        self.assertIsNone(intake.name_problem("BUN/Creatinine Ratio", units))
+        self.assertIsNotNone(intake.name_problem("mg/dL", units))
+        self.assertIsNotNone(intake.name_problem("123", units))
+        self.assertIsNotNone(intake.name_problem("mmol/l", units))
+
+    def test_dropped_result_row_rejects(self):
+        ex = copy.deepcopy(LAB_EXTRACTION)
+        del ex["panels"][0]["results"][1]                    # Sodium not extracted
+        fails = self.verify(ex)
+        self.assertTrue(any("not extracted" in f for f in fails), fails)
+
+    def test_interpretation_and_footer_lines_are_not_result_rows(self):
+        ocr = LAB_OCR + (
+            "Interpretation notes:\n"
+            "Optimal: 70 - 99\n"
+            "Elevated: >125\n"
+            "Age band 18-39 40-59 >60\n"
+            "Lab Director - Sample Person MD 2.01 report questions call client services 800-555\n"
+        )
+        self.assertEqual(self.verify(LAB_EXTRACTION, ocr), [])
+        ex = copy.deepcopy(LAB_EXTRACTION)
+        del ex["panels"][0]["results"][1]                    # Sodium not extracted
+        fails = self.verify(ex, ocr)
+        self.assertEqual(sum("not extracted" in f for f in fails), 1, fails)
+
+    def test_row_without_header_rejects(self):
+        ocr = LAB_OCR.replace("Test               Result  Flag  Units    Reference Interval\n", "")
+        self.assertTrue(self.verify(LAB_EXTRACTION, ocr))
+
+
 class TokenTest(unittest.TestCase):
     def test_number_token_boundaries(self):
         self.assertTrue(intake.has_number_token("Glucose 5 mg/dL", "5"))
@@ -337,11 +485,39 @@ class PatientGateTest(unittest.TestCase):
 
     def test_other_person_fails(self):
         other = LAB_OCR.replace("EXAMPLE, ALEX", "SAMPLE, JORDAN")
-        self.assertIn("patient name not found in OCR", intake.patient_gate(other, NAME, DOB))
+        fails = intake.patient_gate(other, NAME, DOB)
+        self.assertIn("patient name not found next to a patient label", fails)
+        self.assertIn("a patient label names another person", fails)
 
     def test_wrong_dob_fails(self):
-        self.assertIn("patient DOB not found in OCR",
+        self.assertIn("patient DOB not found next to a patient label",
                       intake.patient_gate(LAB_OCR, NAME, "1980-02-01"))
+
+    def test_dob_is_a_whole_token(self):
+        # 1/2/80 must not match inside 11/2/80 (or 1/2/801).
+        for printed in ("11/2/80", "1/2/801", "01/02/19801"):
+            with self.subTest(printed=printed):
+                ocr = LAB_OCR.replace("01/02/1980", printed)
+                self.assertIn("patient DOB not found next to a patient label",
+                              intake.patient_gate(ocr, NAME, DOB))
+        self.assertEqual(intake.patient_gate(LAB_OCR.replace("01/02/1980", "1/2/80"),
+                                             NAME, DOB), [])
+
+    def test_name_and_dob_must_sit_next_to_a_label(self):
+        far = ("ACME Reference Laboratory\nPatient: see page 2\nfiller one\nfiller two\nfiller three\n"
+               "Comment: Alex Example, 01/02/1980\n")
+        fails = intake.patient_gate(far, NAME, DOB)
+        self.assertIn("patient name not found next to a patient label", fails)
+        self.assertIn("patient DOB not found next to a patient label", fails)
+
+    def test_guarantor_or_subscriber_is_not_the_patient(self):
+        for role in ("Guarantor", "Subscriber", "Insured"):
+            with self.subTest(role=role):
+                ocr = ("ACME Reference Laboratory\n"
+                       "Patient: SAMPLE, JORDAN    DOB: 05/06/1990\n"
+                       "%s: EXAMPLE, ALEX    DOB: 01/02/1980\n" % role)
+                self.assertIn("a patient label names another person",
+                              intake.patient_gate(ocr, NAME, DOB))
 
     def test_fails_closed_when_unconfigured(self):
         self.assertTrue(intake.patient_gate(LAB_OCR, "", ""))
@@ -421,6 +597,16 @@ class PrecheckTest(unittest.TestCase):
         other = LAB_OCR.replace("EXAMPLE, ALEX", "SAMPLE, JORDAN")
         self.assertEqual(self.status(LAB_DOC, other), "rejected")
 
+    def test_unfinalized_report_needs_manual(self):
+        for marker in ("PRELIMINARY", "CORRECTED", "AMENDED", "PARTIAL",
+                       "Preliminary report", "Status: Corrected"):
+            with self.subTest(marker=marker):
+                self.assertEqual(self.status(LAB_DOC, LAB_OCR + marker + "\n"), "needs-manual")
+
+    def test_test_names_are_not_report_status(self):
+        ocr = LAB_OCR + "PARTIAL THROMBOPLASTIN TIME\nFinal report\n"
+        self.assertEqual(self.status(LAB_DOC, ocr), "ok")
+
     def test_generic_type_matches_only_via_correspondent(self):
         # A generic type (e.g. "Order") is left out of MEDICAL_DOC_TYPE_IDS.
         self.assertTrue(self.h.matches({"id": 2, "document_type": 25, "correspondent": 21}))
@@ -491,12 +677,21 @@ class ScannerTest(NoNetworkCase):
         self.assertEqual(outs[1].reason, "per-run extraction cap")
         self.assertEqual(llm.calls, 0)
 
-    def test_import_cap(self):
-        sc, _, _, llm = self.scanner({1: LAB_OCR, 2: LAB_OCR}, max_imports_per_run=1)
+    def test_import_cap_live(self):
+        sc, _, _, llm = self.scanner({1: LAB_OCR, 2: LAB_OCR}, max_imports_per_run=1,
+                                     dry_run=False)
         outs, _ = sc.run([LAB_DOC, dict(LAB_DOC, id=2)])
-        self.assertEqual([o.status for o in outs], ["would-import", "deferred"])
+        self.assertEqual([o.status for o in outs], ["imported", "deferred"])
         self.assertEqual(outs[1].reason, "per-run import cap")
         self.assertEqual(llm.calls, 1)
+
+    def test_dry_run_reports_every_would_import(self):
+        sc, _, _, llm = self.scanner({1: LAB_OCR, 2: LAB_OCR, 3: LAB_OCR},
+                                     max_imports_per_run=1, max_docs_per_run=2)
+        outs, _ = sc.run([LAB_DOC, dict(LAB_DOC, id=2), dict(LAB_DOC, id=3)])
+        self.assertEqual([o.status for o in outs], ["would-import", "would-import", "deferred"])
+        self.assertEqual(outs[2].reason, "per-run extraction cap")
+        self.assertEqual(llm.calls, 2)
 
     def test_llm_unavailable_stops_cleanly(self):
         llm = FakeLLM(exc=intake.LLMUnavailable("down"))
@@ -526,6 +721,169 @@ class ScannerTest(NoNetworkCase):
         sc, _, _, _ = self.scanner({1: LAB_OCR}, llm=FakeLLM({"panels": "nope"}))
         outs, _ = sc.run([LAB_DOC])
         self.assertEqual(outs[0].status, "rejected")
+
+    def test_unknown_document_kind_is_never_echoed(self):
+        sc, _, _, _ = self.scanner({1: LAB_OCR},
+                                   llm=FakeLLM(dict(LAB_EXTRACTION, document_kind="bloodwork!")))
+        outs, _ = sc.run([LAB_DOC])
+        self.assertEqual(outs[0].status, "needs-manual")
+        self.assertNotIn("bloodwork", outs[0].reason)
+
+    def test_untyped_but_already_imported(self):
+        sc, h, pl, llm = self.scanner({})
+        h.linked = {"3"}
+        outs, _ = sc.run([{"id": 3, "document_type": None, "correspondent": 20}])
+        self.assertEqual(outs[0].status, "already-imported")
+        self.assertEqual((pl.fetched, llm.calls), ([], 0))
+
+    def test_partial_write_needs_manual_on_every_run(self):
+        for _ in range(2):
+            sc, h, pl, llm = self.scanner({1: LAB_OCR})
+            h.orphans = {"1": [500]}
+            outs, _ = sc.run([LAB_DOC])
+            self.assertEqual((outs[0].status, outs[0].reason),
+                             ("needs-manual", intake.PARTIAL_WRITE))
+            self.assertIn("lab-result 500", outs[0].detail[0])
+            self.assertEqual((pl.fetched, llm.calls), ([], 0))
+
+    def test_time_budget_defers(self):
+        now = [0.0]
+        sc, _, _, llm = self.scanner({1: LAB_OCR, 2: LAB_OCR}, time_budget_s=200)
+        sc.clock = lambda: now[0]
+        llm_chat = llm.chat_json
+
+        def slow(*a, **kw):
+            now[0] += 150
+            return llm_chat(*a, **kw)
+        llm.chat_json = slow
+        outs, _ = sc.run([LAB_DOC, dict(LAB_DOC, id=2)])
+        self.assertEqual([o.status for o in outs], ["would-import", "deferred"])
+        self.assertEqual(outs[1].reason, "run time budget")
+        self.assertEqual(llm.calls, 1)
+
+
+class ResultCacheTest(NoNetworkCase):
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "state.json")
+
+    def run_once(self, ocr=LAB_OCR, llm=None, code="c1", **cfg):
+        pl = FakePaperless({1: ocr})
+        h = FakeMedikeep(paperless=pl)
+        llm = llm or FakeLLM(dict(LAB_EXTRACTION, document_kind="visit_note"))
+        cache = intake.ResultCache(self.path, code_hash=code)
+        sc = intake.Scanner(make_cfg(**cfg), pl, llm, [h], cache=cache)
+        outs, _ = sc.run([LAB_DOC])
+        return outs[0], llm
+
+    def test_terminal_outcome_is_cached(self):
+        first, llm1 = self.run_once()
+        self.assertEqual((first.status, llm1.calls), ("needs-manual", 1))
+        second, llm2 = self.run_once()
+        self.assertEqual((second.status, llm2.calls), ("needs-manual", 0))
+        self.assertIn("cached", second.reason)
+
+    def test_changed_ocr_or_code_misses(self):
+        self.run_once()
+        _, llm = self.run_once(ocr=LAB_OCR + "page 2\n")
+        self.assertEqual(llm.calls, 1)
+        _, llm = self.run_once(code="c2")
+        self.assertEqual(llm.calls, 1)
+
+    def test_would_import_and_deferred_are_not_cached(self):
+        self.run_once(llm=FakeLLM(LAB_EXTRACTION))
+        _, llm = self.run_once(llm=FakeLLM(LAB_EXTRACTION))
+        self.assertEqual(llm.calls, 1)
+        self.run_once(llm=FakeLLM(exc=intake.LLMUnavailable("down")))
+        _, llm = self.run_once()
+        self.assertEqual(llm.calls, 1)
+
+    def test_force_bypasses_the_cache(self):
+        self.run_once()
+        pl = FakePaperless({1: LAB_OCR})
+        h = FakeMedikeep(paperless=pl)
+        llm = FakeLLM(dict(LAB_EXTRACTION, document_kind="visit_note"))
+        sc = intake.Scanner(make_cfg(), pl, llm, [h],
+                            cache=intake.ResultCache(self.path, code_hash="c1"))
+        sc.run([LAB_DOC], force=True)
+        self.assertEqual(llm.calls, 1)
+
+    def test_corrupt_or_missing_state_fails_open(self):
+        with open(self.path, "w") as f:
+            f.write("{not json")
+        out, llm = self.run_once()
+        self.assertEqual(llm.calls, 1)
+        self.assertEqual(out.status, "needs-manual")
+        self.assertEqual(intake.ResultCache("", code_hash="c1").get(1, "x"), None)
+
+    def test_save_is_atomic_and_leaves_no_temp_files(self):
+        self.run_once()
+        self.assertEqual(os.listdir(self.tmp.name), ["state.json"])
+
+
+class LLMTest(unittest.TestCase):
+    def llm(self):
+        return intake.LLM("http://llm.invalid/v1", "strong", 5, expected_model="qwen3.6-35b-a3b")
+
+    def call(self, resp=None, exc=None, headers=None):
+        def fake(*a, **kw):
+            if exc:
+                raise exc
+            return (resp, headers or {}) if kw.get("with_headers") else resp
+        with mock.patch.object(intake, "http_json", fake):
+            return self.llm().chat_json("sys", "user")
+
+    @staticmethod
+    def reply(content, model="hosted_vllm/qwen3.6-35b-a3b"):
+        return {"model": model, "choices": [{"message": {"content": content}}]}
+
+    def test_good_reply(self):
+        self.assertEqual(self.call(self.reply('{"a": 1}')), {"a": 1})
+        self.assertEqual(self.call(self.reply('{"a": 1}', model="qwen3.6-35b-a3b")), {"a": 1})
+
+    def test_unavailable(self):
+        for status in (None, 500, 502, 503, 408, 429):
+            with self.subTest(status=status):
+                with self.assertRaises(intake.LLMUnavailable):
+                    self.call(exc=intake.HttpError("POST", "http://llm.invalid/x", status))
+
+    def test_4xx_is_a_per_document_reject(self):
+        for status in (400, 413, 422):
+            with self.subTest(status=status):
+                with self.assertRaises(intake.Unhandled) as cm:
+                    self.call(exc=intake.HttpError("POST", "http://llm.invalid/x", status))
+                self.assertEqual(cm.exception.status, "rejected")
+
+    def test_unparseable_and_malformed_reject(self):
+        for resp in (self.reply("no json here"), {"model": "qwen3.6-35b-a3b"},
+                     {"model": "qwen3.6-35b-a3b", "choices": []}):
+            with self.subTest(resp=resp):
+                with self.assertRaises(intake.Unhandled) as cm:
+                    self.call(resp)
+                self.assertEqual(cm.exception.status, "rejected")
+
+    def test_fallback_model_is_unavailable(self):
+        for model in ("ollama/qwen2.5:7b", None, ""):
+            with self.subTest(model=model):
+                with self.assertRaises(intake.LLMUnavailable):
+                    self.call(self.reply('{"a": 1}', model=model))
+
+    def test_litellm_alias_reply_uses_served_model_header(self):
+        # LiteLLM answers with the alias in the body; the header names the leg.
+        primary = {"x-litellm-model-name": "openai/qwen3.6-35b-a3b",
+                   "x-litellm-attempted-fallbacks": "0"}
+        self.assertEqual(self.call(self.reply('{"a": 1}', model="strong"), headers=primary),
+                         {"a": 1})
+        for hdrs in ({"x-litellm-model-name": "ollama_chat/qwen2.5:7b",
+                      "x-litellm-attempted-fallbacks": "1"},
+                     {"x-litellm-model-name": "openai/qwen3.6-35b-a3b",
+                      "x-litellm-attempted-fallbacks": "1"},
+                     {}):
+            with self.subTest(hdrs=hdrs):
+                with self.assertRaises(intake.LLMUnavailable):
+                    self.call(self.reply('{"a": 1}', model="strong"), headers=hdrs)
 
 
 class WriteTest(NoNetworkCase):
@@ -561,13 +919,71 @@ class WriteTest(NoNetworkCase):
         self.assertTrue(fault)
         self.assertEqual(outs[-1].status, "error")
 
-    def test_duplicate_panel_is_not_rewritten(self):
+    def stored_components(self) -> list[dict]:
+        h = FakeMedikeep()
+        self.run_live(h)
+        return h.store_comps[h.store_results[0]["id"]]
+
+    def with_existing(self, comps: list[dict]) -> FakeMedikeep:
         h = FakeMedikeep()
         h.lab_results = [{"id": 7, "completed_date": "2025-03-04T00:00:00",
                           "test_code": "123456", "status": "completed"}]
+        h.store_comps[7] = comps
+        return h
+
+    def test_duplicate_panel_is_not_rewritten(self):
+        h = self.with_existing(self.stored_components())
         outs, _ = self.run_live(h)
         self.assertEqual(outs[0].status, "duplicate")
-        self.assertEqual(h.calls, [])
+        self.assertEqual({m for m, _ in h.calls}, {"GET"})
+
+    def test_duplicate_panel_that_differs_needs_manual(self):
+        comps = self.stored_components()
+        for change in ("value", "drop", "extra"):
+            with self.subTest(change=change):
+                c = copy.deepcopy(comps)
+                if change == "value":
+                    c[0]["value"] = 106.0
+                elif change == "drop":
+                    c.pop()
+                else:
+                    c.append(dict(c[0], test_name="Potassium"))
+                h = self.with_existing(c)
+                outs, _ = self.run_live(h)
+                self.assertEqual((outs[0].status, outs[0].reason),
+                                 ("needs-manual", "duplicate panel differs from the existing record"))
+                self.assertEqual({m for m, _ in h.calls}, {"GET"})
+
+    def test_failed_link_reports_the_in_flight_record(self):
+        h = FakeMedikeep()
+        orig = h._api
+
+        def api(method, path, body=None):
+            if path.endswith("/link-paperless"):
+                raise intake.HttpError(method, "http://m.invalid" + path, 502)
+            return orig(method, path, body)
+        h._api = api
+        outs, fault = self.run_live(h)
+        self.assertTrue(fault)
+        self.assertIn("in flight: lab-result 500", outs[0].detail[0])
+        self.assertNotIn("1", h.linked)
+
+    def test_own_source_note_without_link_is_an_orphan(self):
+        h = FakeMedikeep()
+        h.store_results = [
+            {"id": 500, "notes": "Source: Paperless 1 https://paperless.invalid/documents/1/details "
+                                 "(imported by paperless-intake)"},
+            {"id": 501, "notes": "Source: Paperless 2 https://paperless.invalid/documents/2/details "
+                                 "(imported by paperless-intake)"},
+            {"id": 502, "notes": "see Paperless doc #3"},
+        ]
+        h.store_files = {501: [{"paperless_document_id": "2"}]}
+        h.refresh()
+        self.assertFalse(h.already_imported(LAB_DOC))
+        self.assertIn("lab-result 500", h.partial_write(LAB_DOC))
+        self.assertTrue(h.already_imported(dict(LAB_DOC, id=2)))
+        self.assertIsNone(h.partial_write(dict(LAB_DOC, id=2)))
+        self.assertTrue(h.already_imported(dict(LAB_DOC, id=3)))
 
     def test_ordered_placeholder_blocks_by_default(self):
         h = FakeMedikeep()
@@ -665,6 +1081,21 @@ class EmailTest(unittest.TestCase):
         outs = [intake.Outcome(1, "medikeep", "rejected", "verify gate: 1 failure(s)")]
         self.assertIsNone(self.render(outs, {1: old}))
         self.assertIsNotNone(self.render(outs, {1: LAB_DOC}))
+
+    def test_partial_write_is_always_shown(self):
+        old = dict(LAB_DOC, added="2024-01-01T00:00:00+00:00")
+        outs = [intake.Outcome(1, "medikeep", "needs-manual", intake.PARTIAL_WRITE,
+                               detail=["lab-result 500 has no link"])]
+        body = self.render(outs, {1: old})
+        self.assertIsNotNone(body)
+        self.assertIn("lab-result 500", body)
+
+    def test_deferred_count_is_shown(self):
+        outs = [intake.Outcome(1, "medikeep", "would-import"),
+                intake.Outcome(2, "medikeep", "deferred", "per-run extraction cap"),
+                intake.Outcome(3, "medikeep", "deferred", "run time budget")]
+        body = self.render(outs, {1: LAB_DOC, 2: LAB_DOC, 3: LAB_DOC})
+        self.assertIn("Deferred to a later run: 2", body)
 
     def test_dry_run_body(self):
         outs = [intake.Outcome(1, "medikeep", "would-import", detail=["  - Glucose: 105"]),

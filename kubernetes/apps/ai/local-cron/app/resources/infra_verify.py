@@ -127,6 +127,20 @@ prompt-steering) the claims are tested here.
    KEPT. A drop or rewrite of the chunk's FIRST sentence that leaves nothing
    behind drops the chunk.
 
+7. NODE-CONDITION CLAIMS (added 2026-12-12: a run emailed MemoryPressure=true
+   on master1/master3, CperHardwareErrorFatal=true on worker2 and
+   NvmeControllerFault=true on "all CentOS nodes" while every one of those
+   conditions read False, and had for days; the model turned the condition
+   list into "=true" claims). Truth is kube-state-metrics
+   kube_node_status_condition{node, condition, status} over the window. A
+   sentence claiming `<Condition>=<true|false|unknown>` (a condition KSM
+   exports) is dropped when that status series exists for every named node
+   and was 0 for the whole window; a dropped first sentence drops the chunk
+   and a following fix chunk. Nodes are named directly, as a range
+   ("master1-3, worker1-7") or as "all/every ... nodes". A sentence naming no
+   node, a node KSM doesn't know, or a conditional ("if ... =true") is KEPT,
+   and so is a claim any named node actually held in the window.
+
 FAIL-SAFE DIRECTION: PROM_URL unset, Prometheus unreachable, an empty or
 unparseable result -> the body is returned UNCHANGED. A verify failure must
 never bury a real finding.
@@ -748,6 +762,107 @@ def _host_pass(chunk, ctx_fn, log):
     return text, changed, rebooted
 
 
+# --- 7. node-condition claims -------------------------------------------------
+Q_NODE_COND = ("max by (node, condition, status) "
+               "(max_over_time(kube_node_status_condition[%s]))" % WINDOW)
+# "MemoryPressure=true", "`NvmeControllerFault` is True", "Ready: False". The
+# name must be a condition kube-state-metrics actually exports (checked
+# against live labels), so an arbitrary CamelCase word is never a claim.
+_COND_CLAIM = re.compile(
+    r"(?<![\w])[`'\"]?(?P<cond>[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+|Ready)[`'\"]?"
+    r"[ \t]*(?:==|=|:|(?i:is|was|reads|set[ \t]+to))?[ \t]*[`'\"]?"
+    r"(?P<status>(?i:true|false|unknown))\b")
+_NODE_RANGE = re.compile(
+    r"(?i)\b(?P<kind>master|worker)[ \t-]?(?P<a>\d+)[ \t]*[-–][ \t]*"
+    r"(?:(?:master|worker)[ \t-]?)?(?P<b>\d+)\b")
+_ALL_NODES = re.compile(r"(?i)\b(?:all|every|each)\b[^.\n]{0,30}?\bnodes?\b")
+
+
+def _cond_nodes(sent, known):
+    """Short node names a sentence is about, or None when it names a node
+    Prometheus doesn't know (or none at all): such a sentence is KEPT."""
+    named = set(_hosts_in(sent, known))
+    for m in _NODE_RANGE.finditer(sent):
+        a, b = int(m.group("a")), int(m.group("b"))
+        if a < b <= a + 32:
+            named.update("%s%d" % (m.group("kind").lower(), i) for i in range(a, b + 1))
+    if _ALL_NODES.search(sent):
+        named.update(known)
+    tokens = {_short(re.sub(r"[ \t-]", "", m.group(0))) for m in _NODEISH.finditer(sent)}
+    if not named or any(n not in known for n in named | tokens):
+        return None
+    return sorted(named)
+
+
+def _needs_cond_pass(chunk):
+    return bool(_COND_CLAIM.search(chunk))
+
+
+def _cond_ctx(prom_url, series):
+    """{(node, condition, status): max over the window}, or None."""
+    if series is None and not prom_url:
+        return None
+    vals = {}
+    for labels, v in _series(prom_url, Q_NODE_COND, series):
+        vals[(_short(labels.get("node")), labels.get("condition", ""),
+              labels.get("status", "").lower())] = v
+    return vals or None
+
+
+def _cond_fix(sent, c):
+    """Reason string when every condition claim in the sentence is disproved
+    for every named node, else None (keep)."""
+    if _CONDITIONAL.search(sent):
+        return None
+    conds = {k[1] for k in c}
+    claims = [(m.group("cond"), m.group("status").lower())
+              for m in _COND_CLAIM.finditer(sent) if m.group("cond") in conds]
+    if not claims:
+        return None
+    nodes = _cond_nodes(sent, {k[0] for k in c})
+    if not nodes:
+        return None
+    for cond, status in claims:
+        for n in nodes:
+            v = c.get((n, cond, status))
+            if v is None or v != 0:
+                return None  # no series, or the condition did hold
+    return "%s not held on %s in %s" % (
+        ", ".join(sorted({"%s=%s" % cs for cs in claims})),
+        "any named node" if len(nodes) > 1 else nodes[0], WINDOW)
+
+
+def _cond_pass(chunk, ctx_fn, log):
+    """(new_chunk, n_changed). A disproved headline drops the chunk."""
+    if not _needs_cond_pass(chunk):
+        return chunk, 0
+    c = ctx_fn()
+    if not c:
+        return chunk, 0
+    out, changed, first = [], 0, True
+    for m in _SENT.finditer(chunk):
+        sent = m.group(0)
+        if not sent.strip():
+            out.append(sent)
+            continue
+        why = _cond_fix(sent, c)
+        if why:
+            changed += 1
+            if log:
+                log("infra-verify: condition sentence dropped (%s)" % why)
+            if first:
+                if log:
+                    log("infra-verify: chunk dropped (%s)" % why)
+                return "", changed
+            out.append("")
+        else:
+            out.append(sent)
+        first = False
+    if not changed:
+        return chunk, 0
+    return re.sub(r"[ \t]{2,}", " ", "".join(out)).strip(), changed
+
+
 def verify(body, log=None, query=None, series=None, today=None):
     """Drop chunks Prometheus positively contradicts (plus the fix chunk that
     follows each). Anything unconfirmed, and any failure, leaves the body
@@ -758,7 +873,7 @@ def verify(body, log=None, query=None, series=None, today=None):
             return body
         chunks = longhorn_verify._split_chunks(body)
         if not any(_is_claim_any(c) or _needs_sentence_pass(c) or _needs_host_pass(c)
-                   for c in chunks):
+                   or _needs_cond_pass(c) for c in chunks):
             return body
         q = _q(prom_url, query)
         cache = {}
@@ -874,6 +989,14 @@ def verify(body, log=None, query=None, series=None, today=None):
                 return h
             return cached("host-ctx", build) or None
 
+        def cond_ctx_fn():
+            def build():
+                c = _cond_ctx(prom_url, series)
+                if log:
+                    log("infra-verify: node-condition series=%d" % (len(c) if c else 0))
+                return c
+            return cached("cond-ctx", build) or None
+
         fixed_total, final, prev_gone, prev_reboot = 0, [], False, False
         for c in kept:
             if prev_gone and cilium_verify._FIX_LEAD.match(c):
@@ -882,7 +1005,13 @@ def verify(body, log=None, query=None, series=None, today=None):
             if prev_reboot and cilium_verify._FIX_LEAD.match(c) and _REBOOT_ANY.search(c):
                 fixed_total += 1
                 continue
-            c1, n1, prev_reboot = _host_pass(c, host_ctx_fn, log)
+            c0, n0 = _cond_pass(c, cond_ctx_fn, log)
+            if not c0.strip():
+                fixed_total += n0
+                prev_gone = True
+                continue
+            c1, n1, prev_reboot = _host_pass(c0, host_ctx_fn, log)
+            n1 += n0
             if not c1.strip():
                 fixed_total += n1
                 prev_gone = True
@@ -895,7 +1024,7 @@ def verify(body, log=None, query=None, series=None, today=None):
                 final.append(c2)
         if fixed_total and log:
             log("infra-verify: fixed %d sentence(s) contradicted by live UPS / "
-                "node series (semantics/units/reboot)" % fixed_total)
+                "node series (semantics/units/reboot/conditions)" % fixed_total)
         if not dropped and not fixed_total:
             return body
         return "\n\n".join(final).rstrip()

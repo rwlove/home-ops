@@ -713,6 +713,133 @@ class RebootAndKernelDrift(unittest.TestCase):
         self.assertEqual(out, REBOOT_EMAIL)
 
 
+NODES = FLEET + ("spark",)
+CONDS = ("Ready", "MemoryPressure", "DiskPressure", "PIDPressure",
+         "CperHardwareErrorFatal", "NvmeControllerFault")
+
+
+def cond_series(held=(), missing=(), fail=False):
+    """host_series plus kube_node_status_condition: every condition healthy
+    (Ready=true, the rest false) all window, except (node, condition) pairs in
+    `held`, which were unhealthy at some point. `missing` drops a node's series."""
+    base = host_series()
+
+    def s(expr):
+        if expr == infra_verify.Q_NODE_COND:
+            if fail:
+                raise OSError("prometheus down")
+            out = []
+            for n in NODES:
+                if n in missing:
+                    continue
+                for c in CONDS:
+                    healthy = "true" if c == "Ready" else "false"
+                    bad = "false" if c == "Ready" else "true"
+                    on = (n, c) in held
+                    for st in ("true", "false", "unknown"):
+                        if on:
+                            v = 1.0 if st in (bad, healthy) else 0.0
+                        else:
+                            v = 1.0 if st == healthy else 0.0
+                        out.append(({"node": n + ".example.com", "condition": c,
+                                     "status": st}, v))
+            return out
+        return base(expr)
+    return s
+
+
+# The 2026-12-12 email (domain replaced): every condition read False, for days.
+COND_EMAIL = (
+    "PROBLEM:\n"
+    "- master1/example.com: MemoryPressure=true — only ~12.6 GiB available, plan "
+    "to investigate pod allocations and consider resource limits or node scaling.\n"
+    "- master3/example.com: MemoryPressure=true — only ~7.4 GiB available, "
+    "investigate pod allocations and consider resource limits or node scaling.\n"
+    "- worker2/example.com: CperHardwareErrorFatal=true — plan to check BMC/IPMI "
+    "hardware logs for specific CPER events and schedule a hardware diagnostic.\n"
+    "- All 5 CentOS nodes (master1-3, worker1-7): NvmeControllerFault=true — plan "
+    "to run smartctl diagnostics on each NVMe device to verify controller health "
+    "and rule out firmware issues.\n"
+)
+
+
+class NodeConditions(unittest.TestCase):
+    """Section 7: kube_node_status_condition is the truth."""
+
+    def v(self, body, **kw):
+        logs = []
+        out = infra_verify.verify(body, log=logs.append, query=prom(),
+                                  series=cond_series(**kw), today=DEC7)
+        return out, logs
+
+    def test_dec12_email_is_dropped_whole(self):
+        out, logs = self.v(COND_EMAIL)
+        self.assertTrue(triage_run.is_empty_finding(out), out)
+        self.assertEqual(sum("chunk dropped" in l for l in logs), 4, logs)
+
+    def test_dec12_email_through_the_gate(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"INFRA_VERIFY": "true", "PROM_URL": "http://p"}), \
+                mock.patch.object(infra_verify, "_series",
+                                  lambda _u, e, _s: cond_series()(e)), \
+                mock.patch.object(infra_verify.cilium_verify, "_query",
+                                  lambda _u, e: prom()(e)):
+            out = triage_run.gate_body(COND_EMAIL)
+        self.assertTrue(triage_run.is_empty_finding(out), out)
+
+    def test_a_condition_that_held_keeps_its_bullet_only(self):
+        out, _ = self.v(COND_EMAIL, held={("master3", "MemoryPressure")})
+        self.assertIn("master3/example.com: MemoryPressure=true", out)
+        self.assertNotIn("master1/", out)
+        self.assertNotIn("worker2/", out)
+        self.assertNotIn("NvmeControllerFault", out)
+
+    def test_a_range_is_kept_if_any_node_in_it_held(self):
+        out, _ = self.v(COND_EMAIL, held={("worker6", "NvmeControllerFault")})
+        self.assertIn("NvmeControllerFault=true", out)
+        self.assertNotIn("MemoryPressure", out)
+
+    def test_ready_false_disproved_and_held(self):
+        body = "PROBLEM:\n- worker4 is NotReady: Ready=False since 05:00."
+        out, _ = self.v(body)
+        self.assertTrue(triage_run.is_empty_finding(out), out)
+        out, _ = self.v(body, held={("worker4", "Ready")})
+        self.assertEqual(out, body)
+
+    def test_fix_chunk_after_a_dropped_claim_goes_too(self):
+        body = ("PROBLEM:\n\n- worker2: `CperHardwareErrorFatal` is True.\n\n"
+                "Next step: check the BMC SEL on worker2.\n\n"
+                "- apc-ups-1500 battery overdue.")
+        out, _ = self.v(body)
+        self.assertNotIn("worker2", out)
+        self.assertIn("apc-ups-1500 battery overdue", out)
+
+    def test_later_sentence_dropped_in_place(self):
+        body = ("PROBLEM:\n- worker5 disk sdb has 12 reallocated sectors. "
+                "worker5 also shows DiskPressure=true.")
+        out, _ = self.v(body)
+        self.assertIn("12 reallocated sectors", out)
+        self.assertNotIn("DiskPressure", out)
+
+    def test_unprovable_claims_are_kept(self):
+        for body, kw in (
+                ("PROBLEM:\n- MemoryPressure=true on the control plane.", {}),
+                ("PROBLEM:\n- worker8: MemoryPressure=true.", {}),
+                ("PROBLEM:\n- worker1-9: MemoryPressure=true.", {}),
+                ("PROBLEM:\n- worker2: MemoryPressure=true.", {"missing": ("worker2",)}),
+                ("PROBLEM:\n- worker2: FrobnicatorFault=true.", {}),
+                ("PROBLEM:\n- If worker2 reports MemoryPressure=true, cordon it.", {}),
+                ("PROBLEM:\n- worker2: MemoryPressure=true.", {"fail": True})):
+            out, _ = self.v(body, **kw)
+            self.assertEqual(out, body, (body, kw))
+
+    def test_healthy_statement_is_not_a_claim_against_itself(self):
+        body = ("PROBLEM:\n- worker2: MemoryPressure=false; inlet temp 41 C on the "
+                "storage host iDRAC.")
+        out, _ = self.v(body)
+        self.assertEqual(out, body)
+
+
 class SeriesHttpPath(unittest.TestCase):
     def test_series_parses_prometheus_json(self):
         import json

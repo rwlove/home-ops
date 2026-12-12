@@ -31,6 +31,16 @@
 # local extraction (document text must not leave the cluster, so a local model
 # is the only option). Each added caller is one named fromEndpoints rule below,
 # never a namespace-wide allow.
+#
+# Consumer set re-checked 2026-12-12 when adding ai/litellm-mcp (the mcp-gateway
+# inspection bridge): one more caller, in the SAME namespace, so it is covered by
+# the allow-intra-namespace baseline and needs no rule here. This records a new
+# reachability path to a no-auth proxy: mcp-system gateway -> litellm-mcp bridge
+# (ai ns) -> litellm:4000. A caller needs a gateway token (Authelia-issued JWT)
+# and the bridge exposes only the paths in its OpenAPI subset, but the bridge does
+# not validate arguments and the virtual servers do not enforce tools/call. The
+# threat-model note in config.yaml (no master key, CNP-gated) still holds; revisit
+# it if the bridge spec ever gains a mutating path.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:

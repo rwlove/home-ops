@@ -303,9 +303,9 @@ Worker nodes attach to **iot** and **sec** VLANs via Multus for direct camera an
 | **windmill-mcp** | Aggregated Windmill workspace tools (script run, flow trigger) |
 | **ghidra-mcp** | Headless Ghidra + GhidraMCP 2.0 reverse-engineering tools |
 | **notify-mcp** | Outbound notification fan-out (email) for agents + crons |
-| **litellm-mcp** | Read-mostly LiteLLM proxy inspection (models, router/fallback config, per-model health) + small test completions; laptop only |
+| **litellm-mcp** | Read-mostly LiteLLM proxy inspection (models, router/fallback config, per-model health) + small test completions; listed in the laptop virtual server and the unscoped catalog |
 
-The balance of the 38 registered servers are **per-domain concierge
+The balance of the 39 registered servers are **per-domain concierge
 backends** (health, vehicles, food, wardrobe, finance, property,
 insurance, music, …) that back the kagent persona fleet — same
 Authelia-gated gateway, omitted here for brevity.

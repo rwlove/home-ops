@@ -12,9 +12,9 @@ spec:
   # all backends; a client fed the full set only reliably surfaces a subset, so
   # less-used families silently fail to register. This VS scopes the laptop's
   # gateway connection to the concierge + ops + core families it actually uses
-  # (~570 tools), excluding the large omada family. No laptop session reaches
-  # omada over MCP (every laptop connection sends this header); network-operator
-  # uses the Omada OpenAPI over Bash instead. The four read-only NetBox tools ARE
+  # (~595 tools). Of the large omada family, only six read-only tools are listed
+  # (no WLAN/SSID reads, no writes); anything beyond them goes through the Omada
+  # OpenAPI over Bash. The four read-only NetBox tools ARE
   # included so the laptop network/infra personas can read DCIM/IPAM. Cilium's
   # 3 command-tools ARE included (Robert-directed 2026-11-15) for the laptop network-operator — this
   # surface is human-gated, so the mutating cilium_call_cilium is safe. The default
@@ -515,6 +515,16 @@ spec:
     # desktop/gitops-audit) mails its weekly report through this. The relay is
     # recipient-locked to Robert, so the tool cannot address anyone else.
     - notify_notify_rob
+    # omada-mcp (backend runs OMADA_TOOL_CATEGORIES=all:r) — controller health,
+    # device, WAN and threat reads for the laptop network-operator
+    # (Robert-approved 2026-12-12). No WLAN/SSID read is listed: those payloads
+    # carry Wi-Fi PSKs. No write tool is exposed.
+    - omada_getControllerStatus
+    - omada_getGlobalDashboardOverview
+    - omada_getRogueAps
+    - omada_getThreatList
+    - omada_getWanHealthDetail
+    - omada_listDevices
     - paperless_bulk_edit_correspondents
     - paperless_bulk_edit_custom_fields
     - paperless_bulk_edit_document_types

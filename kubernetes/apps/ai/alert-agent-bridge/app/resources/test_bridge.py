@@ -463,6 +463,18 @@ class SendGates(unittest.TestCase):
         reply = "LokiRequestLatency: push p99 3.6s. Next step: check Ceph."
         self.assertEqual(handle(LOKI_PAYLOAD, reply, RecheckProm())[0][1], reply)
 
+    def test_agent_run_failure_sends_nothing(self):
+        # 2026-12-12: a context overflow came back as this text and was mailed.
+        reply = ("agent run failed: OpenAI chat completion request failed: "
+                 "OpenAI API error: 400 Bad Request")
+        self.assertEqual(handle(LOKI_PAYLOAD, reply, RecheckProm()), [])
+        self.assertEqual(handle(LOKI_PAYLOAD, "\n  Agent Run Failed: timeout", RecheckProm()), [])
+
+    def test_reply_discussing_a_400_is_still_sent(self):
+        reply = ("VERDICT: ACTIONABLE\nLokiRequestLatency: pushes fail with 400 Bad Request; "
+                 "agent run failed: appears in the client log. Next step: check limits.")
+        self.assertEqual(len(handle(LOKI_PAYLOAD, reply, RecheckProm())), 1)
+
     def test_ext_resource_flag_outranks_a_noise_verdict(self):
         body = run_handle("VERDICT: NOISE\n" + MISS_REPLY, FakeProm())[0][0][1]
         self.assertIn("INCOMPLETE DIAGNOSIS", body)

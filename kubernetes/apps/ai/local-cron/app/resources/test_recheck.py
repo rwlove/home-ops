@@ -327,6 +327,100 @@ class Main(unittest.TestCase):
         self.assertIn("TRANSIENT ITEMS", calls[0][0])
 
 
+
+# 2026-12-12 06:45 ET network sweep (keys invented): the agent wrote each claim
+# twice. The verifiers dropped the PROBLEM copies; the RECHECK copies were
+# re-asked and mailed at 07:01. Both claims were false (CT/NAT pressure 10%,
+# zero insertion drops; every node >= 12 received routes over 6h).
+NET_1212 = (
+    "PROBLEM:\n"
+    "- Cilium flow table at 65,535/65,535 per node — confirm whether "
+    "bpf-map-dynamic-size-ratio governs the cap.\n"
+    "- worker7 BGP peer received 0 routes from the gateway.\n"
+    "RECHECK:\n"
+    "- [cilium/flow-table] Cilium flow table utilization — monitor if it "
+    "stabilizes after capacity is adjusted.\n"
+    "- [bgp/worker7/routes] worker7 BGP received routes — check if routes "
+    "start populating within hours.")
+NODES = ["master1", "master2", "master3", "worker1", "worker2", "worker3",
+         "worker4", "worker5", "worker6", "worker7", "spark"]
+
+
+def run_net(reply_2, worker7_routes=14.0, pressure=0.1):
+    def maps(_url, expr):
+        return [pressure] if "pressure" in expr else [0.0]
+
+    def routes(_url, _expr):
+        return [({"node": n + ".example.test"},
+                 worker7_routes if n == "worker7" else 14.0) for n in NODES]
+
+    env = {"CILIUM_VERIFY_FLOWS": "true", "CILIUM_VERIFY_BGP_ROUTES": "true"}
+    with mock.patch.object(triage_run.cilium_verify, "_query", side_effect=maps), \
+            mock.patch.object(triage_run.cilium_verify, "_query_series",
+                              side_effect=routes), \
+            mock.patch.dict(os.environ, env):
+        return run_main([NET_1212, reply_2], prom={"unused": []})
+
+
+class RecheckGatedBeforeWait(unittest.TestCase):
+    def test_1212_disproved_items_not_rechecked_or_mailed(self):
+        _, mail, calls, logs, slp, store = run_net(
+            "[cilium/flow-table] STILL PRESENT\n[bgp/worker7/routes] STILL PRESENT")
+        mail.assert_not_called()
+        slp.assert_not_called()
+        self.assertEqual(len(calls), 1)            # no re-check agent call
+        self.assertEqual(events(store, "flagged"), [])
+        self.assertIn("recheck: dropped 2 RECHECK item(s) before the wait — "
+                      "contradicted by cilium-verify", logs)
+        self.assertFalse(any("cilium/flow-table" in m or "bgp/worker7" in m
+                             for m in logs))
+        self.assertIn("TRIAGE_RESULT=allclear agent=test", logs)
+
+    def test_real_zero_routes_still_rechecked_and_mailed(self):
+        _, mail, calls, _, slp, _ = run_net(
+            "[bgp/worker7/routes] STILL PRESENT", worker7_routes=0.0)
+        slp.assert_called_once_with(900)
+        self.assertIn("[bgp/worker7/routes]", calls[1][0])
+        self.assertNotIn("[cilium/flow-table]", calls[1][0])
+        body = mail.call_args[0][1]
+        self.assertIn("worker7 BGP received 0 routes", body.replace("peer ", ""))
+        self.assertNotIn("flow table", body)
+
+    def test_real_map_pressure_keeps_flow_items(self):
+        _, mail, calls, _, slp, _ = run_net(
+            "[cilium/flow-table] STILL PRESENT", pressure=0.95)
+        slp.assert_called_once()
+        self.assertIn("[cilium/flow-table]", calls[1][0])
+        self.assertIn("flow table", mail.call_args[0][1])
+
+    def test_only_cilium_verifiers_run_before_wait(self):
+        # Instant-state gates (pending alerts, HA entity state) and the
+        # length floor stay after the wait: a short or flapping item must
+        # still be re-checked (warden 2026-12-12).
+        items = [recheck._item("[demo/deploy/a/rollout] OOMKilled")]
+        env = {"CILIUM_VERIFY_FLOWS": "true", "CILIUM_VERIFY_BGP_ROUTES": "true",
+               "OBS_VERIFY": "true", "HA_VERIFY": "true"}
+        with mock.patch.object(triage_run, "gate_body",
+                               side_effect=AssertionError("full gate ran")), \
+                mock.patch.object(triage_run.cilium_verify, "_query",
+                                  return_value=[0.0]), \
+                mock.patch.dict(os.environ, env):
+            self.assertEqual(triage_run.gate_recheck_items(items), items)
+
+    def test_verifiers_off_is_noop(self):
+        items = [recheck._item("[cilium/flow-table] Cilium flow table "
+                               "utilization — monitor it.")]
+        with mock.patch.dict(os.environ, {"CILIUM_VERIFY_FLOWS": "",
+                                          "CILIUM_VERIFY_BGP_ROUTES": ""}):
+            self.assertEqual(triage_run.gate_recheck_items(items), items)
+
+    def test_unrelated_recheck_item_unaffected(self):
+        _, mail, calls, _, slp, _ = run_main(
+            ["RECHECK:\n" + TRANSIENT, "[demo/deploy/app-b/rollout] STILL PRESENT"])
+        slp.assert_called_once()
+        self.assertIn("Deployment app-b", mail.call_args[0][1])
+
+
 HA_LAMP = "light.demo_lamp"
 
 

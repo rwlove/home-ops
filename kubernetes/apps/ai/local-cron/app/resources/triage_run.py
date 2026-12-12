@@ -466,6 +466,18 @@ RETRY_PREFACE = (
 )
 
 
+# Prepended on the single re-ask after a probable overflow (a bare 400; see
+# a2a_client.is_probable_overflow). The re-ask is a fresh Session, so it starts
+# from an empty context; this keeps it from repeating the oversized call.
+OVERFLOW_PREFACE = (
+    "NOTE: an earlier attempt this run was aborted because one tool response was "
+    "too large for your context window. Do NOT list resources across all "
+    "namespaces, do NOT request json/yaml output for listings, and aggregate "
+    "every PromQL query (count by / topk). Query one namespace or one named "
+    "object at a time.\n\n"
+)
+
+
 def log(m):
     print(m, flush=True)
 
@@ -772,6 +784,7 @@ def main():
     # see the kagent-triage LogQL rules; empty/malformed stay log-only.
     result = None
     drift_retry_used = False
+    overflow_retry_used = False
     mail_body = None    # gated PROBLEM body (recheck off), or recheck's output
     rc_items = []       # items to re-check: PROBLEM (recheck on) + RECHECK
     sweep_at = None     # when the productive sweep started, for the HA re-check
@@ -782,7 +795,10 @@ def main():
         % (AGENT, per_call, backend_window))
     while True:
         prompt = prompt_retry if drift_retry_used else prompt_first
-        mid = "triage-cron-retry" if drift_retry_used else "triage-cron"
+        if overflow_retry_used and not drift_retry_used:
+            prompt = OVERFLOW_PREFACE + prompt_first
+        mid = ("triage-cron-retry" if (drift_retry_used or overflow_retry_used)
+               else "triage-cron")
         sweep_at = datetime.datetime.now(datetime.timezone.utc)
         text, state, turn = a2a_client.call_agent_detail(
             AGENT_URL, AGENT, prompt, budget=per_call, message_id=mid)
@@ -793,11 +809,26 @@ def main():
         # it `error` would page KagentTriageGpuUnavailable / KubeJobFailed with the
         # wrong cause. Its own result; sustained overflow alerts on its own rule
         # (KagentTriageContextOverflow, observability/loki/app/configmap.yaml).
+        #
+        # A bare 400 (a2a_client.is_probable_overflow) is the same failure with the
+        # overflow text stripped by kagent. A fresh Session usually picks narrower
+        # calls, so that weaker signal gets ONE re-ask with OVERFLOW_PREFACE before
+        # it is reported as overflow (2026-12-12: 3 of 4 such re-asks recovered).
         if a2a_client.is_context_overflow(text, state):
             result = "overflow"
             log("context window exceeded (state=%s) — the sweep outgrew the model's "
                 "window; not requeuing or re-asking (same prompt overflows again)"
                 % state)
+            break
+        if a2a_client.is_probable_overflow(text, state):
+            if not overflow_retry_used and not drift_retry_used:
+                overflow_retry_used = True
+                log("bare 400 from the model call (state=%s) — probable context "
+                    "overflow; re-asking once with the bounded-output preface" % state)
+                continue
+            result = "overflow"
+            log("bare 400 from the model call again (state=%s) — reporting as "
+                "context overflow; not requeuing" % state)
             break
 
         # Missing GPU / unreachable model backend → requeue: wait and retry the same
@@ -888,7 +919,7 @@ def main():
             break  # productive — done
         # Unproductive but the backend WAS reachable (adherence miss, not a GPU
         # outage): re-ask ONCE with a corrective preface, then give up silently.
-        if not drift_retry_used:
+        if not drift_retry_used and not overflow_retry_used:
             drift_retry_used = True
             log("unproductive (%s), backend reachable — re-asking once with corrective preface" % result)
             continue

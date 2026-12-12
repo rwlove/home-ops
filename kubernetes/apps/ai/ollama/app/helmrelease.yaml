@@ -148,6 +148,21 @@ spec:
               # CLIP starts spilling to CPU, this is the first thing to
               # reconsider.
               #
+              # 2026-12-12 re-check: the coder no longer holds a slot. Nothing
+              # has requested qwen2.5-coder:7b in 14 days (opencode's
+              # small_model moved to qwen2.5:7b), so the live warm set is
+              # (`ollama ps`):
+              #   qwen2.5:7b    4.9 GB   HA voice/ai_task, Open WebUI tasks,
+              #                          wardrowbe text, khoj, litellm fast +
+              #                          strong-fallback, opencode small_model
+              #   qwen2.5vl:3b  2.9 GB   Frigate GenAI, wardrowbe vision
+              #   bge-m3        0.7 GB   paperless embeddings
+              # Same footprint class as the measured set above. HA's Ollama
+              # integration sends keep_alive=-1, so qwen2.5:7b stays loaded
+              # past this 30m default; that is wanted (a cold load took ~44 s on
+              # a voice request). P40 total 16.7 of 24 GiB with whisper,
+              # immich-ml and pet-tagger resident.
+              #
               # Heavy coding still routes to the Spark vLLM driver.
               OLLAMA_MAX_LOADED_MODELS: 3
 

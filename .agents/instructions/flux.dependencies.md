@@ -33,6 +33,22 @@ for every dependent whenever it's unhealthy. For example, ~27 apps depend on
 Authelia; a hard edge would block all of them from receiving any update
 during an Authelia incident.
 
+### Exception: per-app CNPG `Cluster` Kustomizations
+
+Each per-app database Kustomization in
+`kubernetes/apps/databases/cloudnative-pg/ks.yaml` runs `wait: true` with a
+`healthCheckExprs` entry that waits for `Cluster in healthy state`. This is
+deliberate (kept by decision on 2026-12-12), not drift. Don't flag it or flip it.
+
+- **Small blast radius.** Each cluster serves only its own app: at most 2
+  dependents (measured 2026-12-12). The freeze reaches only an app that can't
+  work without its database anyway. That is the opposite of Authelia's fan-out.
+- **It stops a bad rollout.** An app upgrade that migrates the schema
+  doesn't roll out against a database that is degraded or still bootstrapping.
+
+The exception covers only a database that serves **one app**. A database that
+several unrelated apps share stays `wait: false`, as the rule above says.
+
 ## Always explicit
 
 - `wait`: always set (`false` unless the rule above applies).

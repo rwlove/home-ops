@@ -6,7 +6,10 @@ the backend that owns it yet, and imports what it can prove. It is a
 deterministic CronJob in the zero-Anthropic-token lane: a local model does the
 extraction and Python code does every check.
 
-It ships **suspended** with **`DRY_RUN=true`**.
+It runs daily at 06:30 ET with **`DRY_RUN=true`**: it emails what it would import
+and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
+2-week dry-run trial; turning writes on is step 2 of
+[Enabling writes](#enabling-writes).
 
 ## How a run works
 

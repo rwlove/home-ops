@@ -38,7 +38,7 @@ Last updated: 2026-08-29
 > case today), build it on a **dedicated Istio Gateway**, preload the
 > wasm image into ZOT and pin by digest, and never attach it to the Envoy
 > serving `mcp`/`mcps`. For unattended agents, prefer the network-layer
-> answer that `.agents/instructions/claude-runner-routing.md` already
+> answer that `.agents/instructions/automation-routing.md` already
 > prescribes: a read-only-only surface + scoped RBAC, no mutating broker
 > egress. The design below is retained for historical context only.
 

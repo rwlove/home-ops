@@ -4,7 +4,7 @@ reference the MCP broker.
 
 Per HOMELAB-SPEC's no-per-tool-authz guardrail and the mcp-platform
 persona charter: claude-runner (the self-hosted, unattended CI-runner
-execution lane -- see .agents/instructions/claude-runner-routing.md) must
+execution lane, retired -- see .agents/instructions/automation-routing.md) must
 NEVER touch the Kuadrant mcp-gateway broker. The broker has no per-tool
 authz -- reachability there is the full mutating surface of every
 federated backend -- and an unattended loop is exactly the context where
@@ -15,7 +15,7 @@ This is a NEGATIVE check, not a live probe, and it is deliberately scoped
 to *paths* named claude-runner (a directory or filename component),
 NOT to any file that merely mentions the word in prose. Several existing
 files document this exact guardrail in a comment ("never the mcp-gateway
-broker (unattended-loop rule, claude-runner-routing.md)") -- scanning
+broker (unattended-loop rule, automation-routing.md)") -- scanning
 file *content* for both markers flags that documentation as a violation,
 which is backwards. Scoping to the path means: no claude-runner app dir
 exists today, so this check is a true no-op forward guard -- it starts

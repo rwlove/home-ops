@@ -101,7 +101,10 @@ spec:
                 # "N days past" replace-date figure is rewritten. A "pending
                 # reboot" claim node_reboot_required disproves is dropped (or
                 # rewritten to the real kernel drift), and kernel drift is
-                # judged only across the CentOS nodes (node_uname_info).
+                # judged only across the CentOS nodes (node_uname_info). A node-
+                # condition claim ("MemoryPressure=true" on named nodes, ranges or
+                # "all nodes") is dropped when kube_node_status_condition shows
+                # that status never held on any named node in the window.
                 # Any failure passes the body through.
                 - name: INFRA_VERIFY
                   value: "true"
@@ -159,7 +162,11 @@ spec:
                     drift: compare only the CentOS Kubernetes nodes (masters and
                     workers) with each other, never beast, brain, security-storage
                     or the Ubuntu spark node. Also uptime outliers and node
-                    conditions. Triage the notable
+                    conditions: read conditions only from Prometheus
+                    kube_node_status_condition{status="true"} (a non-Ready
+                    condition is a finding only when that series is 1 for it;
+                    never fetch whole node objects, they overflow your context).
+                    Triage the notable
                     ones: for each, say whether it is a real condition or a known
                     benign artifact (an SNMP exporter gap is NOT a device outage --
                     corroborate with a second signal), the likely cause, and the

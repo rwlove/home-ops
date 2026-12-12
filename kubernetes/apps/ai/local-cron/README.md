@@ -75,7 +75,14 @@ persona):
   `playbooks/node-gpu-kernel.yaml`), and the reboot proposal after it goes too.
   Kernel/OS drift claims are compared only across the CentOS nodes:
   drift naming only beast, brain, security-storage or spark is dropped, and a
-  claim about a node that runs the fleet kernel is contradicted. Tests:
+  claim about a node that runs the fleet kernel is contradicted. A node-condition
+  claim (`MemoryPressure=true`, `NvmeControllerFault=true`, `Ready=False`, ...)
+  naming nodes directly, as a range (`master1-3`) or as "all nodes" is checked
+  against `kube_node_status_condition` over the window and dropped, with its fix
+  chunk, when that status never held on any named node; an unknown node, an
+  unexported condition or a conditional sentence is kept. The prompt reads
+  conditions from that series rather than full node objects, whose JSON
+  overflowed the model's context on the re-check (2026-12-12). Tests:
   `cd resources && PYTHONPATH=. python3 -m unittest test_infra_verify`.
 - `cypher-posture-digest` — weekly (Mon 07:30 ET) problems-only security
   posture digest from the read-only `cypher` agent: certificates expiring in

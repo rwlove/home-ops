@@ -89,15 +89,21 @@ It ships **suspended** with **`DRY_RUN=true`**.
     extracted, including a row OCR wrapped onto two lines. A dropped row
     rejects the whole document. A row is a test name (letters, digits
     allowed: `25-OH Vitamin D`, `eGFR`, `BUN/Creatinine Ratio`), then a
-    numeric or qualitative value (`Reactive`, `Positive`, `Not Detected`),
-    then only column tokens: flag, units, range and site code, in either
-    order. A numeric value needs at least one column after it; a qualitative
-    value needs none. Extra numbers after the value count only as a
-    previous-result column, with its date, under a header that has one.
-    Lines that only look like rows are not: an interpretation line whose
-    value is a label (`Optimal: 70 - 99`), the low end of a spaced range, a
-    line of ranges (an age table), a risk table under a result
-    (`2X Avg.Risk 9.6 7.1`), and prose such as a page footer.
+    numeric or qualitative value (`Reactive`, `Positive`, `Not Detected`,
+    or a urinalysis colour/clarity word such as `Yellow`, `Amber`, `Clear`,
+    `Cloudy`, `Hazy`, `Turbid`), then only column tokens: flag, units, range
+    (including `Not Estab.`) and site code, in either order. A flag glued to
+    the value (`6.1*`) reads as value then flag. A numeric value needs at
+    least one column after it; a qualitative value needs none. Extra numbers
+    after the value count only as a previous-result column, with its date,
+    under a header that has one. Lines that only look like rows are not: an
+    interpretation line whose value is a label (`Optimal: 70 - 99`) or whose
+    "name" is only interpretation words (`Desirable <200 mg/dL`,
+    `Borderline High 200-239`), a header fragment (`Result Negative`), the
+    low end of a spaced range, a line of ranges (an age table), a risk table
+    under a result (`2X Avg.Risk 9.6 7.1`), a line ending in a phone number
+    (`800-555-0100`, `(800) 555-0100`, `Phone 800 555-0100`), and prose such
+    as a page footer.
   - **One result per line.** A line under a results header that holds two
     complete rows side by side (`WBC 5.2 x10E3/uL 3.4-10.8 RBC 4.50 ...`)
     makes the document **needs-manual** before any model call, because each
@@ -110,17 +116,22 @@ It ships **suspended** with **`DRY_RUN=true`**.
   `Patient Name ... DOB` header plus the line of values under it. A line that
   starts with the name and carries `DOB:` also counts. The date must be a whole
   token (`1/2/80` does not match inside `11/2/80`). Text after a role label
-  (guarantor, subscriber, insured, responsible party, policy holder,
-  parent/guardian, ordering/referring physician, provider) is never part of a
-  patient block. A Patient or Name label that names somebody else, or a
-  different full date right after a DOB label, rejects the document. So a
-  document that names the patient only as guarantor or subscriber does not
-  pass.
+  (guarantor, subscriber, insured, responsible party, policy holder, account
+  holder, owner, client, member, bill to, parent/guardian, mother/father,
+  spouse, emergency contact, ordering/referring physician, provider) is never
+  part of a patient block. A Patient, Pt (`Pt Name`, `Pt:`) or Name label that
+  names somebody else, or a different full date within 20 characters after a
+  DOB label (`DOB/Age: 05/06/1990 (36)`), rejects the document. So a document
+  that names the patient only as guarantor, account holder or pet owner does
+  not pass.
 - **Unfinalized reports are never imported.** OCR that marks the report
-  PRELIMINARY, CORRECTED, AMENDED or PARTIAL is **needs-manual**. The word
-  counts only where a status is printed: alone at a line start, as a stamp at
-  a line end, before "report" or "result", after "status", or in "has been
-  corrected". Test names that contain it (PARTIAL THROMBOPLASTIN TIME,
+  PRELIMINARY, CORRECTED, AMENDED, PARTIAL, INCOMPLETE or PENDING is
+  **needs-manual**. The word counts only where a status is printed: alone at a
+  line start, as a stamp at a line end, before "report" or "result", after
+  "status" (`Specimen Status: Incomplete`, `Status: In Progress`), in "has
+  been corrected" / "were corrected", or "previously reported". A result
+  that reads `Pending` (last on its line, or in a column after a wide gap)
+  counts too. Test names that contain the word (PARTIAL THROMBOPLASTIN TIME,
   CALCIUM, CORRECTED, PARTIAL PRESSURE OF CO2) do not count.
 - **Forms are never interpreted.** Checkbox glyphs, `[ ]` / `[x]` boxes, or a
   run of yes/no options mark the document as a form. A form's OCR lists every
@@ -150,7 +161,8 @@ It ships **suspended** with **`DRY_RUN=true`**.
 ceph-block, 1Gi) maps a doc id to one sha256 over `intake.py`, the run
 configuration and the OCR text, and to the terminal outcome. The configuration
 part covers the patient gate values, `PATIENT_ID`, the filter id lists,
-`LLM_MODEL` and `LLM_EXPECTED_MODEL`; only its hash is stored. The file holds
+`COMPLETE_ORDERED_PLACEHOLDERS`, `LLM_MODEL` and `LLM_EXPECTED_MODEL`; only
+its hash is stored. The file holds
 doc ids, digests, fixed reason strings and the consecutive-deferred counter,
 never document content or a patient value.
 
@@ -158,9 +170,10 @@ never document content or a patient value.
   new release of `intake.py` or a changed configuration re-extracts.
 - Would-import, imported and deferred outcomes are never cached.
 - A rejection that came from the model (a reply that is not valid JSON, a
-  schema failure or a verify-gate failure) is retried on later runs and
-  cached only once it has repeated on 3 runs. A model classification
-  (out-of-scope, needs-manual) is cached at once.
+  schema failure or a verify-gate failure), and a model answer that the
+  document is not a medical record (out-of-scope), are retried on later runs
+  and cached only once they have repeated on 3 runs. A model needs-manual
+  classification (an order, another record kind) is cached at once.
 - `--force-doc` bypasses the cache.
 - Deleting `/state/state.json` re-evaluates every document on the next run. A
   missing or corrupt file starts empty, so losing the PVC costs one
@@ -176,7 +189,7 @@ never document content or a patient value.
 | `needs-manual` | Real content the importer will not automate, such as a form, a non-lab source, a manual-only type, an unfinalized report, two results on one OCR line, a duplicate that differs, or an earlier partial write. |
 | `needs-triage` | Paperless metadata is missing (no type, or an unknown correspondent). |
 | `rejected` | Extraction failed verification, the patient gate failed, or the model rejected or garbled the request. |
-| `out-of-scope` | The model classified it as not a record (for example a plan booklet or a prep sheet). |
+| `out-of-scope` | The model classified it as not a record (for example a plan booklet or a prep sheet). Such a document has already passed the lab-correspondent check, so it is emailed like the attention outcomes. |
 | `deferred` | Over a per-run cap or the time budget, or the model was unavailable or answered from a fallback. It is retried next run. |
 | `unowned` | Typed, but no handler claims it (counted only). |
 | `error` | A write or read-back failed. The Job exits non-zero. |
@@ -226,7 +239,7 @@ unit tests go in `test_intake.py`; CI runs them in the shipped Python image
 | `TIME_BUDGET_S` | `3000` | No new extraction starts once less than `LLM_TIMEOUT` + 60 s of the budget is left. Keep it below `activeDeadlineSeconds` (3600). |
 | `STATE_PATH` | unset (no cache) | Result cache file. The CronJob sets `/state/state.json`. |
 | `MAX_DEFERRED_RUNS` | `3` | Consecutive model-unavailable runs before the Job exits non-zero. `0` disables. |
-| `REPORT_NEW_HOURS` | `26` | Rejected / needs-manual / needs-triage items are emailed only for documents added within this window, so they are not repeated daily. |
+| `REPORT_NEW_HOURS` | `26` | Rejected / needs-manual / needs-triage items, and a model out-of-scope answer, are emailed only for documents added within this window, so they are not repeated daily. |
 | `MAX_OCR_CHARS` | `60000` | Larger OCR text is needs-manual. |
 | `LLM_URL` / `LLM_MODEL` / `LLM_TIMEOUT` | — / `strong` / `600` | Local model endpoint. |
 | `LLM_EXPECTED_MODEL` | `qwen3.6-35b-a3b` | The model that must have served the reply. Empty disables the check. |

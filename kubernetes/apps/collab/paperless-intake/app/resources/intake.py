@@ -51,11 +51,11 @@ Safety rails (no-fabrication prime directive):
     is just value [flag] [units] [range]. Column-wise OCR (names in one block,
     values in another) is rejected, and so is any numeric result row the
     extraction left out. Any failure rejects the WHOLE document.
-  * Patient gate: our name AND DOB must each sit next to a Patient / Name /
-    DOB label (DOB matched as a whole token), and no patient label may name
-    someone else. Preliminary / corrected / amended / partial reports, and a
-    duplicate panel whose values differ from the stored record, are
-    needs-manual.
+  * Patient gate: our name AND DOB must each sit next to a Patient / Pt /
+    Name / DOB label (DOB matched as a whole token), and no patient label may
+    name someone else. Preliminary / corrected / amended / partial /
+    incomplete / pending reports, and a duplicate panel whose values differ
+    from the stored record, are needs-manual.
   * Only the expected primary model may answer: a reply served by a fallback
     leg, a connection error, timeout or 5xx stops the run (deferred). A 4xx or
     an unparseable reply rejects just that document.
@@ -65,8 +65,10 @@ Safety rails (no-fabrication prime directive):
     record carrying this job's Source note without the Paperless link is
     reported needs-manual on every run until a human resolves it.
   * Terminal outcomes (rejected, duplicate, out-of-scope, needs-manual) are
-    cached by doc id + sha256(code + OCR) in STATE_PATH so an unchanged
-    document is not re-extracted daily. The cache holds no document content.
+    cached by doc id + sha256(code, config hash, OCR) in STATE_PATH so an
+    unchanged document is not re-extracted daily. A model rejection or a
+    model "not a medical record" answer is cached only after MODEL_RETRIES
+    runs agree. The cache holds no document content.
   * TIME_BUDGET_S: no new extraction starts once less than LLM_TIMEOUT + 60 s
     of the budget is left (keep it under activeDeadlineSeconds). Dry run
     reports every would-import; MAX_DOCS_PER_RUN still bounds extractions.
@@ -309,8 +311,31 @@ _RANGE_TOKEN = re.compile(r"^\d[\d.,]*[-‐-–]\d[\d.,]*$")   # 70-99 as one to
 # is a unit, and a flag token is never read as a site code.
 _SITE_CODE = re.compile(r"^(?:0\d|(?!IU$)[A-Z]{2}[A-Z0-9]?)$")
 # Qualitative result words. "not"/"non" only ever lead a two-word value.
+# Urinalysis colour and clarity rows ("Color Yellow Yellow", "Appearance
+# Clear Clear") are descriptive results too.
+_DESCRIPTIVE_WORDS = ("yellow", "amber", "straw", "colorless", "clear", "cloudy", "hazy",
+                      "turbid")
 _QUAL_WORDS = frozenset(("positive", "negative", "reactive", "nonreactive", "non-reactive",
-                         "detected", "equivocal", "indeterminate", "borderline", "not", "non"))
+                         "detected", "equivocal", "indeterminate", "borderline", "not", "non")
+                        + _DESCRIPTIVE_WORDS)
+# A value printed with its flag glued on ("6.1*"): read as value then "*".
+_STARRED = re.compile(r"^([<>]?=?\d+(?:[.,]\d+)*)\*$")
+# "Not Estab." printed in the reference-range column.
+_NOT_ESTAB = "Not Estab."
+# A "name" made only of these words is an interpretation line under a result
+# ("Desirable <200 mg/dL", "Very High >=240") or a header fragment ("Result
+# Negative"), not a test.
+_NOT_TEST_WORDS = frozenset((
+    "desirable", "optimal", "near", "above", "below", "borderline", "high", "very", "low",
+    "normal", "ideal", "acceptable", "deficient", "deficiency", "insufficient",
+    "insufficiency", "sufficient", "toxic", "toxicity", "risk", "average", "moderate",
+    "elevated", "result", "results", "value", "test", "tests", "reference", "range",
+    "interval", "flag", "units", "comment", "comments", "status", "final", "note"))
+# A page footer ending in a phone number: "800-555-0100", "(800) 555-0100",
+# or "Phone 800 555-0100". Never a result row.
+_PHONE_END = re.compile(
+    r"(?:\b\d{3}[-.]\d{3}[-.]\d{4}|\(\d{3}\)\s?\d{3}[-.]\d{4}"
+    r"|\b(?:phone|tel|telephone|fax|call|ph)\b.*\b\d{3}[-.\s]\d{4})\s*$", re.I)
 _UNIT_WORDS = frozenset(("fl", "pg", "sec", "seconds", "mm", "mmhg", "iu", "units", "ratio"))
 _NUM_RE = r"\d+(?:[.,]\d+)*"
 # A whole printed reference range: "70-99", "65 - 99", "-2.0-2.0", "<1.0", ">=60",
@@ -318,7 +343,8 @@ _NUM_RE = r"\d+(?:[.,]\d+)*"
 _RANGE_GRAMMAR = re.compile(
     rf"[-−]?{_NUM_RE}\s?[-‐-–]\s?[-−]?{_NUM_RE}"
     rf"|(?:[<>≤≥]=?|[<>]\s?or\s?=)\s?{_NUM_RE}"
-    r"|negative|non[- ]?reactive|not detected|none detected|normal|not estab\.?",
+    r"|negative|non[- ]?reactive|not detected|none detected|normal|not estab\.?"
+    r"|" + "|".join(_DESCRIPTIVE_WORDS),
     re.IGNORECASE)
 
 
@@ -343,6 +369,30 @@ def parse_header(line: str) -> TableHeader | None:
 
 def is_flag_token(tok: str) -> bool:
     return tok.casefold() in _FLAG_STATUS
+
+
+def row_tokens(text: str) -> list[str]:
+    """Whitespace tokens of a row, with a flag glued to the value split off
+    ("6.1*" -> "6.1", "*")."""
+    out = []
+    for t in text.split():
+        m = _STARRED.match(t)
+        out += [m.group(1), "*"] if m else [t]
+    return out
+
+
+def _merge_not_estab(toks: list[str]) -> list[str]:
+    """One token for a "Not Estab." reference column."""
+    out, k = [], 0
+    while k < len(toks):
+        if (toks[k].casefold() == "not" and k + 1 < len(toks)
+                and toks[k + 1].casefold() in ("estab.", "estab")):
+            out.append(_NOT_ESTAB)
+            k += 2
+            continue
+        out.append(toks[k])
+        k += 1
+    return out
 
 
 def match_row(tokens: list[str], r: dict, hdr: TableHeader) -> str | None:
@@ -437,14 +487,14 @@ def locate_result(lines: list[str], headers: dict, r: dict,
         if hdr is None:
             why = "no results-table header above the row"
             continue
-        toks = rest.split()
+        toks = row_tokens(rest)
         miss = match_row(toks, r, hdr)
         if miss is None:
             return [i], ""
         why = miss
         bare = not toks or (len(toks) == 1 and _FOOTNOTE.match(toks[0]))
         if bare and i + 1 < len(lines):
-            nxt = lines[i + 1].split()
+            nxt = row_tokens(lines[i + 1])
             if not nxt or not _NUM_TOKEN.match(nxt[0]):
                 continue
             if _column_wise(lines, i, headers):
@@ -468,9 +518,9 @@ def _value_then_range(line: str) -> int | None:
     end = _RANGE_END.search(line)
     if not end:
         return None
-    head = line[:end.start()].split()
+    head = row_tokens(line[:end.start()])
     first = next((k for k, t in enumerate(head) if _NUM_TOKEN.match(t)), None)
-    if first is None or sum(1 for t in line.split()[first + 1:] if t.isalpha()) >= 3:
+    if first is None or sum(1 for t in row_tokens(line)[first + 1:] if t.isalpha()) >= 3:
         return None
     return first
 
@@ -488,6 +538,7 @@ def _column_token(tok: str) -> bool:
     """A token that can fill a column after the value: flag, previous result,
     date, units, range (or a piece of one), site code, qualitative word."""
     return bool(_NUM_TOKEN.match(tok) or _RANGE_TOKEN.match(tok) or tok in _SIGN_TOKENS
+                or tok == _NOT_ESTAB
                 or is_flag_token(tok) or _DATE_TOKEN.match(tok) or _SITE_CODE.match(tok)
                 or tok.casefold() in _QUAL_WORDS or _units_like(tok))
 
@@ -495,10 +546,18 @@ def _column_token(tok: str) -> bool:
 def _name_ok(toks: list[str]) -> bool:
     """Tokens that can form a test name: no date, no label or time (':'), and
     at least one word of 2+ letters that is not a flag or qualitative word
-    ("25-OH Vitamin D", "WBC" and "eGFR" qualify; "Negative" or "H" alone do not)."""
+    ("25-OH Vitamin D", "WBC" and "eGFR" qualify; "Negative" or "H" alone do not),
+    and not only interpretation or header words ("Desirable", "Result")."""
     return (bool(toks) and not any(_DATE_TOKEN.match(t) or ":" in t for t in toks)
+            and not _label_only(toks)
             and any(len(re.findall(r"[A-Za-z]", t)) >= 2 and not is_flag_token(t)
                     and t.casefold() not in _QUAL_WORDS for t in toks))
+
+
+def _label_only(toks: list[str]) -> bool:
+    """`toks` are only interpretation or header words (see _NOT_TEST_WORDS)."""
+    words = [t.strip(".,()").casefold() for t in toks]
+    return all(w in _NOT_TEST_WORDS for w in words if w)
 
 
 def _row_value_index(toks: list[str]) -> int | None:
@@ -527,10 +586,12 @@ def _is_result_row(line: str, hdr: TableHeader | None = None) -> bool:
     does not. Extra numbers or dates after the value count only as a
     previous-result column: under a header that has one, and with the
     previous result's date printed (so an interpretation table such as
-    "2X Avg.Risk 9.6 7.1" under a lipid result is not a row). At most one qualitative reference after the value. A value that
-    is the low end of a spaced range ("70 - 99") is not a value.
+    "2X Avg.Risk 9.6 7.1" under a lipid result is not a row). At most one
+    qualitative reference after the value. A value that is the low end of a
+    spaced range ("70 - 99") is not a value. A flag glued
+    to the value ("6.1*") and a "Not Estab." range column read as columns.
     """
-    toks = line.split()
+    toks = _merge_not_estab(row_tokens(line))
     v = _row_value_index(toks)
     if v is None:
         return False
@@ -576,7 +637,7 @@ def two_up_lines(lines: list[str], headers: dict) -> list[int]:
         if i in headers:
             hdr = headers[i]
             continue
-        toks = ln.split()
+        toks = _merge_not_estab(row_tokens(ln))
         v = _row_value_index(toks) if hdr else None
         if v is None:
             continue
@@ -615,8 +676,8 @@ def result_row_lines(lines: list[str], headers: dict) -> list[int]:
             continue
         if hdr is None:
             continue
-        toks = ln.split()
-        if not toks:
+        toks = row_tokens(ln)
+        if not toks or _PHONE_END.search(ln):
             continue
         if _is_result_row(ln, hdr):
             out.append(i)
@@ -625,7 +686,7 @@ def result_row_lines(lines: list[str], headers: dict) -> list[int]:
             continue
         first = _value_then_range(ln)
         if first is not None:
-            if first >= 1:
+            if first >= 1 and not _label_only(row_tokens(ln)[:first]):
                 out.append(i)
             continue
         name = toks[:-1] if len(toks) > 1 and _FOOTNOTE.match(toks[-1]) else toks
@@ -674,16 +735,20 @@ def date_renderings(d: dt.date) -> list[str]:
 # somebody else's identity (the guarantor, the ordering physician ...), so it never
 # counts as the patient's name or DOB.
 _ROLE_LABEL = (r"\b(?:guarantor|subscriber|insured|responsible\s+party|policy\s*holder|parent"
-               r"|guardian|ordering|physician|provider|referring|doctor|spouse|emergency\s+contact)\b")
-_OWNER = re.compile(r"(?P<role>" + _ROLE_LABEL + r")|(?P<patient>\bpatient\b(?!['’]s))", re.I)
-_PATIENT_LABEL = re.compile(r"\b(?:patient|name|dob|d\.o\.b\.?|date of birth|birth\s?date|born)\b", re.I)
+               r"|guardian|ordering|physician|provider|referring|doctor|spouse|emergency\s+contact"
+               r"|account\s*holder|owner|client|member|bill(?:ed)?\s+to|mother|father)\b")
+# "Pt" counts as a patient label only as "Pt Name" / "Pt:" ("PT" is also a test).
+_PT = r"\bpt\.?(?=\s*(?:name\b|:))"
+_OWNER = re.compile(r"(?P<role>" + _ROLE_LABEL + r")|(?P<patient>\bpatient\b(?!['’]s)|" + _PT + ")",
+                    re.I)
+_PATIENT_LABEL = re.compile(r"\b(?:patient|pt(?=\.?\s*(?:name\b|:))|name|dob|d\.o\.b\.?|date of birth|birth\s?date|born)\b", re.I)
 _DOB_LABEL = re.compile(r"(?:\bdob|\bd\.o\.b\.?|\bdate of birth|\bbirth\s?date|\bborn)(?!\w)\s*[:#.-]?\s*", re.I)
 # A patient-name label. "patient:" counts anywhere on the line; a bare
 # "Patient" or "Name" only at the line start, and then only when a LAST, FIRST
 # name or a DOB label follows on the line ("Patient Report" is a heading).
 _NAME_LABEL = re.compile(
-    r"(?P<explicit>\bpatient(?:['’]?s)?\s+(?:(?:full|legal)\s+)?name\b|\bname\s+of\s+patient\b)"
-    r"|(?P<colon>\bpatient\s*:|^\W*name\s*:)"
+    r"(?P<explicit>\b(?:patient(?:['’]?s)?|pt\.?)\s+(?:(?:full|legal)\s+)?name\b|\bname\s+of\s+patient\b)"
+    r"|(?P<colon>\b(?:patient|pt\.?)\s*:|^\W*name\s*:)"
     r"|(?P<bare>^\W*(?:patient|name)\b)", re.I)
 _LAST_FIRST = re.compile(r"^\W*[a-z][a-z'’-]+\s*,\s*[a-z][a-z'’-]+", re.I)
 _VALUE_END = re.compile(r"(?:\bdob|\bd\.o\.b|\bdate of birth|\bbirth\s?date|\bborn|\bsex\b|\bgender\b"
@@ -696,6 +761,7 @@ _LABEL_ONLY = re.compile(
 _PRINTED_DATE = re.compile(
     r"(?<![\w/.-])(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}"
     r"|[a-z]{3,9}\.? \d{1,2},? \d{4}|\d{1,2}[ -][a-z]{3,9}[ -]\d{2,4})(?![\w/-]|\.\d)", re.I)
+_DOB_REACH = 20
 _HONORIFICS = frozenset(("mr", "mrs", "ms", "miss", "mx", "dr"))
 
 
@@ -724,13 +790,16 @@ def patient_gate(ocr: str, name: str, dob: str) -> list[str]:
     A patient block is a line with a Patient / Name / DOB label plus the
     patient label lines directly under it (at most 4 lines: a vertical
     "Patient ... / Date of Birth ..." layout), plus the value line under a
-    tabular header made only of labels ("Patient Name  DOB"). Text after a role label
-    (guarantor, subscriber, insured, responsible party, policy holder,
-    parent/guardian, ordering physician/provider ...) is not part of any block,
-    so a document where the patient is only the guarantor or subscriber fails.
-    A patient-name label ("Patient:", "Patient Name", or a bare "Patient" /
-    "Name" at a line start followed by LAST, FIRST) must name this patient, and
-    a full date printed right after a DOB label must be this patient's DOB.
+    tabular header made only of labels ("Patient Name  DOB"). Text after a
+    role label (guarantor, subscriber, insured, responsible party, policy
+    holder, account holder, owner, client, member, bill to, parent/guardian,
+    mother/father, spouse, ordering physician/provider ...) is not part of any
+    block, so a document where the patient is only the guarantor, account
+    holder or pet owner fails. A patient-name label ("Patient:", "Patient
+    Name", "Pt Name", "Pt:", or a bare "Patient" / "Name" at a line start
+    followed by LAST, FIRST) must name this patient, and the first full date
+    within _DOB_REACH characters after a DOB label ("DOB/Age: 01/02/1980")
+    must be this patient's DOB.
     Fails CLOSED when the patient identity is not configured.
     """
     if not name or not dob:
@@ -800,8 +869,9 @@ def patient_gate(ocr: str, name: str, dob: str) -> list[str]:
             if not names_patient(value):
                 other_person = True
         for m in _DOB_LABEL.finditer(ln):
-            dm = _PRINTED_DATE.match(ln, m.end())
-            if dm and not is_dob(dm.group(0)):
+            # The first full date within _DOB_REACH characters ("DOB/Age: 05/06/1990").
+            dm = _PRINTED_DATE.search(ln, m.end())
+            if dm and dm.start() - m.end() <= _DOB_REACH and not is_dob(dm.group(0)):
                 other_dob = True
         if header(i) and _DOB_LABEL.search(ln):
             dates = [x.group(0) for x in _PRINTED_DATE.finditer(lines[i + 1])]
@@ -1261,17 +1331,24 @@ _OWN_CITE = re.compile(r"Source: Paperless (\d{1,7}) .*\(imported by paperless-i
 # A result the lab has not finalized: a human decides what to import. The
 # status word counts only where a report status is printed: alone at a line
 # start ("PRELIMINARY", "CORRECTED 03/05/2025"), as a right-aligned stamp at a
-# line end, before "report"/"result", after "status", or in "has been
-# corrected". Test names that contain the word (CALCIUM, CORRECTED /
-# CORRECTED CALCIUM / PARTIAL PRESSURE OF CO2 / PARTIAL THROMBOPLASTIN TIME)
-# never count.
-_STATUS_WORD = r"(?:PRELIMINARY|CORRECTED|AMENDED|PARTIAL)"
+# line end, before "report"/"result", after "status" ("Specimen Status:
+# Incomplete"), in "has been / were corrected", or "previously reported". A
+# result that reads "Pending" (last on its line, or in a column after a 2+
+# space gap) counts too. Test names that contain the word (CALCIUM,
+# CORRECTED / CORRECTED CALCIUM / PARTIAL PRESSURE OF CO2 / PARTIAL
+# THROMBOPLASTIN TIME) never count.
+_STATUS_WORD = r"(?:PRELIMINARY|CORRECTED|AMENDED|PARTIAL|INCOMPLETE|PENDING)"
 _REPORT_STATUS = re.compile(
     r"(?m)^[^\w\n]*" + _STATUS_WORD + r"\b(?![ \t]*[A-Za-z(])"
     r"|(?<=[^\s,])[ \t]{2,}" + _STATUS_WORD + r"[ \t]*$"
-    r"|(?i:\b(?:preliminary|corrected|amended|partial)[ \t]+(?:report|results?)\b)"
-    r"|(?i:\bstatus[ \t]*[:-]?[ \t]*(?:preliminary|corrected|amended|partial)\b)"
-    r"|(?i:\b(?:has|have)[ \t]+been[ \t]+(?:corrected|amended)\b)")
+    r"|(?i:\b(?:preliminary|corrected|amended|partial|incomplete)[ \t]+(?:report|results?)\b)"
+    r"|(?i:\bstatus[ \t]*[:-]?[ \t]*"
+    r"(?:preliminary|corrected|amended|partial|incomplete|pending|in[ \t]+progress)\b)"
+    r"|(?i:\b(?:has|have)[ \t]+been[ \t]+(?:corrected|amended)\b)"
+    r"|(?i:\b(?:was|were|is|are)[ \t]+(?:corrected|amended)\b)"
+    r"|(?i:\bpreviously[ \t]+reported\b)"
+    r"|(?im:\bpending[ \t]*$)"
+    r"|(?i:(?<=\S)[ \t]{2,}pending\b)")
 
 _CITE = re.compile(r"paperless(?:://document/|\W{0,3}(?:doc(?:ument)?\W{0,3})?(?:id\W{0,3})?#?\s*)(\d{1,7})\b",
                    re.I)
@@ -1597,7 +1674,7 @@ PARTIAL_WRITE = "earlier partial write"
 # Settings that change what a terminal outcome would be. Only their hash is stored.
 _CONFIG_ENV = ("PATIENT_NAME", "PATIENT_DOB", "PATIENT_ID", "MEDICAL_DOC_TYPE_IDS",
                "MEDICAL_CORRESPONDENT_IDS", "MEDICAL_LAB_CORRESPONDENT_IDS",
-               "MEDICAL_MANUAL_DOC_TYPE_IDS")
+               "MEDICAL_MANUAL_DOC_TYPE_IDS", "COMPLETE_ORDERED_PLACEHOLDERS")
 
 
 def config_hash(env: dict, cfg: Config) -> str:
@@ -1622,8 +1699,9 @@ class ResultCache:
     model, filter ids) are unchanged: one sha256 over all three, so the file
     holds the hash only. Holds status and the short value-free reason, never
     document content. A model-originated rejection (unparseable reply, schema
-    or verify-gate failure) is cached only after it repeats on MODEL_RETRIES
-    runs; a model classification (out-of-scope, needs-manual) is cached at once. Fails open: an unreadable or unwritable
+    or verify-gate failure) or out-of-scope ("non_record") is cached only after
+    it repeats on MODEL_RETRIES runs; a model needs-manual (order, other) is
+    cached at once, because a person looks at it anyway. Fails open: an unreadable or unwritable
     file just means a fresh extraction. Deleting the file re-evaluates
     everything.
 
@@ -1633,6 +1711,7 @@ class ResultCache:
 
     TERMINAL = ("rejected", "duplicate", "out-of-scope", "needs-manual")
     MODEL_RETRIES = 3
+    RETRIED = ("rejected", "out-of-scope")   # model answers that may differ next run
     META = "_meta"
 
     def __init__(self, path: str, code_hash: str | None = None, config_hash: str = ""):
@@ -1664,7 +1743,7 @@ class ResultCache:
             return
         key = str(doc_id)
         if out.status in self.TERMINAL:
-            if out.model_originated and out.status == "rejected":
+            if out.model_originated and out.status in self.RETRIED:
                 prev = self.data.get(key)
                 n = (prev.get("attempts", 0) + 1
                      if isinstance(prev, dict) and prev.get("sha256") == digest else 1)
@@ -1823,9 +1902,11 @@ def render_email(outcomes: list[Outcome], docs_by_id: dict, cfg: Config,
     stopped by an unavailable model (or a fallback answer) always mails."""
     head = {"imported", "would-import", "error"}
     attention = {"rejected", "needs-manual", "needs-triage"}
+    # A model "non_record" answer is only reachable past the lab-correspondent
+    # precheck, so it is a lab document the model refused: a person checks it.
     show = [o for o in outcomes
             if o.status in head or o.reason == PARTIAL_WRITE
-            or (o.status in attention
+            or ((o.status in attention or (o.status == "out-of-scope" and o.model_originated))
                 and is_new(docs_by_id.get(o.doc_id, {}), now, cfg.report_new_hours))]
     model_down = [o for o in outcomes if o.reason == MODEL_UNAVAILABLE]
     if not show and not model_down:

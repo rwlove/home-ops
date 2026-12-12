@@ -487,6 +487,18 @@ class CompletenessAndFieldTest(unittest.TestCase):
         "digit-led name": ("25-OH Vitamin D 12 L",
                            dict(test_name="25-OH Vitamin D", value="12", flag="L",
                                 units=None, ref_range=None)),
+        "urinalysis colour": ("Color Yellow Yellow",
+                              dict(test_name="Color", value="Yellow", flag=None,
+                                   units=None, ref_range="Yellow")),
+        "urinalysis clarity": ("Appearance Cloudy Clear",
+                               dict(test_name="Appearance", value="Cloudy", flag=None,
+                                    units=None, ref_range="Clear")),
+        "not estab. range": ("Vitamin K1 0.40 ng/mL Not Estab.",
+                             dict(test_name="Vitamin K1", value="0.40", flag=None,
+                                  units="ng/mL", ref_range="Not Estab.")),
+        "flag glued to value": ("Potassium 6.1* mmol/L 3.5-5.2",
+                                dict(test_name="Potassium", value="6.1", flag="*",
+                                     units="mmol/L", ref_range="3.5-5.2")),
     }
 
     def verify(self, ex, ocr):
@@ -505,6 +517,13 @@ class CompletenessAndFieldTest(unittest.TestCase):
             with self.subTest(label):
                 ex = extraction_with(dict(result, category="chemistry"))
                 self.assertEqual(self.verify(ex, lab_with_row(row)), [])
+
+    def test_interpretation_header_and_footer_lines_are_not_rows(self):
+        for line in ("Desirable <200 mg/dL", "Very High 240 mg/dL", "Borderline High 200-239",
+                     "Result Negative", "Questions? Call 800-555-0100",
+                     "Lab Director Phone 800 555-0100", "Client Services (800) 555-0100"):
+            with self.subTest(line=line):
+                self.assertEqual(self.verify(LAB_EXTRACTION, lab_with_row(line)), [])
 
     def test_range_then_units_under_units_first_header_rejects(self):
         ex = extraction_with({"test_name": "Fasting Glucose", "value": "130", "flag": "H",
@@ -647,6 +666,31 @@ class PatientGateTest(unittest.TestCase):
                 self.assertTrue(fails)
                 self.assertIn("patient name not found next to a patient label", fails)
 
+    def test_pt_label_dob_reach_and_more_roles_reject(self):
+        cases = (
+            "Pt Name: SAMPLE, JORDAN  DOB/Age: 05/06/1990 (36)\n"
+            "Account Holder: EXAMPLE, ALEX  DOB: 01/02/1980",
+            "Pet: Rex\nOwner Name: EXAMPLE, ALEX DOB: 01/02/1980",
+            "Patient: SAMPLE, JORDAN  DOB: 05/06/1990\nMember: EXAMPLE, ALEX  DOB: 01/02/1980",
+            "Patient: SAMPLE, JORDAN  DOB: 05/06/1990\nClient: EXAMPLE, ALEX  DOB: 01/02/1980",
+            "Patient: SAMPLE, JORDAN  DOB: 05/06/1990\nBill To: EXAMPLE, ALEX  DOB: 01/02/1980",
+            "Patient: SAMPLE, JORDAN  DOB: 05/06/1990\nMother: EXAMPLE, ALEX  DOB: 01/02/1980",
+            "Patient: SAMPLE, JORDAN  DOB: 05/06/1990\nFather: EXAMPLE, ALEX  DOB: 01/02/1980",
+        )
+        for ocr in cases:
+            with self.subTest(ocr=ocr):
+                fails = intake.patient_gate("ACME Reference Laboratory\n" + ocr + "\n", NAME, DOB)
+                self.assertIn("patient name not found next to a patient label", fails)
+
+    def test_pt_name_label_must_name_the_patient(self):
+        ocr = "Pt Name: SAMPLE, JORDAN  DOB: 01/02/1980\nComment: Alex Example\n"
+        self.assertIn("a patient label names another person", intake.patient_gate(ocr, NAME, DOB))
+
+    def test_a_date_shortly_after_a_dob_label_must_be_the_dob(self):
+        ocr = "Patient: EXAMPLE, ALEX  DOB/Age: 05/06/1990 (36)\nComment: 01/02/1980\n"
+        self.assertIn("a different date of birth next to a patient DOB label",
+                      intake.patient_gate(ocr, NAME, DOB))
+
     def test_role_text_never_counts_for_the_patient(self):
         # Every token is present, but only inside the subscriber's segment.
         ocr = "Patient: EXAMPLE\nSubscriber: ALEX EXAMPLE  DOB: 01/02/1980\n"
@@ -674,6 +718,8 @@ class PatientGateTest(unittest.TestCase):
             "vertical": "Patient Alex Example\nAccount Name\nDate of Birth 01/02/1980\nSex X",
             "name-led": "EXAMPLE, ALEX  DOB: 01/02/1980  Patient Report",
             "first last": "Name: Alex Example   Date of Birth: Jan 2, 1980",
+            "pt label": "Pt Name: EXAMPLE, ALEX   DOB/Age: 01/02/1980 (46)",
+            "pt colon": "Pt: EXAMPLE, ALEX   DOB: 01/02/1980",
             "with physician column": ("Patient Details    Physician Details\n"
                                       "EXAMPLE, ALEX  DOB: 01/02/1980   SAMPLE, JORDAN MD"),
         }
@@ -768,7 +814,10 @@ class PrecheckTest(unittest.TestCase):
         for marker in ("PRELIMINARY", "CORRECTED", "AMENDED", "PARTIAL",
                        "Preliminary report", "Status: Corrected", "CORRECTED 03/05/2025",
                        "ACME Reference Laboratory    AMENDED", "Report Status: PARTIAL",
-                       "This report has been corrected."):
+                       "This report has been corrected.", "Previously reported as 5.2",
+                       "Results were corrected on 03/06/2025", "Specimen Status: Incomplete",
+                       "Status: In Progress", "Hemoglobin A1c           Pending",
+                       "Hemoglobin A1c Pending", "PENDING", "INCOMPLETE"):
             with self.subTest(marker=marker):
                 self.assertEqual(self.status(LAB_DOC, LAB_OCR + marker + "\n"), "needs-manual")
 
@@ -776,7 +825,8 @@ class PrecheckTest(unittest.TestCase):
         for line in ("PARTIAL THROMBOPLASTIN TIME", "CALCIUM, CORRECTED      9.4   mg/dL  8.6-10.3",
                      "CORRECTED CALCIUM       9.4   mg/dL  8.6-10.3",
                      "PARTIAL PRESSURE OF CO2  40   mmHg   35-45",
-                     "Calcium, corrected", "Final report"):
+                     "Calcium, corrected", "Final report", "Specimen Status: Final",
+                     "Pending tests are reported separately when complete."):
             with self.subTest(line=line):
                 self.assertEqual(self.status(LAB_DOC, LAB_OCR + line + "\n"), "ok")
 
@@ -964,7 +1014,7 @@ class ResultCacheTest(NoNetworkCase):
                "MEDICAL_DOC_TYPE_IDS": "10"}
         base = intake.config_hash(env, make_cfg())
         for change in ({"PATIENT_NAME": "Sam Example"}, {"PATIENT_DOB": "1980-01-03"},
-                       {"MEDICAL_DOC_TYPE_IDS": "10,11"}):
+                       {"MEDICAL_DOC_TYPE_IDS": "10,11"}, {"COMPLETE_ORDERED_PLACEHOLDERS": "true"}):
             with self.subTest(change=change):
                 self.assertNotEqual(intake.config_hash(dict(env, **change), make_cfg()), base)
         self.assertNotEqual(intake.config_hash(env, make_cfg(llm_model="fast")), base)
@@ -982,6 +1032,16 @@ class ResultCacheTest(NoNetworkCase):
             self.assertEqual((out.status, llm.calls), ("rejected", 1), n)
         out, llm = self.run_once(llm=FakeLLM(exc=bad))
         self.assertEqual((out.status, llm.calls), ("rejected", 0))
+        self.assertIn("cached", out.reason)
+
+    def test_model_out_of_scope_is_retried_before_it_is_cached(self):
+        non_record = dict(LAB_EXTRACTION, document_kind="non_record")
+        for n in range(intake.ResultCache.MODEL_RETRIES):
+            out, llm = self.run_once(llm=FakeLLM(non_record))
+            self.assertEqual((out.status, llm.calls, out.model_originated),
+                             ("out-of-scope", 1, True), n)
+        out, llm = self.run_once(llm=FakeLLM(non_record))
+        self.assertEqual((out.status, llm.calls), ("out-of-scope", 0))
         self.assertIn("cached", out.reason)
 
     def test_verify_gate_rejection_is_retried(self):
@@ -1314,6 +1374,15 @@ class EmailTest(unittest.TestCase):
         outs = [intake.Outcome(1, "medikeep", "rejected", "verify gate: 1 failure(s)")]
         self.assertIsNone(self.render(outs, {1: old}))
         self.assertIsNotNone(self.render(outs, {1: LAB_DOC}))
+
+    def test_model_out_of_scope_from_a_lab_is_shown(self):
+        model = [intake.Outcome(1, "medikeep", "out-of-scope", "not a medical record",
+                                model_originated=True)]
+        body = self.render(model, {1: LAB_DOC})
+        self.assertIsNotNone(body)
+        self.assertIn("out-of-scope", body)
+        plain = [intake.Outcome(1, "medikeep", "out-of-scope", "unchanged since last run")]
+        self.assertIsNone(self.render(plain, {1: LAB_DOC}))
 
     def test_partial_write_is_always_shown(self):
         old = dict(LAB_DOC, added="2024-01-01T00:00:00+00:00")

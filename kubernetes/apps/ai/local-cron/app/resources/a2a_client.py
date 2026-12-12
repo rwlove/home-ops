@@ -305,6 +305,25 @@ def is_context_overflow(text, state):
     return any(m in low for m in _OVERFLOW_MARKERS)
 
 
+# kagent does not pass the LiteLLM/vLLM overflow text through: since 2026-12 an
+# over-window run fails with only "OpenAI API error: 400 Bad Request". Of the
+# failed operator-cron tasks 2026-12-10..12, every bare 400 was a single
+# unscoped tool response (0.4-3.9 MB) pushing the conversation past 131072
+# tokens. Separate from is_context_overflow because the caller re-asks once on
+# this weaker signal (a fresh Session usually picks narrower calls), whereas
+# the explicit markers are definitive.
+_BARE_400_MARKERS = ("400 bad request",)
+
+
+def is_probable_overflow(text, state):
+    """True when a run ended `failed` with only a bare HTTP 400 from the model
+    call, which on this fleet means a context-window overflow."""
+    if state != "failed":
+        return False
+    low = (text or "").lower()
+    return any(m in low for m in _BARE_400_MARKERS)
+
+
 def is_backend_unavailable(text, state):
     """True when a run failed because the model backend (GPU) — or the sandbox's
     egress to it — was unreachable: the retryable 'missing GPU/egress, requeue and

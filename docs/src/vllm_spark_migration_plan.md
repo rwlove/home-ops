@@ -171,6 +171,30 @@ cut to 0.36, coder to 0.28** — the pair (~78 GiB) + co-tenants (~32) leaves
 > **Transferable lesson:** on GB10, budget from *measured resident footprint*
 > (`/proc/meminfo` on the host), never from the sum of `gpu-memory-utilization`
 > settings. The flag is a request, not a cap.
+>
+> ### 2026-12-12 re-measure: the ~97 GiB figure no longer holds
+>
+> The ~97 GiB above was the July FP8 checkpoint on the third-party GB10 image.
+> The driver now serves `unsloth/Qwen3.6-35B-A3B-NVFP4-Fast` on the official
+> `vllm/vllm-openai` v0.35.0 image (since #16204), still at `0.36`. Re-measured
+> both ways the lesson above demands:
+>
+> ```text
+> nvidia-smi compute-apps (VLLM EngineCore)   40.8 GiB
+> host /proc/meminfo  MemTotal 121.6, MemAvailable ~54 (comfyui idle)
+>   -> ~68 GiB in use, of which TEI x2 + comfyui + pump-cv + kagent + OS ~27
+> node-exporter MemAvailable, 7-day minimum   42.6 GiB
+> ```
+>
+> So the driver is ~41 GiB resident, roughly what `0.36` implies. The
+> transferable lesson stands: re-measure from `/proc/meminfo` before any
+> packing decision, and do not reuse this number once the checkpoint, image or
+> flags change. With ~43 GiB free at the 7-day low, the parked coder's ~34 GiB
+> need is worth re-testing rather than assumed infeasible.
+>
+> The P40 coder in the outcome table has also lapsed: nothing requested
+> `qwen2.5-coder:7b` in the 14 days to 2026-12-12, and opencode's
+> `small_model` is `qwen2.5:7b`.
 
 **Measuring the real number is hard on the GB10** — and that is a first-class
 caveat, not a footnote:

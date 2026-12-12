@@ -11,7 +11,8 @@ below; nothing was migrated because there was nothing left to migrate.
 ## Local cluster GPU inventory
 
 - **P40** (Pascal, sm_61, 24GB VRAM) — on worker7, a beast VM (CRI-O; worker8 until 2026-12). Used for
-  ≤8b-class inference; bge-m3 + nomic embedders; Ollama-served. **A
+  ≤8b-class inference (qwen2.5:7b, qwen2.5vl:3b) and the bge-m3
+  embedder for paperless; Ollama-served. **A
   permanent cluster member, not a transitional one** — it coexists with
   the Spark long term. Serving longevity is bounded by the NVIDIA **R580**
   driver branch (NVIDIA's last to support Pascal; host-managed via
@@ -140,10 +141,13 @@ automatic failover. Source of truth: `kubernetes/apps/ai/litellm/app/config.yaml
   session (weights are cached on the PVC; warm start ~2-3 min):
   `kubectl scale statefulset vllm-llm4decompile-spark -n ai --replicas=1`,
   wait for rollout, run the session, then scale back to 0. Check Spark
-  `MemAvailable` first (`vllm-driver-spark` is single-tenant at ~97 GiB).
+  `MemAvailable` first (`vllm-driver-spark` holds ~41 GiB as of the
+  2026-12-12 re-measure; 7-day minimum `MemAvailable` was ~43 GiB).
   A Flux upgrade of that HelmRelease mid-session resets it to 0. The
   `SparkVllmDecompilePodDown` alert is expected to be quiet while parked.
-  `vllm-coder-spark` is likewise parked at 0 (the coder lives on the P40).
+  `vllm-coder-spark` is likewise parked at 0. Heavy coding rides the
+  driver; no coder model is warm on the P40 (opencode's `small_model` is
+  `qwen2.5:7b`).
 - The fallback leg is the degraded path: an over-window prompt to the
   7B fallback is rejected (`ContextWindowExceededError`), not silently
   truncated.

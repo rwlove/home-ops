@@ -325,6 +325,48 @@ class ContextOverflow(unittest.TestCase):
         logged = " ".join(str(c.args[0]) for c in log.call_args_list)
         self.assertIn("TRIAGE_RESULT=overflow", logged)
 
+    BARE_400 = ("agent run failed: OpenAI chat completion request failed: "
+                "OpenAI API error: 400 Bad Request")
+
+    def test_bare_400_is_probable_overflow_not_backend_or_definitive(self):
+        self.assertTrue(a2a_client.is_probable_overflow(self.BARE_400, "failed"))
+        self.assertFalse(a2a_client.is_probable_overflow(self.BARE_400, "completed"))
+        self.assertFalse(a2a_client.is_context_overflow(self.BARE_400, "failed"))
+        self.assertFalse(a2a_client.is_backend_unavailable(self.BARE_400, "failed"))
+
+    def _run(self, replies):
+        prompts = []
+
+        def fake(_url, _agent, prompt, **_k):
+            prompts.append(prompt)
+            return replies[min(len(prompts), len(replies)) - 1]
+
+        with mock.patch.object(a2a_client, "call_agent_detail", side_effect=fake), \
+                mock.patch.object(triage_run, "notify_email") as mail, \
+                mock.patch.object(triage_run, "is_ungrounded", return_value=False), \
+                mock.patch.object(triage_run.time, "sleep") as slp, \
+                mock.patch.object(triage_run, "log") as log:
+            rc = triage_run.main()
+        logged = " ".join(str(c.args[0]) for c in log.call_args_list)
+        return rc, prompts, mail, slp, logged
+
+    def test_bare_400_twice_reasks_once_then_reports_overflow(self):
+        rc, prompts, mail, slp, logged = self._run([(self.BARE_400, "failed", {})])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(prompts), 2)
+        self.assertFalse(prompts[0].startswith(triage_run.OVERFLOW_PREFACE))
+        self.assertTrue(prompts[1].startswith(triage_run.OVERFLOW_PREFACE))
+        mail.assert_not_called()
+        slp.assert_not_called()
+        self.assertIn("TRIAGE_RESULT=overflow", logged)
+
+    def test_bare_400_then_all_clear_recovers(self):
+        rc, prompts, mail, _slp, logged = self._run(
+            [(self.BARE_400, "failed", {}), ("ALL CLEAR", "completed", {})])
+        self.assertEqual(len(prompts), 2)
+        mail.assert_not_called()
+        self.assertIn("TRIAGE_RESULT=allclear", logged)
+
 
 if __name__ == "__main__":
     unittest.main()

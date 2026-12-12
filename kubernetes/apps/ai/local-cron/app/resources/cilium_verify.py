@@ -132,8 +132,22 @@ def _recheck_flow_claim(chunk):
                 and not _RECHECK_FLOW_EXCLUDE.search(chunk))
 
 
+# A chunk that reports an OBSERVED pod fault ("relay pod restarted 3x",
+# "OOMKilled", "crashloop") carries a finding the map metrics cannot test, so it
+# is never a capacity claim, whatever else it says (warden probe 2026-12-12:
+# "Hubble relay flow buffer dropping events … relay pod restarted 3x" was
+# dropped). Past tense and counts only: the false genre's imperative fixes
+# ("propose restarting hubble-relay") stay claims.
+_OBSERVED_POD_FAULT = re.compile(
+    r"(?i)\boom[ \t-]*kill\w*|\booming\b|\boom'?d\b|crash[ \t-]*loop\w*|"
+    r"\bcrash(?:ed|es|ing)\b|\brestarted\b|\b\d+[ \t]+restarts?\b|"
+    r"\brestarts?[ \t]*[:=][ \t]*\d+")
+
+
 def is_flow_exhaustion_claim(chunk, recheck=False):
     chunk = _plain(chunk)
+    if _OBSERVED_POD_FAULT.search(chunk):
+        return False
     if _CAP_SUBJECT.search(chunk):
         return True
     if recheck and _recheck_flow_claim(chunk):

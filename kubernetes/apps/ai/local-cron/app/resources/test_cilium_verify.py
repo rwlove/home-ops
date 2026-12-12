@@ -519,6 +519,34 @@ class RecheckMode(unittest.TestCase):
             body, query=_routes(), recheck=True), body)
 
 
+
+class ObservedPodFault(unittest.TestCase):
+    # Warden probe 2026-12-12: real relay faults were read as ring-buffer
+    # exhaustion claims in PROBLEM mode and dropped on CT-map health.
+    REAL = [
+        "PROBLEM:\n- Hubble relay flow buffer dropping events to the UI - relay "
+        "pod restarted 3x; re-check relay.",
+        "PROBLEM:\n- Hubble flow table on worker1 shows 100% with lost events "
+        "and the relay is OOMing; re-check relay memory.",
+        "PROBLEM:\n- Conntrack table full on worker3 and cilium-agent "
+        "OOMKilled (2 restarts in 1h).",
+        "PROBLEM:\n- hubble-relay in CrashLoopBackOff; flows show 100% "
+        "dropped in the UI.",
+    ]
+
+    def test_real_faults_kept_both_modes(self):
+        for body in self.REAL:
+            for rc in (False, True):
+                with self.subTest(body=body, recheck=rc):
+                    self.assertEqual(cilium_verify.suppress_false_exhaustion(
+                        body, query=_prom(), recheck=rc), body)
+
+    def test_imperative_restart_still_a_claim(self):
+        body = ("PROBLEM:\n- **Hubble flow table at 100% capacity** on all "
+                "nodes. Propose restarting hubble-relay to clear it.")
+        out = cilium_verify.suppress_false_exhaustion(body, query=_prom())
+        self.assertTrue(triage_run.is_empty_finding(out))
+
 NOT_CLAIMS = [
     "Hubble flows show policy drops from ns-a to ns-b on TCP/5432 — re-check "
     "whether the CNP denies it.",

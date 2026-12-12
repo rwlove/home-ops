@@ -8,33 +8,45 @@ spec:
   groups:
     - name: frigate.memory
       rules:
-        # Upstream ffmpeg memory leak (discussions #19646, #19925) is unfixed
-        # in 0.17.1. Working-set climbs steadily until the 14Gi limit OOM-kills
-        # the pod. These alerts give a heads-up before that happens.
+        # Working-set as a fraction of the container's memory limit, so the
+        # thresholds follow any future limit change. The leak workaround
+        # (#12327) is retired; with a 10Gi limit the daily peak runs about
+        # 66-85% (sawtooth, no sustained climb). Warning gives ~0.5 GiB of
+        # headroom above that peak; critical means an OOM kill is close.
         - alert: FrigateMemoryHigh
           annotations:
-            summary: Frigate working-set above 12 GiB ({{ $value | humanize1024 }}B) — leak approaching the 14Gi cap
+            summary: Frigate working-set at {{ $value | humanizePercentage }} of its memory limit
             description: |
-              Frigate's ffmpeg memory leak appears to be progressing. Pod {{ $labels.pod }}
-              has been above 12 GiB for 30 minutes. Expect an OOM kill within hours if the
-              trend continues. See project_frigate_memory_leak.md.
+              Pod {{ $labels.pod }} has been above 90% of its memory limit for
+              30 minutes. Its normal daily peak is below 85%. Check whether
+              frigate:memory_working_set:trend_gib_per_day is climbing (the
+              recording/ffmpeg leak returning) before raising the limit.
           expr: |
             max by (namespace, pod, container) (
               container_memory_working_set_bytes{namespace="home",pod=~"frigate-.*",container="app"}
-            ) > 12 * 1024 * 1024 * 1024
+            )
+            / on (namespace, pod, container)
+            max by (namespace, pod, container) (
+              kube_pod_container_resource_limits{namespace="home",pod=~"frigate-.*",container="app",resource="memory"}
+            ) > 0.90
           for: 30m
           labels:
             severity: warning
         - alert: FrigateMemoryCritical
           annotations:
-            summary: Frigate working-set above 13 GiB ({{ $value | humanize1024 }}B) — OOM kill imminent
+            summary: Frigate working-set at {{ $value | humanizePercentage }} of its memory limit, OOM kill imminent
             description: |
-              Pod {{ $labels.pod }} is within 1 GiB of its 14Gi cap. Restart the pod to
-              reset the leak before kubelet OOM-kills it mid-recording.
+              Pod {{ $labels.pod }} is above 95% of its memory limit. The kubelet
+              will OOM-kill it mid-recording if it keeps climbing. Restart the
+              pod to reset memory, then investigate the leak.
           expr: |
             max by (namespace, pod, container) (
               container_memory_working_set_bytes{namespace="home",pod=~"frigate-.*",container="app"}
-            ) > 13 * 1024 * 1024 * 1024
+            )
+            / on (namespace, pod, container)
+            max by (namespace, pod, container) (
+              kube_pod_container_resource_limits{namespace="home",pod=~"frigate-.*",container="app",resource="memory"}
+            ) > 0.95
           for: 5m
           labels:
             severity: critical

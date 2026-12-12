@@ -1,0 +1,56 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumnetworkpolicy_v2.json
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: paperless-intake-allow
+spec:
+  # Additive allow on top of the collab default-deny. DNS is covered by the
+  # baseline component. No ingress: the CronJob receives no traffic. No
+  # Internet egress: everything it talks to is in-cluster, and document text
+  # only ever goes to the local model (litellm).
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: paperless-intake
+  egress:
+    # → Paperless REST API in collab (list documents, read OCR text).
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: collab
+            app.kubernetes.io/name: paperless
+      toPorts:
+        - ports:
+            - port: "8000"
+              protocol: TCP
+    # → Medikeep REST API in collab (duplicate check, append-only writes,
+    #   read-back).
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: collab
+            app.kubernetes.io/name: medikeep
+      toPorts:
+        - ports:
+            - port: "8000"
+              protocol: TCP
+    # → litellm (ai) for local-model extraction (`strong` group: Spark vLLM,
+    #   P40 fallback). Paired with the ingress rule in
+    #   ai/litellm/app/cnp-allow.yaml.
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: ai
+            app.kubernetes.io/name: litellm
+      toPorts:
+        - ports:
+            - port: "4000"
+              protocol: TCP
+    # → notify-mcp (mcp-system) /send for the private run-summary email.
+    #   Paired with the ingress rule in mcp-system/notify-mcp/app/cnp-allow.yaml.
+    #   This is the notify relay only, never the MCP broker.
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: mcp-system
+            app.kubernetes.io/name: notify-mcp
+      toPorts:
+        - ports:
+            - port: "8060"
+              protocol: TCP

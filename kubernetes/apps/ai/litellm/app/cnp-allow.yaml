@@ -24,6 +24,13 @@
 # reference_litellm_masterkey_optout_and_leak_watch): the lockdown is a
 # deliberate narrowing, not an accidental one. Keep it; don't widen without
 # re-checking the consumer set above.
+#
+# Consumer set re-checked 2026-12-12 when adding collab/paperless-intake: the
+# same set as above, plus that one CronJob. It is a deterministic, suspended-
+# at-ship importer that sends Paperless OCR text to the `strong` group for
+# local extraction (document text must not leave the cluster, so a local model
+# is the only option). Each added caller is one named fromEndpoints rule below,
+# never a namespace-wide allow.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -37,6 +44,17 @@ spec:
         - matchLabels:
             io.kubernetes.pod.namespace: ate-system
             app: atenet-egress
+      toPorts:
+        - ports:
+            - port: "4000"
+              protocol: TCP
+    # paperless-intake (collab): local-model extraction for the Paperless
+    # intake importer. Its egress side is in
+    # collab/paperless-intake/app/cnp-allow.yaml.
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: collab
+            app.kubernetes.io/name: paperless-intake
       toPorts:
         - ports:
             - port: "4000"

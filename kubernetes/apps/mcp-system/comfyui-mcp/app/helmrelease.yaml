@@ -32,7 +32,7 @@ spec:
               # upstream never expires abandoned HTTP sessions and the broker
               # holds backend sessions for its 24h session length, so probe
               # sessions leaked ~2.8 MB each and OOM'd the pod every ~6h.
-              # Default idle expiry 30 min (COMFYUI_MCP_SESSION_IDLE_MS).
+              # Idle expiry is set explicitly via COMFYUI_MCP_SESSION_IDLE_MS below.
               # Renovate manages bumps.
               tag: v0.52.206-3@sha256:f9257d7924c9c28e421d88ba6967b8194475e536e7a0fd835c022f0f14d0cf5a
             env:
@@ -41,6 +41,11 @@ spec:
               # and an unreviewed supply-chain path. Image upgrades go through Renovate.
               COMFYUI_MCP_AUTO_UPDATE_DISABLE: "1"
               COMFYUI_MCP_PANEL_AUTOINSTALL: "0"
+              # Expire HTTP sessions idle for 30 min. The broker never sends
+              # DELETE, so without expiry probe sessions leak until OOM. The
+              # carry-patch defaults to 30 min; upstream's fix (artokun/comfyui-mcp#3037)
+              # is opt-in (unset/0 = disabled), so keep this set after the patch retires.
+              COMFYUI_MCP_SESSION_IDLE_MS: "1800000"
               # Streamable-HTTP transport (artokun added 2026-05-21).
               # See: rwlove/containers/comfyui-mcp/README.md
               MCP_TRANSPORT: http

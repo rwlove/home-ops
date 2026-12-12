@@ -743,6 +743,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#2026-12-12-re-measure-the-97-gib-figure-no-longer-holds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2026-12-12 re-measure: the ~97 GiB figure no longer holds
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3037,6 +3048,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#2026-12-12-re-measure-the-97-gib-figure-no-longer-holds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2026-12-12 re-measure: the ~97 GiB figure no longer holds
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3566,6 +3588,24 @@ unified-memory accounting on GB10 ever improves.</p>
 <p><strong>Transferable lesson:</strong> on GB10, budget from <em>measured resident footprint</em>
 (<code>/proc/meminfo</code> on the host), never from the sum of <code>gpu-memory-utilization</code>
 settings. The flag is a request, not a cap.</p>
+<h3 id="2026-12-12-re-measure-the-97-gib-figure-no-longer-holds">2026-12-12 re-measure: the ~97 GiB figure no longer holds<a class="headerlink" href="#2026-12-12-re-measure-the-97-gib-figure-no-longer-holds" title="Permanent link">&para;</a></h3>
+<p>The ~97 GiB above was the July FP8 checkpoint on the third-party GB10 image.
+The driver now serves <code>unsloth/Qwen3.6-35B-A3B-NVFP4-Fast</code> on the official
+<code>vllm/vllm-openai</code> v0.35.0 image (since #16204), still at <code>0.36</code>. Re-measured
+both ways the lesson above demands:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>nvidia-smi compute-apps (VLLM EngineCore)   40.8 GiB
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>host /proc/meminfo  MemTotal 121.6, MemAvailable ~54 (comfyui idle)
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>  -&gt; ~68 GiB in use, of which TEI x2 + comfyui + pump-cv + kagent + OS ~27
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>node-exporter MemAvailable, 7-day minimum   42.6 GiB
+</span></code></pre></div>
+<p>So the driver is ~41 GiB resident, roughly what <code>0.36</code> implies. The
+transferable lesson stands: re-measure from <code>/proc/meminfo</code> before any
+packing decision, and do not reuse this number once the checkpoint, image or
+flags change. With ~43 GiB free at the 7-day low, the parked coder's ~34 GiB
+need is worth re-testing rather than assumed infeasible.</p>
+<p>The P40 coder in the outcome table has also lapsed: nothing requested
+<code>qwen2.5-coder:7b</code> in the 14 days to 2026-12-12, and opencode's
+<code>small_model</code> is <code>qwen2.5:7b</code>.</p>
 </blockquote>
 <p><strong>Measuring the real number is hard on the GB10</strong> — and that is a first-class
 caveat, not a footnote:</p>
@@ -3786,20 +3826,20 @@ services (Open WebUI, LightRAG) are routine-tier, not household-facing.</p>
 </ul>
 <h2 id="home-ops-implementation">home-ops implementation<a class="headerlink" href="#home-ops-implementation" title="Permanent link">&para;</a></h2>
 <p>Standard GitOps app, mirroring <code>ollama-spark</code> / <code>tei-spark</code>:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>kubernetes/apps/ai/vllm-driver-spark/  # NEW — qwen3.6-35b-a3b-FP8
-</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>├── ks.yaml
-</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>└── app/
-</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>    ├── helmrelease.yaml      # app-template; ghcr.io/timothystewart6/vllm-gb10 (digest-pinned)
-</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>    ├── pvc.yaml              # ceph-block, FP8 weights (~35 Gi)
-</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>    ├── cnp-allow.yaml        # Cilium policy (consumers → :8000)
-</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>    ├── servicemonitor.yaml   # vLLM native Prometheus metrics
-</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>    └── prometheusrule.yaml   # queue depth / TTFT / model-loaded alerts
-</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>
-</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a>kubernetes/apps/ai/vllm-coder-spark/   # NEW — Qwen3.6-27B-FP8, second instance
-</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a>└── app/ ...                          # same shape; capped gpu-memory-utilization
-</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a>
-</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a>kubernetes/apps/ai/tei-embed-spark/    # NEW — bge-m3 embeddings on TEI
-</span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a>└── app/ ...                          # clone of tei-spark, model=bge-m3
+<div class="language-text highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>kubernetes/apps/ai/vllm-driver-spark/  # NEW — qwen3.6-35b-a3b-FP8
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>├── ks.yaml
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>└── app/
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>    ├── helmrelease.yaml      # app-template; ghcr.io/timothystewart6/vllm-gb10 (digest-pinned)
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>    ├── pvc.yaml              # ceph-block, FP8 weights (~35 Gi)
+</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>    ├── cnp-allow.yaml        # Cilium policy (consumers → :8000)
+</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>    ├── servicemonitor.yaml   # vLLM native Prometheus metrics
+</span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>    └── prometheusrule.yaml   # queue depth / TTFT / model-loaded alerts
+</span><span id="__span-4-9"><a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a>
+</span><span id="__span-4-10"><a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a>kubernetes/apps/ai/vllm-coder-spark/   # NEW — Qwen3.6-27B-FP8, second instance
+</span><span id="__span-4-11"><a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a>└── app/ ...                          # same shape; capped gpu-memory-utilization
+</span><span id="__span-4-12"><a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a>
+</span><span id="__span-4-13"><a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a>kubernetes/apps/ai/tei-embed-spark/    # NEW — bge-m3 embeddings on TEI
+</span><span id="__span-4-14"><a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a>└── app/ ...                          # clone of tei-spark, model=bge-m3
 </span></code></pre></div>
 <p>Both vLLM instances set an <strong>explicit, capped</strong> <code>--gpu-memory-utilization</code>
 (per the memory budget) so they coexist without either grabbing the whole GPU.</p>

@@ -1,0 +1,136 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/cronjob-batch-v1.json
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: paperless-intake
+  labels:
+    app.kubernetes.io/name: paperless-intake
+spec:
+  # Generic Paperless intake scanner: finds documents that have not been
+  # imported into their owning backend yet. Each backend is a handler
+  # (matches / already_imported / precheck / extract / verify / write); only
+  # the Medikeep lab-result handler exists today. Extraction uses the LOCAL
+  # model via litellm; a value is written only if it is printed verbatim in
+  # the document's OCR text. Documents no handler claims are reported as
+  # unowned counts. See docs/src/paperless_intake.md.
+  #
+  # SHIPPED SUSPENDED + DRY_RUN. Enable in two steps: unsuspend (dry run,
+  # read the emailed report), then flip DRY_RUN to "false" in a separate PR.
+  # Last-run signal: the `PAPERLESS_INTAKE_RESULT=` line in the Job log.
+  suspend: true
+  schedule: "30 6 * * *"
+  timeZone: America/New_York
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 3600
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: paperless-intake
+          annotations:
+            k8tz.io/inject: "false"
+        spec:
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          containers:
+            - name: intake
+              # Stdlib-only script; no dependency fetch, so no Internet egress.
+              image: docker.io/library/python:3.15-slim@sha256:41ffdbb4535cfbbf0217721cee1e491b961b3e72f2bd53b5504317a11f3ad381
+              imagePullPolicy: IfNotPresent
+              command:
+                - python3
+                - /config/intake.py
+              env:
+                - name: TZ
+                  value: America/New_York
+                - name: HOME
+                  value: /tmp
+                - name: PYTHONDONTWRITEBYTECODE
+                  value: "1"
+                # Writes are OFF until the dry-run reports have been reviewed.
+                # Anything other than an explicit false/0/no/off keeps it on.
+                - name: DRY_RUN
+                  value: "true"
+                - name: PAPERLESS_URL
+                  value: http://paperless.collab.svc.cluster.local:8000
+                # Base for the document links in the emailed report.
+                - name: PAPERLESS_PUBLIC_URL
+                  value: https://paperless.${SECRET_DOMAIN}
+                - name: MEDIKEEP_URL
+                  value: http://medikeep.collab.svc.cluster.local:8000
+                - name: PATIENT_ID
+                  value: "1"
+                - name: LLM_URL
+                  value: http://litellm.ai.svc.cluster.local:4000/v1
+                - name: LLM_MODEL
+                  value: strong
+                - name: NOTIFY_URL
+                  value: http://notify-mcp.mcp-system:8060/send
+                - name: NOTIFY_AGENT
+                  value: crusher
+                # Scan window and per-run caps. Documents past a cap are
+                # deferred to the next run, never dropped.
+                - name: LOOKBACK_DAYS
+                  value: "30"
+                - name: MAX_DOCS_PER_RUN
+                  value: "10"
+                - name: MAX_IMPORTS_PER_RUN
+                  value: "3"
+                # Medikeep handler routing (Paperless ids, not names).
+                # Doc types: lab results, medical records, clinical notes. The
+                # generic "Order" type is deliberately NOT listed: it matches
+                # only through a medical correspondent.
+                - name: MEDICAL_DOC_TYPE_IDS
+                  value: "419,599,601"
+                - name: MEDICAL_CORRESPONDENT_IDS
+                  value: "220,359,393,444,566,568,570,603,607"
+                # Laboratories: the only correspondents whose lab-report-shaped
+                # documents are auto-imported. Everything else is needs-manual.
+                - name: MEDICAL_LAB_CORRESPONDENT_IDS
+                  value: "444"
+                # Fill an existing "ordered" placeholder lab-result instead of
+                # flagging it for a human. Off until the dry run has shown it.
+                - name: COMPLETE_ORDERED_PLACEHOLDERS
+                  value: "false"
+              # PAPERLESS_TOKEN, MEDIKEEP_USER/PASS, PATIENT_NAME, PATIENT_DOB:
+              # from 1Password via the ExternalSecret (never in this repo).
+              envFrom:
+                - secretRef:
+                    name: paperless-intake-secret
+              resources:
+                requests:
+                  cpu: 20m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+                runAsNonRoot: true
+                runAsUser: 1000
+                runAsGroup: 1000
+                seccompProfile:
+                  type: RuntimeDefault
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: config
+                  mountPath: /config
+                  readOnly: true
+          volumes:
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 64Mi
+            - name: config
+              configMap:
+                name: paperless-intake-config

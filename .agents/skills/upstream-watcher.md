@@ -16,7 +16,7 @@ scheduled on the local-GPU kagent fleet (zero Anthropic tokens): the
 `local-cron-homeops-hygiene` CronJob
 (`kubernetes/apps/ai/local-cron/app/cronjob-homeops-hygiene.yaml`) invokes the
 read-only `homeops-operator` kagent agent weekly (Mon 08:00 ET). Its sweep
-includes a retirable-workaround scan (area 5) — for each `# workaround:`
+includes a retirable-workaround scan (area 4) — for each `# workaround:`
 annotation it checks, via read-only github-mcp, whether the upstream condition
 now holds AND the fix is in our pinned version — and emails Rob the retirement
 candidates in the FYI digest (ALL CLEAR → silent). It **only flags candidates;

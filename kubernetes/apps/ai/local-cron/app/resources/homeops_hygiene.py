@@ -4,7 +4,7 @@
 Invokes the in-cluster `homeops-operator` kagent agent over the shared, tested
 a2a_client (kagent-controller.ai:8083/mcp, invoke_agent) and asks it to sweep the
 home-ops repo + live cluster for hygiene issues (see the cron's PROMPT for the
-five areas), then delivers the ranked digest to Rob as a themed HTML email via
+four areas), then delivers the ranked digest to Rob as a themed HTML email via
 notify-mcp (/send) -- the same private, recipient-locked sink the sibling
 local-cron digests use.
 

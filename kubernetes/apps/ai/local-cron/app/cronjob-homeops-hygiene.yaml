@@ -9,14 +9,19 @@ metadata:
 spec:
   # Autonomous repo-hygiene watcher for the `homeops-operator` kagent agent
   # (read-only, Green tier). Weekly it asks the agent to sweep the home-ops repo
-  # + live cluster for API-version drift, missing/wrong schemas, doc-vs-code
-  # drift, git-vs-cluster drift, and retirable upstream workarounds, then emails
+  # + live cluster for non-Flux API-version drift, missing/wrong schemas,
+  # doc-vs-code drift, and retirable upstream workarounds, then emails
   # Rob a concise ranked digest of findings (ALL CLEAR → nothing sent). This is
   # the scheduled-pull form and the ONLY way the agent currently reaches Rob —
   # the agent itself has no mail tool; this cron is the auditable glue that does
   # the send (notify-mcp /send -> smtp-relay).
   #
-  # Area 5 (retirable workarounds, added 2026-10-31) is the scheduled DISCOVERY
+  # Flux API deprecations and git-vs-cluster drift are NOT asked for here: the
+  # weekly workstation gitops-audit (gitops-operator, fluxcd/agent-skills) owns
+  # both (`flux migrate` over the repo + a FluxInstance/FluxReport cluster pass).
+  # The agent keeps those skills for interactive use; only this sweep is scoped.
+  #
+  # Area 4 (retirable workarounds, added 2026-10-31) is the scheduled DISCOVERY
   # half of the `upstream-watcher` skill: the agent flags `# workaround:`
   # annotations whose upstream condition now holds in our pinned version. It
   # ONLY flags candidates — a human runs the skill to author the verified
@@ -109,7 +114,7 @@ spec:
                   value: "1700"
                 - name: PROMPT
                   value: >-
-                    Using your read-only tools, sweep the home-ops repo and the live cluster for repo-hygiene issues in your five areas: (1) deprecated/removed apiVersions vs the versions the cluster serves, (2) missing/wrong/dead yaml-language-server schema lines, (3) docs that no longer match the manifests they describe, (4) git-vs-cluster drift (respecting deliberate Flux suspensions), (5) retirable upstream workarounds — search the repo for the marker `# workaround:`; for each annotation read its upstream link and its remove-when condition, then using ONLY your read-only GitHub tools check whether that condition now holds AND the fix is in the version this repo actually pins (read our pin with github_get_file_contents; check upstream with github_get_latest_release and github_search_pull_requests). Flag an annotation ONLY when you can show both — resolved upstream AND reachable in our pinned version; if you cannot confirm it with read-only tools, do NOT flag it (a false retirement is worse than a missed one). Do NOT open a removal PR yourself — a human runs the upstream-watcher skill to verify and remove; just report the file path and a one-line upstream-resolution evidence. Read AGENTS.md and .agents/instructions/ (including workarounds.md) first for the repo conventions. Report the TOP findings you are confident about (at most 8, but ALWAYS include any area-5 retirement candidate even if it displaces a lower-priority item from areas 1-4), ranked most-actionable first. FORMAT the findings as a markdown bulleted list — one `- ` bullet per finding, each LEADING with the **bold** file path, then `— <one-line problem> -> <one-line proposed fix>`; never a prose paragraph. Do NOT include full diffs. If you find nothing confident, reply with EXACTLY: ALL CLEAR. Otherwise BEGIN your reply with exactly the tag FYI: then the findings list. This is a one-way notification — never ask a question or request confirmation (nobody can reply). Under 3500 characters. You may add a short `##` heading to group the list. Light markdown only — **bold**, `code`, `- bullets`, short `#`/`##` headings, [links](url) — it is rendered into a themed HTML email; do not use tables or images.
+                    Using your read-only tools, sweep the home-ops repo and the live cluster for repo-hygiene issues in these four areas only: (1) deprecated/removed apiVersions vs the versions the cluster serves, EXCLUDING the Flux toolkit groups (*.toolkit.fluxcd.io), (2) missing/wrong/dead yaml-language-server schema lines, (3) docs that no longer match the manifests they describe, (4) retirable upstream workarounds — search the repo for the marker `# workaround:`; for each annotation read its upstream link and its remove-when condition, then using ONLY your read-only GitHub tools check whether that condition now holds AND the fix is in the version this repo actually pins (read our pin with github_get_file_contents; check upstream with github_get_latest_release and github_search_pull_requests). Flag an annotation ONLY when you can show both — resolved upstream AND reachable in our pinned version; if you cannot confirm it with read-only tools, do NOT flag it (a false retirement is worse than a missed one). Do NOT open a removal PR yourself — a human runs the upstream-watcher skill to verify and remove; just report the file path and a one-line upstream-resolution evidence. Read AGENTS.md and .agents/instructions/ (including workarounds.md) first for the repo conventions. Report the TOP findings you are confident about (at most 8, but ALWAYS include any area-4 retirement candidate even if it displaces a lower-priority item from areas 1-3). Do NOT report Flux API deprecations, reconcile failures, or git-vs-cluster drift; another weekly audit owns those, ranked most-actionable first. FORMAT the findings as a markdown bulleted list — one `- ` bullet per finding, each LEADING with the **bold** file path, then `— <one-line problem> -> <one-line proposed fix>`; never a prose paragraph. Do NOT include full diffs. If you find nothing confident, reply with EXACTLY: ALL CLEAR. Otherwise BEGIN your reply with exactly the tag FYI: then the findings list. This is a one-way notification — never ask a question or request confirmation (nobody can reply). Under 3500 characters. You may add a short `##` heading to group the list. Light markdown only — **bold**, `code`, `- bullets`, short `#`/`##` headings, [links](url) — it is rendered into a themed HTML email; do not use tables or images.
               # No secrets: the digest reaches Rob via notify-mcp /send (which
               # holds the recipient) and has no Pushover branch.
               resources:

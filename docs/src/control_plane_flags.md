@@ -31,6 +31,95 @@ The controller-manager and scheduler have the same layout
 | apiserver | `runtime-config=certificates.k8s.io/v1alpha1,v1beta1` | Serves those APIs |
 | apiserver | `kubelet-certificate-authority=/etc/kubernetes/pki/ca.crt` | Verifies kubelet serving certificates on logs/exec/port-forward (see [Kubelet Tuning](kubelet_tuning.md#serving-certificates)) |
 | apiserver | `audit-policy-file`, `audit-log-path`, `audit-log-maxage`, `audit-log-maxbackup`, `audit-log-maxsize` (+ `audit-policy` / `audit-log` extraVolumes) | Audit log (see [Apiserver Audit Logging](apiserver_audit_logging.md)). The policy file must be on the node before rendering: `just cluster audit-policy-sync` |
+| apiserver, controller-manager, scheduler | `profiling=false` | Removes the `/debug/pprof` handlers from the secure ports. Nothing in the repo scrapes pprof. Declared in `init/clusterconfiguration.yaml` (security lockdown 2026-12-10); **not yet applied to the running cluster** until the sequence below is run |
+| controller-manager, scheduler | `bind-address=0.0.0.0` | Lets Prometheus scrape :10257 / :10259 from a pod. It also exposes both ports on every node interface; closing that is the host-firewall work in [etcd metrics and the host firewall](#etcd-metrics-and-the-host-firewall) |
+| etcd | `listen-metrics-urls=http://0.0.0.0:2381`, `heartbeat-interval=250`, `election-timeout=2500` | Metrics for the kubeEtcd ServiceMonitor; raft timers in [etcd Raft Timer Tuning](etcd_raft_timers.md) |
+
+## etcd metrics and the host firewall
+
+`:2381` serves etcd metrics over plain HTTP on every interface. The only
+scraper is the `kubeEtcd` ServiceMonitor in kube-prometheus-stack
+(`kubernetes/apps/observability/kube-prometheus-stack/app/helmrelease.yaml`),
+which scrapes the three node IPs from a Prometheus pod. The exposure is that
+any host on the LAN can read the metrics, and so can any pod.
+
+Options considered:
+
+| Option | Verdict |
+|---|---|
+| Bind to `127.0.0.1` | Rejected: the scraper is a pod on another node, so every etcd target would go down. |
+| `https://` metrics listener with a client certificate | Rejected: etcd runs without auth, so there is no RBAC. A client certificate signed by the etcd CA is not scoped to metrics; it also reads and writes every key, including every Secret. Handing that to Prometheus is a worse trade than open metrics. |
+| A proxy in front (kube-rbac-proxy or similar) | Rejected: one more component on the control-plane nodes for a read-only endpoint. |
+| Keep plain HTTP, allow only Prometheus with a Cilium host policy | **Chosen.** Needs the Cilium host firewall, which is off today. Until it is on, :2381 stays open on the LAN. |
+
+So `init/clusterconfiguration.yaml` keeps the flag unchanged and says why.
+The restriction is a `CiliumClusterwideNetworkPolicy` with a
+`nodeSelector` for the control-plane nodes, written when the host firewall
+is turned on (plan only; not part of this change). It should admit
+`:2381`, `:10257` and `:10259` from the Prometheus pods and nothing else.
+
+## What changed on the running cluster
+
+Nothing yet. The `profiling=false` flags are in git and in the bootstrap
+config only. Applying them restarts the apiserver, controller-manager and
+scheduler on every master (not etcd: the etcd manifest does not change),
+so run the sequence below with Rob present.
+
+### Apply sequence for `profiling=false`
+
+The SPOF to name before starting: all kubelets, Flux and every controller
+reach the API through the kube-vip VIP, held by one master at a time, and
+etcd has three members, so quorum is two. Taking two masters' apiservers
+down at once, or restarting a second master's etcd while one is unhealthy,
+stops the cluster API. This change never touches etcd, but verify its health
+between masters anyway, because an apiserver restart on a master with a
+degraded etcd member would compound an existing fault.
+
+Preconditions, checked once before starting:
+
+1. `kubectl get nodes` shows every master Ready, and no alert named
+   `etcd*` or `KubeAPI*` is firing.
+2. Take an etcd snapshot (see [Debugging](debugging.md#etcd)) and copy it off the node.
+3. Save the rollback copies: `kubectl -n kube-system get cm kubeadm-config -o yaml > ~/kubeadm-config.pre.yaml`.
+4. Patch the ConfigMap (step 1 below): add `profiling: "false"` under
+   `apiServer`, `controllerManager` and `scheduler` `extraArgs`. Then run the
+   render-and-compare (step 2) per component. The flag diff must be exactly
+   `--profiling=false` and nothing else.
+
+Per master, one at a time, **non-holders first, the VIP holder last**:
+
+1. Back up the three manifests:
+   `cp -p /etc/kubernetes/manifests/kube-{apiserver,controller-manager,scheduler}.yaml /root/`
+   with a `.pre-profiling` suffix.
+2. Render the apiserver, wait for `/readyz` `ok` against that node's own
+   address (`kubectl --server=https://<node-ip>:6443 get --raw /readyz`),
+   as in step 3 below.
+3. Render the controller-manager, then the scheduler
+   (`kubeadm init phase control-plane controller-manager --config /tmp/cc.yaml`
+   and `... scheduler ...`). Each is leader-elected, so another master's
+   instance takes over while this one restarts. Wait for the pod to be
+   `Running` and `Ready`:
+   `kubectl -n kube-system get pod -l component=kube-controller-manager -o wide`.
+4. Verify `profiling` is off:
+   `kubectl --server=https://<node-ip>:6443 get --raw /debug/pprof/` must
+   return a 404, not an index page.
+5. Check etcd before the next master:
+   `etcdctl endpoint health --cluster` and `endpoint status --cluster -w table`
+   (commands in [Debugging](debugging.md#etcd)). All three members healthy,
+   one leader, no recent leader change. If anything is off, stop.
+6. Confirm `kubectl logs` against a pod on every node still works (it
+   exercises the apiserver-to-kubelet path).
+
+Move the VIP off the holder before applying on it (step 3 of
+[Rolling a change out](#rolling-a-change-out)). After the last master:
+confirm Flux is reconciling (`flux get kustomizations -A | grep -v True`
+shows nothing new) and that the Prometheus control-plane targets are up.
+
+Do not run the three components' renders on two masters at once.
+
+Rollback is the per-master manifest copy described in [Rollback](#rollback),
+in the same order; the controller-manager and scheduler manifests restore the
+same way.
 
 ## Rolling a change out
 

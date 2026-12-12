@@ -149,6 +149,9 @@ class Config:
     # The model LiteLLM must report having served. Anything else (a fallback
     # leg) is treated as the model being unavailable.
     expected_model: str = "qwen3.6-35b-a3b"
+    # Exit non-zero (CronJobLastRunFailed) once this many runs in a row stopped
+    # because the model was unavailable or a fallback answered.
+    max_deferred_runs: int = 3
 
     @staticmethod
     def from_env() -> "Config":
@@ -177,6 +180,7 @@ class Config:
             time_budget_s=int(os.environ.get("TIME_BUDGET_S", "3000")),
             state_path=os.environ.get("STATE_PATH", ""),
             expected_model=os.environ.get("LLM_EXPECTED_MODEL", "qwen3.6-35b-a3b"),
+            max_deferred_runs=int(os.environ.get("MAX_DEFERRED_RUNS", "3")),
         )
 
 
@@ -300,6 +304,22 @@ _DATE_TOKEN = re.compile(r"^\d{1,2}/\d{1,2}/\d{2,4}$")
 _SIGN_TOKENS = frozenset(("-", "−", "–", "—", "~", "+", "±"))
 _RANGE_END = re.compile(r"(?:\d[\d.,]*\s?-\s?\d[\d.,]*|[<>]=?\s?\d[\d.,]*)(?:\s0\d)?$")
 _BARE_WORDS = re.compile(r"^[A-Za-z][A-Za-z ,.'()/-]*$")
+_RANGE_TOKEN = re.compile(r"^\d[\d.,]*[-‐-–]\d[\d.,]*$")   # 70-99 as one token
+# Footnote or performing-site code printed after the range ("01", "EN"). "IU"
+# is a unit, and a flag token is never read as a site code.
+_SITE_CODE = re.compile(r"^(?:0\d|(?!IU$)[A-Z]{2}[A-Z0-9]?)$")
+# Qualitative result words. "not"/"non" only ever lead a two-word value.
+_QUAL_WORDS = frozenset(("positive", "negative", "reactive", "nonreactive", "non-reactive",
+                         "detected", "equivocal", "indeterminate", "borderline", "not", "non"))
+_UNIT_WORDS = frozenset(("fl", "pg", "sec", "seconds", "mm", "mmhg", "iu", "units", "ratio"))
+_NUM_RE = r"\d+(?:[.,]\d+)*"
+# A whole printed reference range: "70-99", "65 - 99", "-2.0-2.0", "<1.0", ">=60",
+# "> OR = 60", or one qualitative reference word. Nothing else is a range.
+_RANGE_GRAMMAR = re.compile(
+    rf"[-−]?{_NUM_RE}\s?[-‐-–]\s?[-−]?{_NUM_RE}"
+    rf"|(?:[<>≤≥]=?|[<>]\s?or\s?=)\s?{_NUM_RE}"
+    r"|negative|non[- ]?reactive|not detected|none detected|normal|not estab\.?",
+    re.IGNORECASE)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -352,6 +372,10 @@ def match_row(tokens: list[str], r: dict, hdr: TableHeader) -> str | None:
         t = t[:-1]                      # trailing performing-site code
     suffix = units + rng if hdr.units_first else rng + units
     cut = len(t) - len(suffix)
+    if ((cut < 0 or t[cut:] != suffix) and t and _SITE_CODE.match(t[-1])
+            and not is_flag_token(t[-1])):
+        t = t[:-1]                      # trailing performing-site code ("EN")
+        cut = len(t) - len(suffix)
     if cut < 0 or t[cut:] != suffix:
         return "units/range are not the row's last columns"
     middle = t[:cut]
@@ -451,24 +475,153 @@ def _value_then_range(line: str) -> int | None:
     return first
 
 
-def result_row_lines(lines: list[str], headers: dict) -> list[int]:
-    """Name lines of the numeric result rows under a results header.
+def _is_value(tok: str) -> bool:
+    return _NUM_TOKEN.match(tok) is not None or tok.casefold() in _QUAL_WORDS
 
-    A row is letter-led name words, a value, then more columns ending in a
-    printed range (see _value_then_range). A row that OCR wrapped counts too:
-    a bare name line (optionally with a footnote code) followed by a line that
+
+def _units_like(tok: str) -> bool:
+    return (re.search(r"[A-Za-z%]", tok) is not None
+            and (re.search(r"[/%^*]", tok) is not None or tok.casefold() in _UNIT_WORDS))
+
+
+def _column_token(tok: str) -> bool:
+    """A token that can fill a column after the value: flag, previous result,
+    date, units, range (or a piece of one), site code, qualitative word."""
+    return bool(_NUM_TOKEN.match(tok) or _RANGE_TOKEN.match(tok) or tok in _SIGN_TOKENS
+                or is_flag_token(tok) or _DATE_TOKEN.match(tok) or _SITE_CODE.match(tok)
+                or tok.casefold() in _QUAL_WORDS or _units_like(tok))
+
+
+def _name_ok(toks: list[str]) -> bool:
+    """Tokens that can form a test name: no date, no label or time (':'), and
+    at least one word of 2+ letters that is not a flag or qualitative word
+    ("25-OH Vitamin D", "WBC" and "eGFR" qualify; "Negative" or "H" alone do not)."""
+    return (bool(toks) and not any(_DATE_TOKEN.match(t) or ":" in t for t in toks)
+            and any(len(re.findall(r"[A-Za-z]", t)) >= 2 and not is_flag_token(t)
+                    and t.casefold() not in _QUAL_WORDS for t in toks))
+
+
+def _row_value_index(toks: list[str]) -> int | None:
+    """Index of the value when `toks` read as a test name then a value."""
+    v = next((k for k in range(1, len(toks)) if _is_value(toks[k])), None)
+    return v if v is not None and _name_ok(toks[:v]) else None
+
+
+def _qual_groups(toks: list[str]) -> int:
+    """Qualitative words in `toks`, counting "Non Reactive"/"Not Detected" once."""
+    n, k = 0, 0
+    while k < len(toks):
+        if toks[k].casefold() in _QUAL_WORDS:
+            n += 1
+            if toks[k].casefold() in ("non", "not") and k + 1 < len(toks):
+                k += 1
+        k += 1
+    return n
+
+
+def _is_result_row(line: str, hdr: TableHeader | None = None) -> bool:
+    """`line` reads as one result row the way match_row parses one: a test
+    name, a value, then ONLY column tokens. A numeric value needs at least one
+    column after it (a bare "name number" line is indistinguishable from a
+    header field such as an account number); a qualitative value ("Reactive")
+    does not. Extra numbers or dates after the value count only as a
+    previous-result column: under a header that has one, and with the
+    previous result's date printed (so an interpretation table such as
+    "2X Avg.Risk 9.6 7.1" under a lipid result is not a row). At most one qualitative reference after the value. A value that
+    is the low end of a spaced range ("70 - 99") is not a value.
+    """
+    toks = line.split()
+    v = _row_value_index(toks)
+    if v is None:
+        return False
+    rest = toks[v + 1:]
+    if not all(_column_token(t) for t in rest) or _qual_groups(rest) > 1:
+        return False
+    if len(rest) > 1 and rest[0] in _SIGN_TOKENS and _NUM_TOKEN.match(rest[1]):
+        return False
+    extra_num = any(_NUM_TOKEN.match(t) and not _FOOTNOTE.match(t) for t in rest)
+    has_date = any(_DATE_TOKEN.match(t) for t in rest)
+    if (extra_num or has_date) and not (hdr and hdr.previous and has_date):
+        return False
+    return bool(rest) or not _NUM_TOKEN.match(toks[v])
+
+
+def _has_column(toks: list[str]) -> bool:
+    return any(t not in _SIGN_TOKENS for t in toks)
+
+
+def field_problem(r: dict) -> str | None:
+    """Shape checks on the extracted range and units, independent of the OCR
+    match: a range must be one whole range expression and units one unit
+    token, so a model that folds columns together ("mg/dL 70-99") or puts a
+    number in the units field is rejected even if the row text matches."""
+    rr = norm_ws(r.get("ref_range") or "")
+    if rr and not _RANGE_GRAMMAR.fullmatch(rr):
+        return "reference range is not a single printed range"
+    u = norm_ws(r.get("units") or "")
+    if u and (" " in u or _NUM_TOKEN.match(u) or _RANGE_TOKEN.match(u)
+              or not re.search(r"[A-Za-z%]", u)):
+        return "units are not a single unit token"
+    return None
+
+
+def two_up_lines(lines: list[str], headers: dict) -> list[int]:
+    """Lines under a results header that hold two complete result rows side
+    by side ("WBC 5.2 x10E3/uL 3.4-10.8 RBC 4.50 x10E6/uL 4.14-5.80"): a test
+    name, value and at least one column, then a second test name, value and at
+    least one column. The verify gate reads one result per row, so such a
+    document goes to manual import."""
+    out, hdr = [], None
+    for i, ln in enumerate(lines):
+        if i in headers:
+            hdr = headers[i]
+            continue
+        toks = ln.split()
+        v = _row_value_index(toks) if hdr else None
+        if v is None:
+            continue
+        k = v + 1
+        # A capitalised short word followed by a value is the next test's
+        # name ("RBC 4.50"), not a site code; a flag ("HH") never is.
+        while k < len(toks) and _column_token(toks[k]) and not (
+                _SITE_CODE.match(toks[k]) and toks[k][:1].isalpha()
+                and not is_flag_token(toks[k])
+                and k + 1 < len(toks) and _is_value(toks[k + 1])):
+            k += 1
+        if k == len(toks) or not _has_column(toks[v + 1:k]):
+            continue
+        second = toks[k:]
+        w = _row_value_index(second)
+        if w is not None and _has_column(second[w + 1:]) and _is_result_row(" ".join(second), hdr):
+            out.append(i)
+    return out
+
+
+def result_row_lines(lines: list[str], headers: dict) -> list[int]:
+    """Name lines of the result rows under a results header.
+
+    A row is any line _is_result_row accepts (test name, numeric or
+    qualitative value, then only flag / units / range / site columns, plus
+    previous-result columns under a header that has them), or a line whose value is followed by columns ending in a
+    printed range (_value_then_range). A row that OCR wrapped counts too: a
+    bare name line (optionally with a footnote code) followed by a line that
     starts with the value, unless the layout is column-wise. The completeness
     check needs every one of these lines covered by an extracted result.
     """
-    out, inside = [], False
+    out, hdr = [], None
     for i, ln in enumerate(lines):
         if i in headers:
-            inside = True
+            hdr = headers[i]
             continue
-        if not inside:
+        if hdr is None:
             continue
         toks = ln.split()
-        if not toks or not toks[0][:1].isalpha():
+        if not toks:
+            continue
+        if _is_result_row(ln, hdr):
+            out.append(i)
+            continue
+        if not toks[0][:1].isalpha():
             continue
         first = _value_then_range(ln)
         if first is not None:
@@ -517,8 +670,33 @@ def date_renderings(d: dt.date) -> list[str]:
     ]))
 
 
+# A role label owns the text after it, up to the next patient label. That text is
+# somebody else's identity (the guarantor, the ordering physician ...), so it never
+# counts as the patient's name or DOB.
+_ROLE_LABEL = (r"\b(?:guarantor|subscriber|insured|responsible\s+party|policy\s*holder|parent"
+               r"|guardian|ordering|physician|provider|referring|doctor|spouse|emergency\s+contact)\b")
+_OWNER = re.compile(r"(?P<role>" + _ROLE_LABEL + r")|(?P<patient>\bpatient\b(?!['’]s))", re.I)
 _PATIENT_LABEL = re.compile(r"\b(?:patient|name|dob|d\.o\.b\.?|date of birth|birth\s?date|born)\b", re.I)
-_PATIENT_NAMED = re.compile(r"(?:\bpatient(?:\s+name)?|^name)\s*:\s*(.*)$", re.I)
+_DOB_LABEL = re.compile(r"(?:\bdob|\bd\.o\.b\.?|\bdate of birth|\bbirth\s?date|\bborn)(?!\w)\s*[:#.-]?\s*", re.I)
+# A patient-name label. "patient:" counts anywhere on the line; a bare
+# "Patient" or "Name" only at the line start, and then only when a LAST, FIRST
+# name or a DOB label follows on the line ("Patient Report" is a heading).
+_NAME_LABEL = re.compile(
+    r"(?P<explicit>\bpatient(?:['’]?s)?\s+(?:(?:full|legal)\s+)?name\b|\bname\s+of\s+patient\b)"
+    r"|(?P<colon>\bpatient\s*:|^\W*name\s*:)"
+    r"|(?P<bare>^\W*(?:patient|name)\b)", re.I)
+_LAST_FIRST = re.compile(r"^\W*[a-z][a-z'’-]+\s*,\s*[a-z][a-z'’-]+", re.I)
+_VALUE_END = re.compile(r"(?:\bdob|\bd\.o\.b|\bdate of birth|\bbirth\s?date|\bborn|\bsex\b|\bgender\b"
+                        r"|\bage\b|\bmrn\b|\bid\b|\baccount\b|\bphone\b|\baddress\b"
+                        r"|\b[a-z]+\s*#)", re.I)  # "Control #": the next column header
+# A line made only of label words: a tabular header whose values are on the next line.
+_LABEL_ONLY = re.compile(
+    r"^(?:[\s:#|/().,-]|\b(?:patient['’]?s?|name|first|last|middle|full|legal|of|dob|d\.o\.b|date"
+    r"|birth|birthdate|born|sex|gender|age|id|mrn|details|information|info)\b)*$", re.I)
+_PRINTED_DATE = re.compile(
+    r"(?<![\w/.-])(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}"
+    r"|[a-z]{3,9}\.? \d{1,2},? \d{4}|\d{1,2}[ -][a-z]{3,9}[ -]\d{2,4})(?![\w/-]|\.\d)", re.I)
+_HONORIFICS = frozenset(("mr", "mrs", "ms", "miss", "mx", "dr"))
 
 
 def _date_token(text: str, rendering: str) -> bool:
@@ -527,14 +705,33 @@ def _date_token(text: str, rendering: str) -> bool:
     return re.search(pat, text) is not None
 
 
-def patient_gate(ocr: str, name: str, dob: str, *, window: int = 2) -> list[str]:
-    """The document must name the patient AND carry their date of birth, each
-    within `window` lines of a Patient / Name / DOB label, and no patient label
-    may name somebody else.
+def _patient_text(line: str) -> str:
+    """`line` with every role-owned span (guarantor, subscriber ...) blanked out."""
+    out, keep, pos = [], True, 0
+    for m in _OWNER.finditer(line):
+        if keep:
+            out.append(line[pos:m.start()])
+        keep, pos = m.group("patient") is not None, m.start()
+    if keep:
+        out.append(line[pos:])
+    return " ".join(out).strip()
 
-    Excludes other household members' documents (and pets'), and documents
-    where the patient's name appears only as guarantor or subscriber. Fails
-    CLOSED when the patient identity is not configured.
+
+def patient_gate(ocr: str, name: str, dob: str) -> list[str]:
+    """The document must name the patient AND carry their date of birth in one
+    patient block, and no patient label may name somebody else.
+
+    A patient block is a line with a Patient / Name / DOB label plus the
+    patient label lines directly under it (at most 4 lines: a vertical
+    "Patient ... / Date of Birth ..." layout), plus the value line under a
+    tabular header made only of labels ("Patient Name  DOB"). Text after a role label
+    (guarantor, subscriber, insured, responsible party, policy holder,
+    parent/guardian, ordering physician/provider ...) is not part of any block,
+    so a document where the patient is only the guarantor or subscriber fails.
+    A patient-name label ("Patient:", "Patient Name", or a bare "Patient" /
+    "Name" at a line start followed by LAST, FIRST) must name this patient, and
+    a full date printed right after a DOB label must be this patient's DOB.
+    Fails CLOSED when the patient identity is not configured.
     """
     if not name or not dob:
         return ["patient identity not configured (PATIENT_NAME/PATIENT_DOB)"]
@@ -542,32 +739,78 @@ def patient_gate(ocr: str, name: str, dob: str, *, window: int = 2) -> list[str]
         d = dt.date.fromisoformat(dob.strip())
     except ValueError:
         return ["PATIENT_DOB is not YYYY-MM-DD"]
-    lines = [ln.casefold() for ln in ocr_lines(ocr)]
+    lines = [_patient_text(ln.casefold()) for ln in ocr_lines(ocr)]
     tokens = [t for t in re.split(r"[\s,]+", name.casefold()) if len(t) >= 2]
-    labels = [i for i, ln in enumerate(lines) if _PATIENT_LABEL.search(ln)]
+    renderings = {r.casefold() for r in date_renderings(d)}
+    is_label = [bool(_PATIENT_LABEL.search(ln)) for ln in lines]
 
-    def near(i: int) -> str:
-        return " ".join(lines[max(0, i - window):i + window + 1])
+    def header(i: int) -> bool:
+        """Line i is a tabular header whose values sit on line i+1."""
+        return (is_label[i] and i + 1 < len(lines) and not is_label[i + 1]
+                and bool(_LABEL_ONLY.match(lines[i])))
 
     def has_name(text: str) -> bool:
         return bool(tokens) and all(
             re.search(r"(?<![a-z])" + re.escape(t) + r"(?![a-z])", text) for t in tokens)
 
-    fails = []
-    if not any(has_name(near(i)) for i in labels):
-        fails.append("patient name not found next to a patient label")
-    renderings = [r.casefold() for r in date_renderings(d)]
-    if not any(_date_token(near(i), r) for i in labels for r in renderings):
-        fails.append("patient DOB not found next to a patient label")
-    for i, ln in enumerate(lines):
-        m = _PATIENT_NAMED.search(ln)
-        if not m:
+    def has_dob(text: str) -> bool:
+        return any(_date_token(text, r) for r in renderings)
+
+    def is_dob(token: str) -> bool:
+        return token.casefold() in renderings or parse_printed_date(token) == d
+
+    def names_patient(value: str) -> bool:
+        """The name at the start of `value` is this patient (one middle name allowed)."""
+        words = [w for w in re.findall(r"[a-z][a-z'’-]+", value) if w not in _HONORIFICS]
+        return not words or (words[0] in tokens
+                             and all(t in words[:len(tokens) + 1] for t in tokens))
+
+    blocks = []
+    for i in range(len(lines)):
+        if not is_label[i]:
             continue
-        text = m.group(1) or (lines[i + 1] if i + 1 < len(lines) else "")
-        words = re.findall(r"[a-z][a-z'-]+", text)[:2]
-        if words and not any(w in tokens for w in words):
-            fails.append("a patient label names another person")
-            break
+        j = i
+        while j + 1 < len(lines) and j - i < 3 and is_label[j + 1]:
+            j += 1
+        if header(j):
+            j += 1
+        blocks.append(" ".join(lines[i:j + 1]))
+
+    fails = []
+    name_ok = [has_name(b) for b in blocks]
+    dob_ok = [has_dob(b) for b in blocks]
+    if not any(name_ok):
+        fails.append("patient name not found next to a patient label")
+    if not any(dob_ok):
+        fails.append("patient DOB not found next to a patient label")
+    if any(name_ok) and any(dob_ok) and not any(a and b for a, b in zip(name_ok, dob_ok)):
+        fails.append("patient name and DOB are not in the same patient block")
+
+    other_person = other_dob = False
+    for i, ln in enumerate(lines):
+        m = _NAME_LABEL.search(ln)
+        if m:
+            rest = ln[m.end():]
+            end = _VALUE_END.search(rest)
+            value = rest[:end.start()] if end else rest
+            if m.group("bare") and not (_LAST_FIRST.match(value) or _DOB_LABEL.search(rest)):
+                value = ""
+            elif not re.search(r"[a-z]", value) and header(i):
+                value = lines[i + 1]
+            if not names_patient(value):
+                other_person = True
+        for m in _DOB_LABEL.finditer(ln):
+            dm = _PRINTED_DATE.match(ln, m.end())
+            if dm and not is_dob(dm.group(0)):
+                other_dob = True
+        if header(i) and _DOB_LABEL.search(ln):
+            dates = [x.group(0) for x in _PRINTED_DATE.finditer(lines[i + 1])]
+            if dates and not any(is_dob(x) for x in dates):
+                other_dob = True
+    if other_person:
+        fails.append("a patient label names another person")
+    if other_dob:
+        fails.append("a different date of birth next to a patient DOB label")
     return fails
 
 
@@ -749,7 +992,12 @@ class Outcome:
     status: str            # see STATUSES
     reason: str = ""       # short and value-free: safe for logs
     detail: list[str] = dataclasses.field(default_factory=list)  # email only
+    # The model produced this outcome (unparseable reply, schema or verify
+    # failure): a later run may get a different answer, so it is retried.
+    model_originated: bool = False
 
+
+MODEL_UNAVAILABLE = "model unavailable"
 
 STATUSES = ("imported", "would-import", "duplicate", "already-imported", "rejected",
             "needs-manual", "needs-triage", "out-of-scope", "unowned", "error",
@@ -945,6 +1193,10 @@ def verify_lab(extraction: dict, ocr: str, patient_name: str, patient_dob: str,
             if not r.get("value"):
                 fails.append("%s: no value" % name)
                 continue
+            bad = field_problem(r)
+            if bad:
+                fails.append("%s: %s" % (name, bad))
+                continue
             if not headers:
                 continue
             rows, why = locate_result(lines, headers, r, all_names)
@@ -952,6 +1204,8 @@ def verify_lab(extraction: dict, ocr: str, patient_name: str, patient_dob: str,
                 fails.append("%s: %s" % (name, why))
                 continue
             covered.update(rows)
+    for i in two_up_lines(lines, headers):
+        fails.append("OCR line %d carries two results; import it manually" % (i + 1))
     for i in result_row_lines(lines, headers):
         if i not in covered:
             fails.append("result row on OCR line %d was not extracted" % (i + 1))
@@ -1004,11 +1258,20 @@ def panel_labs_result(components: list[dict]) -> str:
 
 # Our own provenance note on a record this job wrote (see _source_line).
 _OWN_CITE = re.compile(r"Source: Paperless (\d{1,7}) .*\(imported by paperless-intake\)")
-# A result the lab has not finalized: a human decides what to import.
+# A result the lab has not finalized: a human decides what to import. The
+# status word counts only where a report status is printed: alone at a line
+# start ("PRELIMINARY", "CORRECTED 03/05/2025"), as a right-aligned stamp at a
+# line end, before "report"/"result", after "status", or in "has been
+# corrected". Test names that contain the word (CALCIUM, CORRECTED /
+# CORRECTED CALCIUM / PARTIAL PRESSURE OF CO2 / PARTIAL THROMBOPLASTIN TIME)
+# never count.
+_STATUS_WORD = r"(?:PRELIMINARY|CORRECTED|AMENDED|PARTIAL)"
 _REPORT_STATUS = re.compile(
-    r"\b(?:PRELIMINARY|CORRECTED|AMENDED)\b|\bPARTIAL\b(?!\s+THROMBOPLASTIN)"
-    r"|(?i:\b(?:preliminary|corrected|amended|partial)\s+(?:report|results?)\b)"
-    r"|(?i:\bstatus\s*:\s*(?:preliminary|corrected|amended|partial)\b)")
+    r"(?m)^[^\w\n]*" + _STATUS_WORD + r"\b(?![ \t]*[A-Za-z(])"
+    r"|(?<=[^\s,])[ \t]{2,}" + _STATUS_WORD + r"[ \t]*$"
+    r"|(?i:\b(?:preliminary|corrected|amended|partial)[ \t]+(?:report|results?)\b)"
+    r"|(?i:\bstatus[ \t]*[:-]?[ \t]*(?:preliminary|corrected|amended|partial)\b)"
+    r"|(?i:\b(?:has|have)[ \t]+been[ \t]+(?:corrected|amended)\b)")
 
 _CITE = re.compile(r"paperless(?:://document/|\W{0,3}(?:doc(?:ument)?\W{0,3})?(?:id\W{0,3})?#?\s*)(\d{1,7})\b",
                    re.I)
@@ -1127,6 +1390,12 @@ class MedikeepLabHandler(Handler):
             raise Unhandled("needs-manual", "form layout: " + "; ".join(markers))
         if _REPORT_STATUS.search(ocr):
             raise Unhandled("needs-manual", "report is preliminary, corrected, amended or partial")
+        lines = ocr_lines(ocr)
+        headers = {i: hd for i, ln in enumerate(lines) if (hd := parse_header(ln)) is not None}
+        two_up = two_up_lines(lines, headers)
+        if two_up:   # verify checks one OCR line per result; never sent to the model
+            raise Unhandled("needs-manual", "two results side by side on OCR line(s) %s"
+                            % ", ".join(str(i + 1) for i in two_up))
         gate = patient_gate(ocr, self.patient_name, self.patient_dob)
         if gate:
             raise Unhandled("rejected", "patient gate: " + "; ".join(gate))
@@ -1325,6 +1594,17 @@ def is_new(doc: dict, now: dt.datetime, hours: int) -> bool:
 PARTIAL_WRITE = "earlier partial write"
 
 
+# Settings that change what a terminal outcome would be. Only their hash is stored.
+_CONFIG_ENV = ("PATIENT_NAME", "PATIENT_DOB", "PATIENT_ID", "MEDICAL_DOC_TYPE_IDS",
+               "MEDICAL_CORRESPONDENT_IDS", "MEDICAL_LAB_CORRESPONDENT_IDS",
+               "MEDICAL_MANUAL_DOC_TYPE_IDS")
+
+
+def config_hash(env: dict, cfg: Config) -> str:
+    parts = [env.get(k, "").strip() for k in _CONFIG_ENV] + [cfg.llm_model, cfg.expected_model]
+    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
+
+
 def _code_hash() -> str:
     try:
         with open(__file__, "rb") as f:
@@ -1338,15 +1618,25 @@ class ResultCache:
     re-extracted every day.
 
     Keyed by Paperless doc id; an entry only applies while the document's OCR
-    text AND this program's code are unchanged (one sha256 over both). Holds
-    status and the short value-free reason, never document content. Fails
-    open: an unreadable or unwritable file just means a fresh extraction.
+    text, this program's code AND the run configuration (patient identity,
+    model, filter ids) are unchanged: one sha256 over all three, so the file
+    holds the hash only. Holds status and the short value-free reason, never
+    document content. A model-originated rejection (unparseable reply, schema
+    or verify-gate failure) is cached only after it repeats on MODEL_RETRIES
+    runs; a model classification (out-of-scope, needs-manual) is cached at once. Fails open: an unreadable or unwritable
+    file just means a fresh extraction. Deleting the file re-evaluates
+    everything.
+
+    The "_meta" entry carries run-level counters (consecutive model-deferred
+    runs); it is never a doc id.
     """
 
     TERMINAL = ("rejected", "duplicate", "out-of-scope", "needs-manual")
+    MODEL_RETRIES = 3
+    META = "_meta"
 
-    def __init__(self, path: str, code_hash: str | None = None):
-        self.path, self.code = path, code_hash or _code_hash()
+    def __init__(self, path: str, code_hash: str | None = None, config_hash: str = ""):
+        self.path, self.code, self.config = path, code_hash or _code_hash(), config_hash
         self.data: dict = {}
         self.dirty = False
         if not path:
@@ -1361,22 +1651,42 @@ class ResultCache:
             LOG.warning("result cache unreadable (%s); starting empty", type(e).__name__)
 
     def digest(self, ocr: str) -> str:
-        return hashlib.sha256((self.code + "\0" + ocr).encode("utf-8", "replace")).hexdigest()
+        return hashlib.sha256((self.code + "\0" + self.config + "\0" + ocr)
+                              .encode("utf-8", "replace")).hexdigest()
 
     def get(self, doc_id: int, digest: str) -> dict | None:
         e = self.data.get(str(doc_id))
-        return e if isinstance(e, dict) and e.get("sha256") == digest else None
+        return (e if isinstance(e, dict) and e.get("sha256") == digest and "status" in e
+                else None)
 
     def put(self, doc_id: int, digest: str, out: Outcome) -> None:
         if not self.path:
             return
         key = str(doc_id)
         if out.status in self.TERMINAL:
+            if out.model_originated and out.status == "rejected":
+                prev = self.data.get(key)
+                n = (prev.get("attempts", 0) + 1
+                     if isinstance(prev, dict) and prev.get("sha256") == digest else 1)
+                if n < self.MODEL_RETRIES:
+                    self.data[key] = {"sha256": digest, "attempts": n}
+                    self.dirty = True
+                    return
             self.data[key] = {"sha256": digest, "status": out.status, "reason": out.reason}
             self.dirty = True
         elif key in self.data:
             del self.data[key]
             self.dirty = True
+
+    def note_run(self, model_deferred: bool) -> int:
+        """Count consecutive runs stopped by an unavailable model; returns the count."""
+        meta = self.data.get(self.META)
+        meta = meta if isinstance(meta, dict) else {}
+        n = int(meta.get("consecutive_deferred", 0) or 0) + 1 if model_deferred else 0
+        if n != meta.get("consecutive_deferred", 0):
+            self.data[self.META] = {**meta, "consecutive_deferred": n}
+            self.dirty = True
+        return n
 
     def save(self) -> None:
         if not (self.path and self.dirty):
@@ -1450,15 +1760,20 @@ class Scanner:
             left = self.cfg.time_budget_s - (self.clock() - state["started"])
             if left < self.cfg.llm_timeout + 60:
                 return Outcome(doc_id, handler.name, "deferred", "run time budget")
+        except Unhandled as u:
+            return Outcome(doc_id, handler.name, u.status, u.reason.split(":")[0],
+                           detail=[u.reason])
+        try:
             state["extractions"] += 1
             ex = handler.extract(doc, ocr, self.llm)
         except Unhandled as u:
             return Outcome(doc_id, handler.name, u.status, u.reason.split(":")[0],
-                           detail=[u.reason])
+                           detail=[u.reason], model_originated=True)
         fails = handler.verify(ex, ocr)
         if fails:
             return Outcome(doc_id, handler.name, "rejected",
-                           "verify gate: %d failure(s)" % len(fails), detail=fails)
+                           "verify gate: %d failure(s)" % len(fails), detail=fails,
+                           model_originated=True)
         out = handler.write(doc, ex, self.cfg.dry_run)
         if out.status in ("imported", "would-import"):
             state["imports"] += 1
@@ -1468,13 +1783,17 @@ class Scanner:
         """Returns (outcomes, write_fault)."""
         state = {"extractions": 0, "imports": 0, "started": self.clock()}
         outcomes: list[Outcome] = []
+        self.deferred_runs = 0
         try:
             for doc in docs:
                 try:
                     out = self.process(doc, force=force, state=state)
                 except LLMUnavailable as e:
                     LOG.warning("local model unavailable (%s); stopping this run cleanly", e)
-                    outcomes.append(Outcome(doc["id"], "-", "deferred", "model unavailable"))
+                    outcomes.append(Outcome(
+                        doc["id"], "-", "deferred", MODEL_UNAVAILABLE,
+                        detail=["a fallback model answered" if "unexpected model" in str(e)
+                                else "no answer (unreachable, timeout, overload or 5xx)"]))
                     break
                 except WriteFailed as e:
                     LOG.error("write fault, stopping writes: %s", e)
@@ -1485,6 +1804,8 @@ class Scanner:
                 LOG.info("doc %s: %s %s%s", out.doc_id, out.handler, out.status,
                          " (%s)" % out.reason if out.reason else "")
         finally:
+            self.deferred_runs = self.cache.note_run(
+                any(o.reason == MODEL_UNAVAILABLE for o in outcomes))
             self.cache.save()
         return outcomes, False
 
@@ -1497,18 +1818,25 @@ def summarize(outcomes: list[Outcome]) -> dict:
 
 
 def render_email(outcomes: list[Outcome], docs_by_id: dict, cfg: Config,
-                 now: dt.datetime, paperless: Paperless) -> str | None:
-    """Markdown body, or None when there is nothing new worth a mail."""
+                 now: dt.datetime, paperless: Paperless, deferred_runs: int = 0) -> str | None:
+    """Markdown body, or None when there is nothing new worth a mail. A run
+    stopped by an unavailable model (or a fallback answer) always mails."""
     head = {"imported", "would-import", "error"}
     attention = {"rejected", "needs-manual", "needs-triage"}
     show = [o for o in outcomes
             if o.status in head or o.reason == PARTIAL_WRITE
             or (o.status in attention
                 and is_new(docs_by_id.get(o.doc_id, {}), now, cfg.report_new_hours))]
-    if not show:
+    model_down = [o for o in outcomes if o.reason == MODEL_UNAVAILABLE]
+    if not show and not model_down:
         return None
     lines = ["%s run. Counts: %s" % ("DRY-RUN (nothing written)" if cfg.dry_run else "LIVE",
                                      json.dumps(summarize(outcomes)))]
+    if model_down:
+        lines.append("Run stopped: local model unavailable (%s). Consecutive runs stopped "
+                     "this way: %d; the job fails at %d." % (
+                         "; ".join(model_down[0].detail) or "unknown", max(deferred_runs, 1),
+                         cfg.max_deferred_runs))
     deferred = [o for o in outcomes if o.status == "deferred"]
     if deferred:
         lines.append("Deferred to a later run: %d (%s)" % (
@@ -1553,7 +1881,8 @@ def main(argv: list[str] | None = None) -> int:
     paperless = Paperless(cfg.paperless_url, cfg.paperless_token, cfg.paperless_public_url)
     llm = LLM(cfg.llm_url, cfg.llm_model, cfg.llm_timeout, cfg.expected_model)
     scanner = Scanner(cfg, paperless, llm, build_handlers(dict(os.environ), paperless),
-                      cache=ResultCache(cfg.state_path))
+                      cache=ResultCache(cfg.state_path,
+                                        config_hash=config_hash(dict(os.environ), cfg)))
     now = dt.datetime.now(dt.timezone.utc)
 
     try:
@@ -1569,7 +1898,8 @@ def main(argv: list[str] | None = None) -> int:
     summary = summarize(outcomes)
     LOG.info("PAPERLESS_INTAKE_RESULT=%s", json.dumps(
         {"dry_run": cfg.dry_run, "docs_scanned": len(docs), **summary}, sort_keys=True))
-    body = render_email(outcomes, {d["id"]: d for d in docs}, cfg, now, paperless)
+    body = render_email(outcomes, {d["id"]: d for d in docs}, cfg, now, paperless,
+                        deferred_runs=scanner.deferred_runs)
     if body is None:
         LOG.info("nothing new to report; no email sent")
     elif args.no_email:
@@ -1577,9 +1907,23 @@ def main(argv: list[str] | None = None) -> int:
     else:
         notify(cfg, "paperless-intake: %s" % ", ".join(
             "%d %s" % (v, k) for k, v in summary.items()
-            if k in ("imported", "would-import", "rejected", "needs-manual", "error")) or "report",
+            if k in ("imported", "would-import", "rejected", "needs-manual", "error"))
+            or ("model unavailable" if any(o.reason == MODEL_UNAVAILABLE for o in outcomes)
+                else "report"),
             body)
-    return 1 if fault else 0
+    return exit_code(fault, scanner.deferred_runs, cfg)
+
+
+def exit_code(fault: bool, deferred_runs: int, cfg: Config) -> int:
+    """1 on a write fault, or once the model has been unavailable for
+    MAX_DEFERRED_RUNS runs in a row (so CronJobLastRunFailed fires)."""
+    if fault:
+        return 1
+    if cfg.max_deferred_runs > 0 and deferred_runs >= cfg.max_deferred_runs:
+        LOG.error("model unavailable on %d consecutive runs (limit %d); failing the run",
+                  deferred_runs, cfg.max_deferred_runs)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

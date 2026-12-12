@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import json
 import os
 import tempfile
 import unittest
@@ -462,6 +463,115 @@ class ColumnAwareGateTest(unittest.TestCase):
         self.assertTrue(self.verify(LAB_EXTRACTION, ocr))
 
 
+class CompletenessAndFieldTest(unittest.TestCase):
+    """Every result-shaped row under the header must be extracted, and the
+    extracted range and units must each be one well-formed field."""
+
+    ROWS = {
+        "range then units": ("Fasting Glucose 130 H 65-99 mg/dL", None),
+        "units only": ("eGFR 45 L mL/min/1.73",
+                       dict(test_name="eGFR", value="45", flag="L",
+                            units="mL/min/1.73", ref_range=None)),
+        "flag only": ("BUN/Creatinine Ratio 31 H",
+                      dict(test_name="BUN/Creatinine Ratio", value="31", flag="H",
+                           units=None, ref_range=None)),
+        "qualitative reactive": ("HIV Ab Reactive",
+                                 dict(test_name="HIV Ab", value="Reactive", flag=None,
+                                      units=None, ref_range=None)),
+        "qualitative positive": ("Hep B Surface Ag Positive",
+                                 dict(test_name="Hep B Surface Ag", value="Positive",
+                                      flag=None, units=None, ref_range=None)),
+        "trailing site code": ("Potassium 4.1 mmol/L 3.5-5.2 EN",
+                               dict(test_name="Potassium", value="4.1", flag=None,
+                                    units="mmol/L", ref_range="3.5-5.2")),
+        "digit-led name": ("25-OH Vitamin D 12 L",
+                           dict(test_name="25-OH Vitamin D", value="12", flag="L",
+                                units=None, ref_range=None)),
+    }
+
+    def verify(self, ex, ocr):
+        return intake.verify_lab(ex, ocr, NAME, DOB, today=TODAY)
+
+    def test_unextracted_row_of_every_shape_rejects(self):
+        for label, (row, _) in self.ROWS.items():
+            with self.subTest(label):
+                fails = self.verify(LAB_EXTRACTION, lab_with_row(row))
+                self.assertTrue(any("was not extracted" in f for f in fails), fails)
+
+    def test_extracted_row_of_every_shape_passes(self):
+        for label, (row, result) in self.ROWS.items():
+            if result is None:          # range-then-units contradicts this header
+                continue
+            with self.subTest(label):
+                ex = extraction_with(dict(result, category="chemistry"))
+                self.assertEqual(self.verify(ex, lab_with_row(row)), [])
+
+    def test_range_then_units_under_units_first_header_rejects(self):
+        ex = extraction_with({"test_name": "Fasting Glucose", "value": "130", "flag": "H",
+                              "units": "mg/dL", "ref_range": "65-99", "category": "chemistry"})
+        fails = self.verify(ex, lab_with_row("Fasting Glucose 130 H 65-99 mg/dL"))
+        self.assertTrue(any("Fasting Glucose" in f for f in fails), fails)
+
+    def test_quest_style_header_is_not_a_results_header(self):
+        # Kept fail-closed by decision: no document in the corpus uses this
+        # layout, so it goes to manual import rather than an untested parser.
+        quest = LAB_OCR.replace(
+            "Test               Result  Flag  Units    Reference Interval",
+            "Test Name    In Range   Out Of Range   Reference Range   Lab")
+        fails = self.verify(LAB_EXTRACTION, quest)
+        self.assertTrue(any("no results-table header" in f for f in fails), fails)
+
+    def test_field_shapes(self):
+        ok = [dict(ref_range=r) for r in ("70-99", "65 - 99", "<1.0", ">=60",
+                                           "> OR = 60", "Negative", "Non Reactive")]
+        ok += [dict(units=u) for u in ("mg/dL", "mL/min/1.73", "x10E3/uL", "%")]
+        bad = [dict(ref_range=r) for r in ("mg/dL 70-99", "70-99 H", "see note", "99")]
+        bad += [dict(units=u) for u in ("mg/dL 70-99", "70-99", "5", "mg dL")]
+        for r in ok:
+            with self.subTest(ok=r):
+                self.assertIsNone(intake.field_problem(r))
+        for r in bad:
+            with self.subTest(bad=r):
+                self.assertIsNotNone(intake.field_problem(r))
+
+    def test_folded_fields_reject_even_when_row_matches(self):
+        ex = copy.deepcopy(LAB_EXTRACTION)
+        ex["panels"][0]["results"][1]["units"] = "mmol/L 134-144"
+        ex["panels"][0]["results"][1]["ref_range"] = None
+        fails = self.verify(ex, LAB_OCR)
+        self.assertTrue(any("Sodium: units" in f for f in fails), fails)
+
+    def test_two_up_line_goes_manual(self):
+        row = "WBC 5.2 x10E3/uL 3.4-10.8 RBC 4.50 x10E6/uL 4.14-5.80"
+        for res in ([{"test_name": "WBC", "value": "5.2", "units": "x10E3/uL",
+                      "ref_range": "3.4-10.8"}],
+                    [{"test_name": "WBC", "value": "5.2", "units": "x10E3/uL",
+                      "ref_range": "3.4-10.8"},
+                     {"test_name": "RBC", "value": "4.50", "units": "x10E6/uL",
+                      "ref_range": "4.14-5.80"}]):
+            ex = copy.deepcopy(LAB_EXTRACTION)
+            for r in res:
+                ex["panels"][0]["results"].append(dict(r, flag=None, category="hematology"))
+            fails = self.verify(ex, lab_with_row(row))
+            self.assertTrue(any("two results" in f for f in fails), fails)
+
+    def test_previous_column_needs_its_date(self):
+        prev = intake.TableHeader(units_first=True, previous=True)
+        # A row with a previous result prints the previous value and its date.
+        self.assertTrue(intake._is_result_row("Ratio Index 3.1 3.4 01/02/2020 ratio 0.0-5.0", prev))
+        # An interpretation table under a result (risk multiples by sex) is not a row,
+        # and bare extra numbers never count without a previous-result header.
+        self.assertFalse(intake._is_result_row("2X Avg.Risk 9.6 7.1", prev))
+        self.assertFalse(intake._is_result_row("Avg.Risk 5.0 4.4", prev))
+        self.assertFalse(intake._is_result_row("Ratio Index 3.1 3.4 01/02/2020 ratio 0.0-5.0"))
+
+    def test_flag_followed_by_spaced_range_is_not_two_up(self):
+        lines = intake.ocr_lines(lab_with_row("Potassium 6.9 HH mmol/L 3.5 - 5.2"))
+        headers = {i: h for i, ln in enumerate(lines)
+                   if (h := intake.parse_header(ln)) is not None}
+        self.assertEqual(intake.two_up_lines(lines, headers), [])
+
+
 class TokenTest(unittest.TestCase):
     def test_number_token_boundaries(self):
         self.assertTrue(intake.has_number_token("Glucose 5 mg/dL", "5"))
@@ -518,6 +628,59 @@ class PatientGateTest(unittest.TestCase):
                        "%s: EXAMPLE, ALEX    DOB: 01/02/1980\n" % role)
                 self.assertIn("a patient label names another person",
                               intake.patient_gate(ocr, NAME, DOB))
+
+    def test_patient_only_in_a_role_line_is_rejected(self):
+        # The configured patient appears only as guarantor / responsible party;
+        # the patient label names somebody else.
+        cases = (
+            "Patient: EXAMPLE, SAM  DOB: 05/06/1982\nGuarantor: EXAMPLE, ALEX  DOB: 01/02/1980",
+            "Patient: SAMPLE, ALEX  DOB: 05/06/1990\nGuarantor: EXAMPLE, ALEX  DOB: 01/02/1980",
+            "Patient Name SAMPLE, JORDAN  DOB 05/06/1990\nGuarantor Name EXAMPLE, ALEX  DOB 01/02/1980",
+            "Patient Name   DOB\nSAMPLE, JORDAN   05/06/1990\nResponsible Party: EXAMPLE, ALEX 01/02/1980",
+            "Patient: SAMPLE, JORDAN\nPolicy Holder: EXAMPLE, ALEX  DOB: 01/02/1980",
+            "Patient: SAMPLE, JORDAN  Parent/Guardian: EXAMPLE, ALEX  DOB: 01/02/1980",
+            "Patient: SAMPLE, JORDAN\nOrdering Physician: EXAMPLE, ALEX  DOB: 01/02/1980",
+        )
+        for ocr in cases:
+            with self.subTest(ocr=ocr):
+                fails = intake.patient_gate("ACME Reference Laboratory\n" + ocr + "\n", NAME, DOB)
+                self.assertTrue(fails)
+                self.assertIn("patient name not found next to a patient label", fails)
+
+    def test_role_text_never_counts_for_the_patient(self):
+        # Every token is present, but only inside the subscriber's segment.
+        ocr = "Patient: EXAMPLE\nSubscriber: ALEX EXAMPLE  DOB: 01/02/1980\n"
+        self.assertIn("patient name not found next to a patient label",
+                      intake.patient_gate(ocr, NAME, DOB))
+
+    def test_different_dob_next_to_a_patient_dob_label_fails(self):
+        ocr = ("Patient: EXAMPLE, ALEX  DOB: 05/06/1990\n"
+               "Comment: born 01/02/1980\n")
+        self.assertIn("a different date of birth next to a patient DOB label",
+                      intake.patient_gate(ocr, NAME, DOB))
+
+    def test_name_and_dob_must_be_in_one_block(self):
+        ocr = ("Patient: EXAMPLE, ALEX\nfiller\nfiller\nfiller\nfiller\n"
+               "Date of Birth: 01/02/1980\n")
+        self.assertEqual(intake.patient_gate(ocr, NAME, DOB),
+                         ["patient name and DOB are not in the same patient block"])
+
+    def test_patient_layouts_that_pass(self):
+        layouts = {
+            "colon": "Patient: EXAMPLE, ALEX    DOB: 01/02/1980",
+            "no colon": "Patient Name EXAMPLE, ALEX    DOB 01/02/1980",
+            "bare label": "Patient EXAMPLE, ALEX  Date of Birth 01/02/1980",
+            "tabular": "Patient Name        DOB\nEXAMPLE, ALEX       01/02/1980",
+            "vertical": "Patient Alex Example\nAccount Name\nDate of Birth 01/02/1980\nSex X",
+            "name-led": "EXAMPLE, ALEX  DOB: 01/02/1980  Patient Report",
+            "first last": "Name: Alex Example   Date of Birth: Jan 2, 1980",
+            "with physician column": ("Patient Details    Physician Details\n"
+                                      "EXAMPLE, ALEX  DOB: 01/02/1980   SAMPLE, JORDAN MD"),
+        }
+        for kind, head in layouts.items():
+            with self.subTest(layout=kind):
+                ocr = "ACME Reference Laboratory\n" + head + "\nCollected: 03/04/2025\n"
+                self.assertEqual(intake.patient_gate(ocr, NAME, DOB), [])
 
     def test_fails_closed_when_unconfigured(self):
         self.assertTrue(intake.patient_gate(LAB_OCR, "", ""))
@@ -593,19 +756,29 @@ class PrecheckTest(unittest.TestCase):
             h.precheck(LAB_DOC, LAB_OCR)
         self.assertEqual(cm.exception.status, "needs-manual")
 
+    def test_two_up_line_needs_manual_before_the_model(self):
+        ocr = lab_with_row("WBC 5.2 x10E3/uL 3.4-10.8 RBC 4.50 x10E6/uL 4.14-5.80")
+        self.assertEqual(self.status(LAB_DOC, ocr), "needs-manual")
+
     def test_other_patient_rejected(self):
         other = LAB_OCR.replace("EXAMPLE, ALEX", "SAMPLE, JORDAN")
         self.assertEqual(self.status(LAB_DOC, other), "rejected")
 
     def test_unfinalized_report_needs_manual(self):
         for marker in ("PRELIMINARY", "CORRECTED", "AMENDED", "PARTIAL",
-                       "Preliminary report", "Status: Corrected"):
+                       "Preliminary report", "Status: Corrected", "CORRECTED 03/05/2025",
+                       "ACME Reference Laboratory    AMENDED", "Report Status: PARTIAL",
+                       "This report has been corrected."):
             with self.subTest(marker=marker):
                 self.assertEqual(self.status(LAB_DOC, LAB_OCR + marker + "\n"), "needs-manual")
 
     def test_test_names_are_not_report_status(self):
-        ocr = LAB_OCR + "PARTIAL THROMBOPLASTIN TIME\nFinal report\n"
-        self.assertEqual(self.status(LAB_DOC, ocr), "ok")
+        for line in ("PARTIAL THROMBOPLASTIN TIME", "CALCIUM, CORRECTED      9.4   mg/dL  8.6-10.3",
+                     "CORRECTED CALCIUM       9.4   mg/dL  8.6-10.3",
+                     "PARTIAL PRESSURE OF CO2  40   mmHg   35-45",
+                     "Calcium, corrected", "Final report"):
+            with self.subTest(line=line):
+                self.assertEqual(self.status(LAB_DOC, LAB_OCR + line + "\n"), "ok")
 
     def test_generic_type_matches_only_via_correspondent(self):
         # A generic type (e.g. "Order") is left out of MEDICAL_DOC_TYPE_IDS.
@@ -769,14 +942,74 @@ class ResultCacheTest(NoNetworkCase):
         self.addCleanup(self.tmp.cleanup)
         self.path = os.path.join(self.tmp.name, "state.json")
 
-    def run_once(self, ocr=LAB_OCR, llm=None, code="c1", **cfg):
+    def run_once(self, ocr=LAB_OCR, llm=None, code="c1", config="", **cfg):
         pl = FakePaperless({1: ocr})
         h = FakeMedikeep(paperless=pl)
         llm = llm or FakeLLM(dict(LAB_EXTRACTION, document_kind="visit_note"))
-        cache = intake.ResultCache(self.path, code_hash=code)
+        cache = intake.ResultCache(self.path, code_hash=code, config_hash=config)
         sc = intake.Scanner(make_cfg(**cfg), pl, llm, [h], cache=cache)
         outs, _ = sc.run([LAB_DOC])
+        self.deferred_runs = sc.deferred_runs
         return outs[0], llm
+
+    def test_config_change_misses(self):
+        self.run_once(config="a")
+        _, llm = self.run_once(config="a")
+        self.assertEqual(llm.calls, 0)
+        _, llm = self.run_once(config="b")
+        self.assertEqual(llm.calls, 1)
+
+    def test_config_hash_covers_patient_model_and_filters_and_stores_no_value(self):
+        env = {"PATIENT_NAME": "Alex Example", "PATIENT_DOB": "1980-01-02",
+               "MEDICAL_DOC_TYPE_IDS": "10"}
+        base = intake.config_hash(env, make_cfg())
+        for change in ({"PATIENT_NAME": "Sam Example"}, {"PATIENT_DOB": "1980-01-03"},
+                       {"MEDICAL_DOC_TYPE_IDS": "10,11"}):
+            with self.subTest(change=change):
+                self.assertNotEqual(intake.config_hash(dict(env, **change), make_cfg()), base)
+        self.assertNotEqual(intake.config_hash(env, make_cfg(llm_model="fast")), base)
+        self.assertNotEqual(intake.config_hash(env, make_cfg(expected_model="x")), base)
+        self.run_once(config=base)
+        with open(self.path) as f:
+            raw = f.read()
+        self.assertNotIn("Example", raw)
+        self.assertNotIn("1980", raw)
+
+    def test_model_rejection_is_retried_before_it_is_cached(self):
+        bad = intake.Unhandled("rejected", "model reply is not valid JSON")
+        for n in range(intake.ResultCache.MODEL_RETRIES):
+            out, llm = self.run_once(llm=FakeLLM(exc=bad))
+            self.assertEqual((out.status, llm.calls), ("rejected", 1), n)
+        out, llm = self.run_once(llm=FakeLLM(exc=bad))
+        self.assertEqual((out.status, llm.calls), ("rejected", 0))
+        self.assertIn("cached", out.reason)
+
+    def test_verify_gate_rejection_is_retried(self):
+        wrong = copy.deepcopy(LAB_EXTRACTION)
+        wrong["panels"][0]["results"][0]["value"] = "999"
+        out, _ = self.run_once(llm=FakeLLM(wrong))
+        self.assertEqual(out.status, "rejected")
+        _, llm = self.run_once(llm=FakeLLM(wrong))
+        self.assertEqual(llm.calls, 1)
+
+    def test_consecutive_model_unavailable_runs_are_counted(self):
+        down = intake.LLMUnavailable("served by an unexpected model")
+        for n in (1, 2, 3):
+            out, _ = self.run_once(llm=FakeLLM(exc=down))
+            self.assertEqual((out.status, out.reason, self.deferred_runs),
+                             ("deferred", intake.MODEL_UNAVAILABLE, n))
+        self.assertEqual(out.detail, ["a fallback model answered"])
+        cfg = make_cfg()
+        self.assertEqual(intake.exit_code(False, 2, cfg), 0)
+        self.assertEqual(intake.exit_code(False, 3, cfg), 1)
+        self.assertEqual(intake.exit_code(False, 1, make_cfg(max_deferred_runs=1)), 1)
+        self.assertEqual(intake.exit_code(True, 0, cfg), 1)
+        # A run that reaches the model again resets the count; the meta
+        # entry is never read as a document.
+        out, _ = self.run_once()
+        self.assertEqual((out.status, self.deferred_runs), ("needs-manual", 0))
+        with open(self.path) as f:
+            self.assertEqual(json.load(f)["_meta"], {"consecutive_deferred": 0})
 
     def test_terminal_outcome_is_cached(self):
         first, llm1 = self.run_once()
@@ -1096,6 +1329,16 @@ class EmailTest(unittest.TestCase):
                 intake.Outcome(3, "medikeep", "deferred", "run time budget")]
         body = self.render(outs, {1: LAB_DOC, 2: LAB_DOC, 3: LAB_DOC})
         self.assertIn("Deferred to a later run: 2", body)
+
+    def test_model_unavailable_always_mails(self):
+        old = dict(LAB_DOC, added="2024-01-01T00:00:00+00:00")
+        outs = [intake.Outcome(1, "-", "deferred", intake.MODEL_UNAVAILABLE,
+                               detail=["a fallback model answered"])]
+        body = intake.render_email(outs, {1: old}, make_cfg(), self.NOW, FakePaperless({}),
+                                   deferred_runs=2)
+        self.assertIsNotNone(body)
+        self.assertIn("a fallback model answered", body)
+        self.assertIn("Consecutive runs stopped this way: 2; the job fails at 3", body)
 
     def test_dry_run_body(self):
         outs = [intake.Outcome(1, "medikeep", "would-import", detail=["  - Glucose: 105"]),

@@ -29,9 +29,9 @@ It ships **suspended** with **`DRY_RUN=true`**.
    | `verify(extraction, ocr)` | Checks every extracted value against the OCR text, verbatim. | no |
    | `write(...)` | Append-only write, then a read-back that must match. | yes, unless dry run |
 
-   A document whose OCR text and `intake.py` are both unchanged since a run that
-   ended in a terminal outcome (rejected, duplicate, out-of-scope,
-   needs-manual) reuses that outcome without a model call. See
+   A document whose OCR text, `intake.py` and configuration are unchanged
+   since a run that ended in a terminal outcome (rejected, duplicate,
+   out-of-scope, needs-manual) reuses that outcome without a model call. See
    [Result cache](#result-cache).
 4. Write one `PAPERLESS_INTAKE_RESULT=` summary line to the log (counts only),
    and email the run report through notify-mcp when there is something new.
@@ -51,6 +51,12 @@ It ships **suspended** with **`DRY_RUN=true`**.
   model is unavailable: the rest of the run is deferred. Any other 4xx (for
   example an over-window prompt) and a reply that is not valid JSON reject
   that one document.
+- **A stopped run is never silent.** A run stopped because the model was
+  unavailable or a fallback answered always sends the email, whatever else
+  happened, and says which of the two it was. The state file counts such runs
+  in a row; once the count reaches `MAX_DEFERRED_RUNS` (default 3) the Job
+  exits non-zero, so `CronJobLastRunFailed` fires. A run that reaches the
+  model resets the count. Without `STATE_PATH` the count cannot carry over.
 - **No fabrication.** `verify` normalizes whitespace only, never characters.
   Every extracted value must sit in its own column of the test's OCR row:
   - The row is the line that names the test. A test name that is the tail of a
@@ -61,27 +67,61 @@ It ships **suspended** with **`DRY_RUN=true`**.
   - A printed flag must sit right after the value and must equal the
     extracted flag. A flag that was extracted but is not printed there fails.
   - Units and reference range must follow, in the order the table header
-    prints them. A previous-result column (value and date) and a trailing
-    site code are allowed only when the header names a previous result.
+    prints them. A previous-result column (value and date) and a numeric
+    site code are allowed only when the header names a previous result. A
+    trailing letter site code (`EN`) is allowed on any row.
+  - The extracted fields must each be one field. The reference range must be
+    exactly one printed range (`70-99`, `65 - 99`, `<1.0`, `>=60`,
+    `> OR = 60`, `Negative`, `Non Reactive`), and the units one token
+    (`mg/dL`, `mL/min/1.73`, `x10E3/uL`). A range with units or a flag folded
+    in, or units that are a number or a range, fail even when the row text
+    matches.
+  - The table needs a header with a Result column (and Units or Reference).
+    A layout with no Result column, such as an `In Range / Out Of Range`
+    report, is rejected rather than parsed: no document in the current
+    corpus uses one, so a parser for it could not be tested against real OCR.
   - A row whose values OCR wrapped onto the next line may use that line only
     when the name line is bare (or holds only a footnote code), the next line
     starts with a number, and the layout is not column-wise (a list of names
     followed by a list of values). A preceding line is never used.
   - A test name with no letters, or one that is a units string, fails.
-  - **Completeness.** Every numeric result row in a result table must be
+  - **Completeness.** Every result row under a results header must be
     extracted, including a row OCR wrapped onto two lines. A dropped row
-    rejects the whole document. Lines that only look numeric are not rows: an
-    interpretation line whose only number is the range (`Optimal: 70 - 99`),
-    a line of ranges (an age table), and prose such as a page footer.
+    rejects the whole document. A row is a test name (letters, digits
+    allowed: `25-OH Vitamin D`, `eGFR`, `BUN/Creatinine Ratio`), then a
+    numeric or qualitative value (`Reactive`, `Positive`, `Not Detected`),
+    then only column tokens: flag, units, range and site code, in either
+    order. A numeric value needs at least one column after it; a qualitative
+    value needs none. Extra numbers after the value count only as a
+    previous-result column, with its date, under a header that has one.
+    Lines that only look like rows are not: an interpretation line whose
+    value is a label (`Optimal: 70 - 99`), the low end of a spaced range, a
+    line of ranges (an age table), a risk table under a result
+    (`2X Avg.Risk 9.6 7.1`), and prose such as a page footer.
+  - **One result per line.** A line under a results header that holds two
+    complete rows side by side (`WBC 5.2 x10E3/uL 3.4-10.8 RBC 4.50 ...`)
+    makes the document **needs-manual** before any model call, because each
+    row is checked against one OCR line. Verify repeats the check and
+    rejects such a line if one ever reaches it.
   - Any failure rejects the whole document.
-- **Patient gate.** The patient's name and date of birth must each appear
-  within two lines of a Patient / Name / DOB label, and the date must be a
-  whole token (`1/2/80` does not match inside `11/2/80`). A Patient or Name
-  label that names somebody else rejects the document, so a document that
-  names the patient only as guarantor or subscriber does not pass.
+- **Patient gate.** The patient's full name (every token) and date of birth
+  must sit in the same patient block: a line with a Patient / Name / DOB label
+  (colon optional), the label lines directly under it, or a tabular
+  `Patient Name ... DOB` header plus the line of values under it. A line that
+  starts with the name and carries `DOB:` also counts. The date must be a whole
+  token (`1/2/80` does not match inside `11/2/80`). Text after a role label
+  (guarantor, subscriber, insured, responsible party, policy holder,
+  parent/guardian, ordering/referring physician, provider) is never part of a
+  patient block. A Patient or Name label that names somebody else, or a
+  different full date right after a DOB label, rejects the document. So a
+  document that names the patient only as guarantor or subscriber does not
+  pass.
 - **Unfinalized reports are never imported.** OCR that marks the report
-  PRELIMINARY, CORRECTED, AMENDED or PARTIAL is **needs-manual**. (Test names
-  such as PARTIAL THROMBOPLASTIN TIME do not count.)
+  PRELIMINARY, CORRECTED, AMENDED or PARTIAL is **needs-manual**. The word
+  counts only where a status is printed: alone at a line start, as a stamp at
+  a line end, before "report" or "result", after "status", or in "has been
+  corrected". Test names that contain it (PARTIAL THROMBOPLASTIN TIME,
+  CALCIUM, CORRECTED, PARTIAL PRESSURE OF CO2) do not count.
 - **Forms are never interpreted.** Checkbox glyphs, `[ ]` / `[x]` boxes, or a
   run of yes/no options mark the document as a form. A form's OCR lists every
   option whether or not it is ticked, so the document is **needs-manual** and
@@ -107,13 +147,24 @@ It ships **suspended** with **`DRY_RUN=true`**.
 ### Result cache
 
 `STATE_PATH` (`/state/state.json` on the `paperless-intake-state` PVC,
-ceph-block, 1Gi) maps a doc id to the sha256 of `intake.py` plus the OCR text,
-and to the terminal outcome. It holds doc ids, digests and fixed reason
-strings only, never document content. An unchanged document is not sent to the
-model again; a changed document or a new release of `intake.py` re-extracts.
-Would-import, imported and deferred outcomes are never cached. `--force-doc`
-bypasses the cache. A missing or corrupt file starts empty, so losing the PVC
-costs one re-extraction per document.
+ceph-block, 1Gi) maps a doc id to one sha256 over `intake.py`, the run
+configuration and the OCR text, and to the terminal outcome. The configuration
+part covers the patient gate values, `PATIENT_ID`, the filter id lists,
+`LLM_MODEL` and `LLM_EXPECTED_MODEL`; only its hash is stored. The file holds
+doc ids, digests, fixed reason strings and the consecutive-deferred counter,
+never document content or a patient value.
+
+- An unchanged document is not sent to the model again. A changed document, a
+  new release of `intake.py` or a changed configuration re-extracts.
+- Would-import, imported and deferred outcomes are never cached.
+- A rejection that came from the model (a reply that is not valid JSON, a
+  schema failure or a verify-gate failure) is retried on later runs and
+  cached only once it has repeated on 3 runs. A model classification
+  (out-of-scope, needs-manual) is cached at once.
+- `--force-doc` bypasses the cache.
+- Deleting `/state/state.json` re-evaluates every document on the next run. A
+  missing or corrupt file starts empty, so losing the PVC costs one
+  re-extraction per document.
 
 ## Outcomes
 
@@ -122,7 +173,7 @@ costs one re-extraction per document.
 | `already-imported` | The backend already links this doc id. |
 | `would-import` / `imported` | Verified; written, or would be in a dry run. |
 | `duplicate` | A matching record already exists, so nothing was written. |
-| `needs-manual` | Real content the importer will not automate, such as a form, a non-lab source, a manual-only type, an unfinalized report, a duplicate that differs, or an earlier partial write. |
+| `needs-manual` | Real content the importer will not automate, such as a form, a non-lab source, a manual-only type, an unfinalized report, two results on one OCR line, a duplicate that differs, or an earlier partial write. |
 | `needs-triage` | Paperless metadata is missing (no type, or an unknown correspondent). |
 | `rejected` | Extraction failed verification, the patient gate failed, or the model rejected or garbled the request. |
 | `out-of-scope` | The model classified it as not a record (for example a plan booklet or a prep sheet). |
@@ -174,6 +225,7 @@ unit tests go in `test_intake.py`; CI runs them in the shipped Python image
 | `MAX_IMPORTS_PER_RUN` | `3` | Writes per run (ignored in a dry run). |
 | `TIME_BUDGET_S` | `3000` | No new extraction starts once less than `LLM_TIMEOUT` + 60 s of the budget is left. Keep it below `activeDeadlineSeconds` (3600). |
 | `STATE_PATH` | unset (no cache) | Result cache file. The CronJob sets `/state/state.json`. |
+| `MAX_DEFERRED_RUNS` | `3` | Consecutive model-unavailable runs before the Job exits non-zero. `0` disables. |
 | `REPORT_NEW_HOURS` | `26` | Rejected / needs-manual / needs-triage items are emailed only for documents added within this window, so they are not repeated daily. |
 | `MAX_OCR_CHARS` | `60000` | Larger OCR text is needs-manual. |
 | `LLM_URL` / `LLM_MODEL` / `LLM_TIMEOUT` | — / `strong` / `600` | Local model endpoint. |

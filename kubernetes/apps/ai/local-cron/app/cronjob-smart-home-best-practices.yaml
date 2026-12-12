@@ -1,0 +1,166 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/cronjob-batch-v1.json
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: local-cron-smart-home-best-practices
+  labels:
+    app.kubernetes.io/name: local-cron
+spec:
+  # WEEKLY propose-only audit of Home Assistant automations against ha-mcp's
+  # bundled home-assistant-best-practices skill (ha_get_skill_guide), by the
+  # read-only kagent `smart-home-operator`. Emails Robert ONLY when an
+  # automation hits a listed anti-pattern ("ALL CLEAR" -> silent). The agent
+  # has no HA write tool; fixes land as YAML PRs in home-assistant-config.
+  #
+  # One quarter of the automations per run, picked by ISO week mod 4, so each
+  # run fits the local model's budget and the full set cycles every 4 weeks.
+  # Shards of the 79 automations (2026-12-12): a-h 18, i-n 16, o-q 23, r-z 23.
+  # Sunday 13:45 ET, clear of the 6-hourly triage slots and the daily doers.
+  #
+  # Ships suspended until a manual run is verified:
+  #   kubectl -n ai create job --from=cronjob/local-cron-smart-home-best-practices sh-bp-test
+  suspend: true
+  schedule: "45 13 * * 0"
+  timeZone: America/New_York
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      # NO Job-level retry: triage_run.py requeues internally for the 900s
+      # backend window (see cronjob-smart-home-triage.yaml).
+      backoffLimit: 0
+      # 900s backend requeue window + 1600s budget + slack.
+      activeDeadlineSeconds: 2800
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: local-cron
+          annotations:
+            k8tz.io/inject: "false"
+        spec:
+          nodeSelector:
+            kubernetes.io/arch: amd64
+          serviceAccountName: local-cron
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          containers:
+            - name: audit
+              image: docker.io/library/python:3.15@sha256:011aa1ec1331c5ebb4a68eb52c64fe5c8d086f3cd7c2b3ea059cf73e17a7a054
+              imagePullPolicy: IfNotPresent
+              command:
+                - /bin/sh
+                - -ceu
+                # expr, not $$((...)): dash reads week "08" as octal. expr exits 1
+                # when the result is 0, hence the || true.
+                - |
+                  shard=$$(expr "$$(date +%V)" % 4 || true)
+                  case "$$shard" in
+                    0) range=a-h ;;
+                    1) range=i-n ;;
+                    2) range=o-q ;;
+                    *) range=r-z ;;
+                  esac
+                  echo "best-practices audit: shard $$shard ($$range)"
+                  PROMPT_OVERRIDE="$$PROMPT
+
+                  THIS RUN'S SHARD: audit ONLY automations whose entity_id, after
+                  the automation. prefix, starts with a letter in the range $$range."
+                  export PROMPT_OVERRIDE
+                  exec python3 /app/triage_run.py
+              env:
+                - name: HOME
+                  value: /tmp
+                - name: TZ
+                  value: America/New_York
+                - name: AGENT_URL
+                  value: http://kagent-controller.ai:8083/mcp
+                - name: AGENT
+                  value: smart-home-operator
+                - name: AGENT_NAME
+                  value: smart-home-operator
+                - name: TITLE
+                  value: HA best-practices audit
+                - name: BUDGET_SECONDS
+                  value: "1600"
+                - name: SCRUB_DOMAINS
+                  value: "${SECRET_DOMAIN}"
+                # HA_VERIFY stays off: ha_verify.py judges device-health claims
+                # (down / battery / outage duration), not config findings.
+                - name: PROMPT
+                  value: >-
+                    Audit Home Assistant automations against the
+                    home-assistant-best-practices skill. First call
+                    ha_get_skill_guide with no arguments and read it, then read
+                    references/triggers-and-conditions.md and
+                    references/automation-actions.md with the same tool. List
+                    automations with ha_search (domain_filter automation), keep
+                    only this run's shard (below), and read each one with
+                    ha_config_get_automation.
+
+                    Report ONLY these anti-patterns, each with the automation's
+                    entity_id and the offending key quoted verbatim from the
+                    config you read:
+                    (1) the automation failed to load (validation is not null);
+                    (2) a device trigger or device condition (device_id) on an
+                    entity that has a normal entity_id, EXCEPT Zigbee2MQTT
+                    device triggers and device_tracker is_home / is_not_home
+                    conditions;
+                    (3) a motion or occupancy driven light automation in mode
+                    single that waits or delays before turning the light off;
+                    (4) wait_for_trigger with a state trigger and no timeout;
+                    (5) a numeric_state trigger that sends a notification or
+                    changes a device, with no condition rejecting unavailable
+                    or unknown in trigger.from_state;
+                    (6) a template condition that is a plain numeric, state or
+                    time comparison a native condition can express;
+                    (7) a light action using color_temp (mireds) instead of
+                    color_temp_kelvin;
+                    (8) states saved in variables to restore devices later,
+                    where scene.create with snapshot_entities fits.
+
+                    HOUSE RULES that override the skill: this deployment is
+                    GitOps. Every fix is a YAML change in the
+                    home-assistant-config repository. Never propose the HA
+                    config API, a UI Template Helper, or editing files in the
+                    HA pod. Do not report template YAML as a problem in
+                    itself. Do not report a feature as removed or deprecated
+                    in a given release unless the automation's validation
+                    error or the HA logs show it. Do not report style or naming.
+                    If no automation in the shard hits an anti-pattern, the
+                    result is ALL CLEAR.
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+                runAsNonRoot: true
+                runAsUser: 1000
+                runAsGroup: 1000
+                seccompProfile:
+                  type: RuntimeDefault
+              volumeMounts:
+                - name: script
+                  mountPath: /app
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: script
+              configMap:
+                name: local-cron-scripts
+                defaultMode: 0o555
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 64Mi

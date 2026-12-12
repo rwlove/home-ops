@@ -30,7 +30,7 @@ The load-bearing design points:
 
 ## Workflows
 
-22 CronJobs today (`cronjob-*.yaml`; the files are authoritative for exact
+23 CronJobs today (`cronjob-*.yaml`; the files are authoritative for exact
 schedules). They fall into three groups:
 
 **Operator triage / doer** — per-domain health surfacing and remediation
@@ -161,6 +161,16 @@ persona):
   known-noise entity means updating both the prompt and the allowlist.** HA unreachable → body passes through unchanged. Tests:
   `cd resources && PYTHONPATH=. python3 -m unittest test_ha_verify` (stdlib
   only; not shipped in the ConfigMap).
+- `smart-home-best-practices` — weekly (Sunday 13:45 ET) propose-only audit
+  of HA automations against ha-mcp's bundled `home-assistant-best-practices`
+  skill. The `smart-home-operator` reads the skill with `ha_get_skill_guide`
+  and each automation with `ha_config_get_automation` (both read-only), and
+  reports only the anti-patterns the prompt lists, quoting the offending key.
+  It audits one quarter of the automations per run, by entity_id first letter
+  and ISO week mod 4, so a run fits the local model's budget and the full set
+  cycles monthly. House overrides (GitOps YAML, no config-API writes, no
+  unverified "removed in" claims) are in the prompt. No `HA_VERIFY`: that
+  checks device-health claims, not config findings.
 - `storage-triage` / `storage-doer`
 
 **Outgoing scrub.** `triage_run.notify_email` (the one send path for all six

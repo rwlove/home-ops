@@ -3,6 +3,9 @@
 
 # This helmfile is for extracting and installing Custom Resource Definitions (CRDs) from Helm charts.
 # It is not intended to be used with helmfile apply or helmfile sync.
+# `just bootstrap crds` keeps only the CRDs: the yq filter runs in that recipe's
+# pipe, not as a Helm post-renderer, because Helm 4 accepts only plugin
+# post-renderers.
 
 helmDefaults:
   cleanupOnFail: true
@@ -11,10 +14,9 @@ helmDefaults:
   args:
     - --include-crds
     - --no-hooks
-  postRenderer: bash
-  postRendererArgs:
-    - -c
-    - yq ea -e 'select(.kind == "CustomResourceDefinition")'
+    # Only the CRDs are kept, so chart values schemas don't matter here; external-dns
+    # 1.24 requires a `policy` value that these CRD-only renders never set.
+    - --skip-schema-validation
 
 releases:
   - name: envoy-gateway

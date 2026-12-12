@@ -14,7 +14,9 @@ resources:
 # this dir. The CRDs must land before any CRD-typed manifest is validated.
 [doc('Extract and apply bootstrap CRDs (helmfile.d/00-crds.yaml)')]
 crds:
-    helmfile -f "helmfile.d/00-crds.yaml" template -q | kubectl apply --server-side --field-manager bootstrap --force-conflicts -f -
+    helmfile -f "helmfile.d/00-crds.yaml" template -q \
+        | yq ea -e 'select(.kind == "CustomResourceDefinition")' \
+        | kubectl apply --server-side --field-manager bootstrap --force-conflicts -f -
 
 [doc('Install the pre-Flux bootstrap apps (helmfile.d/01-apps.yaml)')]
 apps:

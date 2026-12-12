@@ -30,7 +30,7 @@ Jinja-style template rendered by `op inject` (1Password CLI). Produces the two p
 
 ### `helmfile.d/00-crds.yaml`
 
-CRDs that must exist *before* any HelmRelease can be parsed. Applied first because an `ExternalSecret` (or other CRD-typed) manifest already in Git fails validation until its CRD is registered. The helmfile extracts CRDs only (via a `yq` post-renderer) from: envoy-gateway (Gateway API CRDs), external-dns (`DNSEndpoint`), and kube-prometheus-stack (Prometheus-operator CRDs).
+CRDs that must exist *before* any HelmRelease can be parsed. Applied first because an `ExternalSecret` (or other CRD-typed) manifest already in Git fails validation until its CRD is registered. The helmfile extracts CRDs only (the `just bootstrap crds` recipe pipes the rendered charts through a `yq` filter; it is not a Helm post-renderer, since Helm 4 only accepts plugin post-renderers) from: envoy-gateway (Gateway API CRDs), external-dns (`DNSEndpoint`), and kube-prometheus-stack (Prometheus-operator CRDs).
 
 ### `helmfile.d/01-apps.yaml`
 

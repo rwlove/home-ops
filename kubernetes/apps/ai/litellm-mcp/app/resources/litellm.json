@@ -1,0 +1,200 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "LiteLLM proxy (inspection + test completions, READ-MOSTLY)",
+    "description": "Hand-authored OpenAPI subset of the in-cluster LiteLLM proxy (v1.110.x), scoped to read-only inspection (models, model groups, router/fallback config, readiness, per-model health) plus one small test-completion call. No create/update/delete path is declared, so this bridge cannot change LiteLLM configuration. The proxy is stateless (no database) and runs without auth, CNP-gated, so spend, key and usage endpoints do not exist; use the Prometheus tools for usage. Completions are for NON-RESTRICTED prompts only: results return into the calling Claude session, a remote model. Restricted workloads (medical, media-stack) must call the OpenAI-compatible API directly from local code.",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "http://litellm.ai.svc.cluster.local:4000",
+      "description": "in-cluster LiteLLM (overridden at runtime by SERVER_URL_OVERRIDE)"
+    }
+  ],
+  "tags": [
+    {
+      "name": "models",
+      "description": "Model aliases and groups"
+    },
+    {
+      "name": "health",
+      "description": "Readiness and per-model health"
+    },
+    {
+      "name": "routing",
+      "description": "Router and fallback config"
+    },
+    {
+      "name": "completions",
+      "description": "Small non-sensitive test completions"
+    }
+  ],
+  "paths": {
+    "/v1/models": {
+      "get": {
+        "operationId": "listModels",
+        "tags": [
+          "models"
+        ],
+        "summary": "List the model aliases LiteLLM serves (strong, strong-fallback, fast, fast-fallback, decompile) with their input/output token limits.",
+        "responses": {
+          "200": {
+            "description": "OpenAI-style model list"
+          }
+        }
+      }
+    },
+    "/model_group/info": {
+      "get": {
+        "operationId": "getModelGroupInfo",
+        "tags": [
+          "models"
+        ],
+        "summary": "Per-alias detail: providers, token limits, supported OpenAI params. Pass model_group to scope to one alias (the unscoped response is ~6 KB).",
+        "parameters": [
+          {
+            "name": "model_group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alias name, e.g. strong"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Model group info"
+          }
+        }
+      }
+    },
+    "/router/settings": {
+      "get": {
+        "operationId": "getRouterSettings",
+        "tags": [
+          "routing"
+        ],
+        "summary": "Router config: fallbacks (strong->strong-fallback, fast->fast-fallback), num_retries, timeout, enable_pre_call_checks, routing strategy. Large field-metadata response (~8 KB); read the field_value of the fields you need.",
+        "responses": {
+          "200": {
+            "description": "Router settings with field metadata"
+          }
+        }
+      }
+    },
+    "/health/readiness": {
+      "get": {
+        "operationId": "getReadiness",
+        "tags": [
+          "health"
+        ],
+        "summary": "Proxy readiness (status, version, callbacks). Fast; does not probe the model backends.",
+        "responses": {
+          "200": {
+            "description": "Readiness"
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "getModelHealth",
+        "tags": [
+          "health"
+        ],
+        "summary": "Live per-deployment health: sends a real probe to the backend(s) of ONE alias and returns healthy/unhealthy endpoints. model is REQUIRED (never run the unscoped sweep: it probes every backend and takes 60 s+ when one is down). Healthy aliases answer in about a second; an unreachable backend blocks up to 60 s then returns 503.",
+        "parameters": [
+          {
+            "name": "model",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Alias to probe, e.g. strong, fast, decompile"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Healthy/unhealthy endpoint lists"
+          },
+          "503": {
+            "description": "Backend unhealthy or timed out"
+          }
+        }
+      }
+    },
+    "/v1/chat/completions": {
+      "post": {
+        "operationId": "createChatCompletion",
+        "tags": [
+          "completions"
+        ],
+        "summary": "Run ONE small test completion through a LiteLLM alias (consumes GPU time on the Spark or P40). NON-RESTRICTED PROMPTS ONLY: both prompt and reply pass through the calling Claude session (a remote model); never send medical, media-stack, secret or other Restricted-tier text. Restricted workloads must call the OpenAI-compatible API directly from local code instead. Keep max_tokens small (the Spark alias reasons before answering, so allow 256+ for a short answer).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "model",
+                  "messages"
+                ],
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "description": "Alias: strong, fast, or decompile"
+                  },
+                  "messages": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 8,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "role",
+                        "content"
+                      ],
+                      "properties": {
+                        "role": {
+                          "type": "string",
+                          "enum": [
+                            "system",
+                            "user",
+                            "assistant"
+                          ]
+                        },
+                        "content": {
+                          "type": "string",
+                          "maxLength": 4000
+                        }
+                      }
+                    }
+                  },
+                  "max_tokens": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1024,
+                    "default": 256
+                  },
+                  "temperature": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 2
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OpenAI-style chat completion"
+          }
+        }
+      }
+    }
+  }
+}

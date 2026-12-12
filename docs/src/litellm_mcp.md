@@ -1,6 +1,6 @@
 # LiteLLM MCP — inspecting the model gateway
 
-`litellm-mcp` gives Claude (laptop) a read-mostly view of the in-cluster
+`litellm-mcp` gives Claude (laptop) a read-only view of the in-cluster
 [LiteLLM](https://docs.litellm.ai/) proxy, so a session no longer has to
 `kubectl port-forward` to it to see which model aliases exist, how they fail
 over, or whether a backend is healthy.
@@ -32,7 +32,7 @@ over, or whether a backend is healthy.
 
 ## Tools
 
-Federated name = `litellm_` + the bridge's native `get_<path>` / `post_<path>` name.
+Federated name = `litellm_` + the bridge's native `get_<path>` name.
 
 | Tool | LiteLLM path | Use |
 |---|---|---|
@@ -41,20 +41,14 @@ Federated name = `litellm_` + the bridge's native `get_<path>` / `post_<path>` n
 | `litellm_get_router_settings` | `GET /router/settings` | Fallback chains, retries, timeout, pre-call checks |
 | `litellm_get_health_readiness` | `GET /health/readiness` | Proxy readiness; does not probe backends |
 | `litellm_get_health` | `GET /health?model=<alias>` | Live per-deployment probe. `model` is required: the unscoped sweep probes every backend and takes 60 s+ when one is down |
-| `litellm_post_v1_chat_completions` | `POST /v1/chat/completions` | One small test completion |
 
 Not available, by design of this deployment: spend, usage, key and team
 endpoints. LiteLLM runs without a database, so they return 500. Use the
 Prometheus tools for usage.
 
-## Data tier — read before using the completion tool
+## Data tier
 
-`litellm_post_v1_chat_completions` returns model output into the calling Claude
-session, which is a remote model. Use it for **non-Restricted prompts only**:
-connectivity checks, alias smoke tests, small synthetic prompts. Restricted
-workloads (medical text, the media stack, secrets) must call the
-OpenAI-compatible API **directly from local code** and never through MCP. The
-tool's own description carries the same warning.
+The tools return Internal-tier cluster metadata only (aliases, limits, fallback config, health). There is deliberately no completion tool: a completion would put prompt and reply content into a remote model's context and load the LiteLLM replicas shared with kagent and other callers. Run test completions from local code against the OpenAI-compatible API (below). `litellm_get_health` with a `model` is a real round-trip to the backend.
 
 ## Scripts that need the OpenAI-compatible API
 
@@ -81,9 +75,9 @@ reviewed by the security operator, not as a `-public` route.
 
 1. Broker pod `mcp-system/mcp-gateway` Ready; no `upstream connection failure`
    for `litellm-mcp` in its logs.
-2. `MCPServerRegistration/litellm-tools` Ready, and the broker resolves 6
+2. `MCPServerRegistration/litellm-tools` Ready, and the broker resolves 5
    `litellm_*` tools.
-3. `MCPVirtualServer/laptop` lists the six names; `kagent`, `concierge`, `openwebui`
+3. `MCPVirtualServer/laptop` lists the five names; `kagent`, `concierge`, `openwebui`
    tool counts are unchanged.
 4. `litellm_get_v1_models` returns the five aliases; `litellm_get_health` with
    `model=strong` returns one healthy endpoint.

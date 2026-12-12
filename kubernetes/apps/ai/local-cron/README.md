@@ -275,8 +275,20 @@ needs `activeDeadlineSeconds` raised by the delay plus one re-check call
   only a claim: the runner reads the entity back from memory-mcp and exits
   non-zero unless at least one new `OWL_SOLVE_OUTPUT` observation landed during
   the run and no new `OWL_SOLVE_FAILED` one did (result tokens `no-outputs`,
-  `solve-failed`, `unverified`, `memory-unreadable`). Logs carry counts and
-  `a2a_client.fingerprint` only. Tests: `cd resources && PYTHONPATH=. python3
+  `solve-failed`, `unverified`, `memory-unreadable`). It also requires this run's
+  `OWL_SOLVE_INPUTS` (source `ghostfolio`, `as_of` from today back to
+  `MAX_INPUT_AGE_DAYS` days, default 3, never future; `split_401k=applied`; a
+  non-empty `params_version`; else `stale-inputs`) and `OWL_SOLVE_SETTINGS`
+  (`rate_method` equal to `EXPECT_RATE_METHOD`, default `historical_average`, and
+  no assumed default for rate method, either allocation, asset allocation, state
+  or cost basis; else `wrong-rates`). The runner passes today's date and a
+  per-run nonce in RUN PARAMETERS; the agent stamps `run=<nonce>` on every
+  observation it adds and the runner matches INPUTS, SETTINGS and OUTPUT by
+  nonce, so an earlier attempt's observations never satisfy a retry. The agent
+  loads the canonical Owl parameters from the finance memory namespace, takes
+  balances and cost basis live from Ghostfolio, and fails loudly if parameters
+  are missing or Ghostfolio is not marked to market. Logs carry fixed result tags, counts, dates, the
+  agent state and `a2a_client.fingerprint` (length + short hash) only. Tests: `cd resources && PYTHONPATH=. python3
   -m unittest test_warren_plan_refresh`.
 
 **Infra** — cluster-wide housekeeping:

@@ -474,10 +474,10 @@ bridge.)
   `langgraph-vault`/`langgraph-vault-rw` PVCs, both public routes, and
   `sync-receiver`; 16 of 23 Windmill workflows deleted with it).
   Replaced by kagent.
-- **claude-runner** — retired; there is no _automated_ Claude Code or
-  Claude API pipeline in the cluster. Claude Code is interactive-only
-  (operator-driven, same as the session that made this edit); automated
-  agent work runs on local models via kagent/local-cron.
+- **claude-runner** — retired; there is no in-cluster Claude Code or
+  Claude API pipeline. In-cluster automated agent work runs on local models
+  via kagent/local-cron; recurring Claude-tier jobs run as workstation timers
+  (see `.agents/instructions/automation-routing.md`).
 - **KubeClaw** — retired (memo `project_open_issues_cleanup_2026_05_20`).
 
 ---

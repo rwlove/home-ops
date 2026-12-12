@@ -92,8 +92,9 @@ in several places below as if it were live CronJob-based infrastructure
 — that content predates this pass and was not otherwise rewritten here
 (out of scope for the langgraph-agents/HolmesGPT decommission this
 edit covers), but it should be read as historical, not current state.
-There is no automated Claude Code or Claude API pipeline in the
-cluster today; Claude Code use is interactive-only.
+There is no in-cluster Claude Code or Claude API pipeline today; Claude Code
+runs interactively or as workstation timers (see
+`.agents/instructions/automation-routing.md`).
 
 **Known gap, not yet fixed:** HA voice ("inbox …") and the Zulip
 Triager DM bot both used to be surfaces feeding this diagram — both

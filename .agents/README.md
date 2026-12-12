@@ -12,7 +12,7 @@ context window space on every turn.
 
 | File | What it does |
 |------|--------------|
-| `claude-runner-routing.md` | Execution-lane routing for recurring work (now-dormant — the `claude-runner` app it governed has been removed; retained for the local-cron routing policy it also carries). |
+| `automation-routing.md` | Where automated work runs (interactive / workstation Claude timer / local-cron + kagent / Windmill) and the recipes, quota rules and kill criteria for each. |
 | `configmap.resources.instructions.md` | ConfigMap source files live under `app/resources/`; file names match the in-container basename. |
 | `data-classification.md` | Public / Internal / Restricted tiers for narrative artifacts (PR text, docs, summaries, prompts to remote models). |
 | `flux.sorting.instructions.md` | Field ordering for Flux-managed YAML (Kustomization, dependsOn, sourceRef). |

@@ -262,7 +262,7 @@ the outage risk. Stage 4 is explicitly deferred, not scheduled.
 Tool-level authz bounds what an agent does **through MCP**. It does not bound
 the `bash` tool, which reaches anything the pod's egress CNP allows. The CNP
 remains the outer boundary; everything here tightens the inner one. Per
-`.agents/instructions/claude-runner-routing.md`, the network-layer answer for
+`.agents/instructions/automation-routing.md`, the network-layer answer for
 unattended work — read-only surface + scoped RBAC, no mutating broker egress
 — is the primary control and is not replaced by any of the above.
 

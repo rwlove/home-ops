@@ -108,7 +108,8 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
     "name" is only interpretation words (`Desirable <200 mg/dL`,
     `Borderline High 200-239`), a header fragment with a non-numeric value
     (`Result Negative`; `Result 5 mg/dL 0-10` is still a row), the
-    low end of a spaced range, a line of ranges (an age table), a risk table
+    low end of a spaced range, a line of ranges (an age table, or a
+    reference-interval line whose label is followed by ranges), a risk table
     under a result (`2X Avg.Risk 9.6 7.1`), a line ending in a phone number
     (`800-555-0100`, `(800) 555-0100`, `Phone 800 555-0100`), and prose such
     as a page footer.

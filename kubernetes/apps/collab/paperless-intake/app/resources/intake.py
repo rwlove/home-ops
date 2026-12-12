@@ -580,11 +580,13 @@ def _column_token(tok: str) -> bool:
 
 
 def _name_ok(toks: list[str], value: str = "") -> bool:
-    """Tokens that can form a test name: no date, no label or time (':'), and
-    at least one word of 2+ letters that is not a flag or qualitative word
+    """Tokens that can form a test name: no date, no label or time (':'), no
+    numeric range ("100-199": a reference table line), and at least one word
+    of 2+ letters that is not a flag or qualitative word
     ("25-OH Vitamin D", "WBC" and "eGFR" qualify; "Negative" or "H" alone do not),
     and not only interpretation or header words ("Desirable", "Result")."""
-    return (bool(toks) and not any(_DATE_TOKEN.match(t) or ":" in t for t in toks)
+    return (bool(toks) and not any(_DATE_TOKEN.match(t) or ":" in t or _RANGE_TOKEN.match(t)
+                                   for t in toks)
             and not _label_only(toks, value)
             and any(len(re.findall(r"[A-Za-z]", t)) >= 2 and not is_flag_token(t)
                     and t.casefold() not in _QUAL_WORDS for t in toks))
@@ -746,7 +748,10 @@ def result_row_lines(lines: list[str], headers: dict) -> list[int]:
         first = _value_then_range(ln)
         if first is not None:
             head = row_tokens(ln)
-            if first >= 1 and not _label_only(head[:first], head[first]):
+            # A "name" holding a numeric range is a reference table line
+            # ("Ref. Interval 100-199 0-149 >39"), not a test.
+            if (first >= 1 and not _label_only(head[:first], head[first])
+                    and not any(_RANGE_TOKEN.match(t) for t in head[:first])):
                 out.append(i)
             continue
         name = toks[:-1] if len(toks) > 1 and _FOOTNOTE.match(toks[-1]) else toks

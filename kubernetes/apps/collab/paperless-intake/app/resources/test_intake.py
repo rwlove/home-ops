@@ -582,7 +582,8 @@ class CompletenessAndFieldTest(unittest.TestCase):
     def test_interpretation_header_and_footer_lines_are_not_rows(self):
         for line in ("Desirable <200 mg/dL", "Very High 240 mg/dL", "Borderline High 200-239",
                      "Result Negative", "Questions? Call 800-555-0100",
-                     "Lab Director Phone 800 555-0100", "Client Services (800) 555-0100"):
+                     "Lab Director Phone 800 555-0100", "Client Services (800) 555-0100",
+                     "Ref. Interval 100-199 0-149 >39 0-99 0-99"):
             with self.subTest(line=line):
                 self.assertEqual(self.verify(LAB_EXTRACTION, lab_with_row(line)), [])
 

@@ -1,5 +1,5 @@
 ## Keep every tool response small (context window is finite)
-Your context window is 131072 tokens, and a run that exceeds it is DROPPED
+Your context window is finite, and a run that exceeds it is DROPPED
 entirely — no partial answer survives. One oversized tool response is enough:
 single unscoped listings of 0.4–3.9 MB (100k–1M tokens) overflowed every
 operator cron in 2026-12. These rules are hard limits, not style:

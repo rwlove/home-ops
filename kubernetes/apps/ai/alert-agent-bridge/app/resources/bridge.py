@@ -131,6 +131,21 @@ _CORRECTIVE_PREFACE = (
 )
 
 
+# kagent reports a run that ended in a model/backend error as an ordinary text
+# result prefixed "agent run failed:" rather than as a JSON-RPC error. 2026-12-12
+# (the OOMKilled enrichment): the agent's tool loop grew to 269,826 tokens, past
+# the Spark window (262,144) and the P40 fallback's cap, litellm returned 400, and
+# with no VERDICT line the fail-open path mailed "agent run failed: ... 400 Bad
+# Request" as the enrichment. Anchored on the prefix so a reply that DISCUSSES an
+# HTTP 400 is not mistaken for one.
+_AGENT_RUN_FAILED = "agent run failed:"
+
+
+def is_agent_run_failure(text):
+    """True when the reply is kagent's run-failure envelope, not an agent answer."""
+    return (text or "").lstrip().lower().startswith(_AGENT_RUN_FAILED)
+
+
 def is_non_english(text):
     """True when the reply carries a meaningful amount of CJK text — the known
     local-model language-drift failure. Re-asked once, then suppressed."""
@@ -863,6 +878,12 @@ def _handle(payload):
             return
         if not text:
             log("agent returned no text for [%s]" % names)
+            return
+        if is_agent_run_failure(text):
+            # Same handling as the exception branch above: the run produced no
+            # enrichment, and AlertManager already paged. Usually a context overflow.
+            log("agent run failed for [%s]: %r — enrichment suppressed "
+                "(AlertManager paged independently)" % (names, text.strip()[:300]))
             return
         # English-only send-gate. If the reply drifted into CJK, re-ask ONCE with a
         # corrective preface (a fresh message_id -> fresh session), then suppress if it

@@ -315,9 +315,12 @@ _SITE_CODE = re.compile(r"^(?:0\d|(?!IU$)[A-Z]{2}[A-Z0-9]?)$")
 # Clear Clear") are descriptive results too.
 _DESCRIPTIVE_WORDS = ("yellow", "amber", "straw", "colorless", "clear", "cloudy", "hazy",
                       "turbid")
+# Urinalysis amount words ("Protein Trace Negative", "Bacteria Few None").
+_AMOUNT_WORDS = ("trace", "small", "moderate", "large", "few", "rare", "many", "occasional",
+                 "present", "absent")
 _QUAL_WORDS = frozenset(("positive", "negative", "reactive", "nonreactive", "non-reactive",
                          "detected", "equivocal", "indeterminate", "borderline", "not", "non")
-                        + _DESCRIPTIVE_WORDS)
+                        + _DESCRIPTIVE_WORDS + _AMOUNT_WORDS)
 # A value printed with its flag glued on ("6.1*"): read as value then "*".
 _STARRED = re.compile(r"^([<>]?=?\d+(?:[.,]\d+)*)\*$")
 # "Not Estab." printed in the reference-range column.
@@ -343,12 +346,15 @@ _PHONE_END = re.compile(
 _UNIT_WORDS = frozenset(("fl", "pg", "sec", "seconds", "mm", "mmhg", "iu", "units", "ratio"))
 _NUM_RE = r"\d+(?:[.,]\d+)*"
 # A whole printed reference range: "70-99", "65 - 99", "-2.0-2.0", "<1.0", ">=60",
-# "> OR = 60", or one qualitative reference word. Nothing else is a range.
+# "> OR = 60", one qualitative reference word, or qualitative words joined by
+# "/" ("Negative/Trace"). Nothing else is a range.
+_QUAL_RANGE_WORD = ("(?:negative|positive|non[- ]?reactive|reactive|not detected|none detected"
+                    "|normal|" + "|".join(_DESCRIPTIVE_WORDS + _AMOUNT_WORDS) + ")")
 _RANGE_GRAMMAR = re.compile(
     rf"[-−]?{_NUM_RE}\s?[-‐-–]\s?[-−]?{_NUM_RE}"
     rf"|(?:[<>≤≥]=?|[<>]\s?or\s?=)\s?{_NUM_RE}"
-    r"|negative|non[- ]?reactive|not detected|none detected|normal|not estab\.?"
-    r"|" + "|".join(_DESCRIPTIVE_WORDS),
+    r"|not estab\.?"
+    r"|" + _QUAL_RANGE_WORD + r"(?:\s?/\s?" + _QUAL_RANGE_WORD + r")*",
     re.IGNORECASE)
 
 
@@ -439,8 +445,8 @@ def match_row(tokens: list[str], r: dict, hdr: TableHeader) -> str | None:
     units = norm_ws(r.get("units")).split()
     rng = norm_ws(r.get("ref_range")).split()
     t = list(tokens)
-    if len(t) > 1 and _FOOTNOTE.match(t[0]) and _NUM_TOKEN.match(t[1]):
-        t = t[1:]                       # "Glucose 01 95 ..." footnote marker
+    if len(t) > 1 and _FOOTNOTE.match(t[0]) and _is_value(t[1]):
+        t = t[1:]                       # "Glucose 01 95 ...", "Color 01 Yellow ..." footnote
     if t and t[0] in _SIGN_TOKENS:
         return "sign-like character before the value"
     if not val or t[:len(val)] != val:
@@ -508,7 +514,7 @@ def locate_result(lines: list[str], headers: dict, r: dict,
     The row is the line STARTING with the test name, or that line plus the next
     one when OCR wrapped it: the name line holds nothing else (or a footnote
     code) and the next line is exactly value [flag] [units] [range], starting
-    with a number. Lines that a longer extracted test name also starts are
+    with the value (a number or a qualitative word). Lines that a longer extracted test name also starts are
     skipped ("HDL Cholesterol" never matches "Non HDL Cholesterol").
     """
     name = norm_ws(r.get("test_name"))
@@ -531,7 +537,7 @@ def locate_result(lines: list[str], headers: dict, r: dict,
         bare = not toks or (len(toks) == 1 and _FOOTNOTE.match(toks[0]))
         if bare and i + 1 < len(lines):
             nxt = row_tokens(lines[i + 1])
-            if not nxt or not _NUM_TOKEN.match(nxt[0]):
+            if not nxt or not _is_value(nxt[0]):
                 continue
             if _column_wise(lines, i, headers):
                 why = "column-wise OCR: values are not on the test's row"
@@ -548,16 +554,21 @@ def _value_then_range(line: str) -> int | None:
     columns that end in a printed range; otherwise None.
 
     Not a value: a number that is only the range itself ("Optimal: 70 - 99",
-    "Desirable: <200"), or numbers that are all ranges (an age table). A line
-    with three or more plain words after the value is prose (a page footer).
+    "Desirable: <200"), or numbers that are all ranges (an age table, also
+    when spaced: "20 - 29 Years 10 - 20"). A line with three or more plain
+    words after the value is prose (a page footer).
     """
     end = _RANGE_END.search(line)
     if not end:
         return None
     head = row_tokens(line[:end.start()])
     first = next((k for k, t in enumerate(head) if _NUM_TOKEN.match(t)), None)
-    if first is None or sum(1 for t in row_tokens(line)[first + 1:] if t.isalpha()) >= 3:
+    toks = row_tokens(line)
+    if first is None or sum(1 for t in toks[first + 1:] if t.isalpha()) >= 3:
         return None
+    after = toks[first + 1:first + 3]
+    if len(after) == 2 and after[0] in ("-", "‐", "–", "−") and _NUM_TOKEN.match(after[1]):
+        return None  # the "number" opens a spaced range
     return first
 
 
@@ -631,12 +642,15 @@ def _is_result_row(line: str, hdr: TableHeader | None = None) -> bool:
     "2X Avg.Risk 9.6 7.1" under a lipid result is not a row). At most one
     qualitative reference after the value. A value that is the low end of a
     spaced range ("70 - 99") is not a value. A flag glued
-    to the value ("6.1*") and a "Not Estab." range column read as columns.
+    to the value ("6.1*") and a "Not Estab." range column read as columns,
+    and a footnote code before the value ("01") is skipped.
     """
     toks = _merge_not_estab(row_tokens(line))
     v = _row_value_index(toks)
     if v is None:
         return False
+    if _FOOTNOTE.match(toks[v]) and v + 1 < len(toks) and _is_value(toks[v + 1]):
+        toks = toks[:v] + toks[v + 1:]  # "Color, Urine 01 Yellow Yellow": footnote code
     rest = toks[v + 1:]
     if not all(_column_token(t) for t in rest) or _qual_groups(rest) > 1:
         return False
@@ -757,7 +771,13 @@ def result_row_lines(lines: list[str], headers: dict) -> list[int]:
         name = toks[:-1] if len(toks) > 1 and _FOOTNOTE.match(toks[-1]) else toks
         if any(_NUM_TOKEN.match(t) for t in name) or i + 1 >= len(lines) or (i + 1) in headers:
             continue
-        if _value_then_range(lines[i + 1]) == 0 and not _column_wise(lines, i, headers):
+        nxt = row_tokens(lines[i + 1])
+        # A bare name line over a word-value line ("Color, Urine 01" /
+        # "Yellow Yellow"). The name must read as a test name (no "Label:").
+        word_row = (bool(nxt) and nxt[0].casefold() in _QUAL_WORDS and _name_ok(name)
+                    and _is_result_row("Analyte " + lines[i + 1], hdr))
+        if ((_value_then_range(lines[i + 1]) == 0 or word_row)
+                and not _column_wise(lines, i, headers)):
             out.append(i)
     return out
 
@@ -1200,7 +1220,7 @@ Return ONE JSON object and nothing else:
       "test_code": "<order/test code exactly as printed, or null>",
       "results": [
         {
-          "test_name": "<analyte name exactly as printed on its result row>",
+          "test_name": "<the test name printed at the START of its own result row>",
           "value": "<result exactly as printed, including any < or > sign>",
           "units": "<units exactly as printed on that row, or null>",
           "ref_range": "<reference range exactly as printed on that row, or null>",
@@ -1217,7 +1237,19 @@ order or requisition without results, "non_record" for benefits/plan documents,
 formulary letters, invoices or bills, risk-calculator printouts and prep or
 patient instructions. For anything that is not "lab_report", return "panels": [].
 Include every result row exactly once. Do not include headers, comments or
-interpretation text as results.
+interpretation text as results, and never output a result whose row has no
+printed value. A word result ("Negative", "Non Reactive") is a printed value.
+"value" is always the current result, the first value after the name; a
+number in a previous-result column (with its date) is never "value".
+test_name is the name printed at the start of that result's own row, never a
+longer or different name for the same test printed elsewhere on the page. If
+the row reads "Ferritin 01 85 ng/mL 30-400" and a heading or comment elsewhere
+says "Ferritin, Serum Iron Studies", test_name is "Ferritin".
+Footnote or site codes printed after a test name (such as "01" or "02") are
+never a flag and never part of the value: leave them out.
+Copy word or qualitative reference ranges exactly as printed ("Negative",
+"Clear", "Yellow", "Negative/Trace"); they are never null when printed.
+Copy units exactly as printed, every character and digit ("mL/min/1.73").
 A flag printed glued to the value goes in "flag", not "value": a printed
 "6.1*" is "value": "6.1", "flag": "*". A reference range printed as
 "Not Estab." is copied into "ref_range" exactly as "Not Estab.".""" % ", ".join(COMPONENT_CATEGORIES)

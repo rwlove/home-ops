@@ -500,6 +500,12 @@ class CompletenessAndFieldTest(unittest.TestCase):
                                          dict(test_name="Albumin/Creatinine Ratio", value="12",
                                               flag=None, units="mg/g creat",
                                               ref_range="0-29")),
+        "footnote before a word value": ("Color, Urine 01 Yellow Yellow",
+                                         dict(test_name="Color, Urine", value="Yellow",
+                                              flag=None, units=None, ref_range="Yellow")),
+        "word/word range": ("Protein, Urine 01 Trace Negative/Trace",
+                            dict(test_name="Protein, Urine", value="Trace", flag=None,
+                                 units=None, ref_range="Negative/Trace")),
         "flag glued to value": ("Potassium 6.1* mmol/L 3.5-5.2",
                                 dict(test_name="Potassium", value="6.1", flag="*",
                                      units="mmol/L", ref_range="3.5-5.2")),
@@ -565,6 +571,46 @@ class CompletenessAndFieldTest(unittest.TestCase):
                 self.assertEqual(intake.field_problem({"units": units}),
                                  "units are not a single unit token")
 
+    def test_urinalysis_word_rows_stay_strict(self):
+        cases = (
+            # footnote code before a word value
+            ("Color, Urine 01 Yellow Yellow", dict(value="Amber", ref_range="Yellow")),
+            ("Color, Urine 01 Yellow Yellow", dict(value="Yellow", ref_range="Amber")),
+            ("Color, Urine 01 Yellow Yellow", dict(value="01", ref_range=None)),
+            ("Color, Urine 01 Yellow Yellow", dict(value="Yellow", flag="01", ref_range="Yellow")),
+            ("Color, Urine 01 Yellow Yellow", dict(value="Yellow", ref_range=None)),
+            # word/word range
+            ("Protein, Urine 01 Trace Negative/Trace", dict(value="Trace", ref_range="Negative/Small")),
+            ("Protein, Urine 01 Trace Negative/Trace", dict(value="Trace", ref_range="Negative")),
+            ("Protein, Urine 01 Trace Negative/Trace", dict(value="Small", ref_range="Negative/Trace")),
+            # wrapped word value
+            ("Color, Urine 01\nYellow Yellow", dict(value="Amber", ref_range="Yellow")),
+            ("Color, Urine 01\nYellow Yellow", dict(value="Yellow", ref_range="Clear")),
+        )
+        for row, fields in cases:
+            with self.subTest(row=row, **fields):
+                r = dict(dict(test_name="Color, Urine" if row.startswith("Color") else "Protein, Urine",
+                              flag=None, units=None, category="urinalysis"), **fields)
+                self.assertNotEqual(self.verify(extraction_with(r), lab_with_row(row)), [])
+
+    def test_wrapped_word_value_passes_and_is_required(self):
+        row = "Color, Urine 01\nYellow Yellow"
+        ex = extraction_with(dict(test_name="Color, Urine", value="Yellow", flag=None, units=None,
+                                  ref_range="Yellow", category="urinalysis"))
+        self.assertEqual(self.verify(ex, lab_with_row(row)), [])
+        fails = self.verify(LAB_EXTRACTION, lab_with_row(row))
+        self.assertTrue(any("was not extracted" in f for f in fails), fails)
+
+    def test_word_range_grammar(self):
+        for rr in ("Negative/Trace", "Negative / Trace", "Clear/Hazy", "Trace", "Negative"):
+            with self.subTest(rr=rr):
+                self.assertIsNone(intake.field_problem({"ref_range": rr}))
+        for rr in ("Negative/Trace mg/dL", "Negative/", "Negative/5", "Negative or Trace",
+                   "Normal/Abnormalish"):
+            with self.subTest(rr=rr):
+                self.assertEqual(intake.field_problem({"ref_range": rr}),
+                                 "reference range is not a single printed range")
+
     def test_schema_moves_a_glued_flag_off_the_value(self):
         raw = copy.deepcopy(LAB_EXTRACTION)
         raw["panels"][0]["results"].append(dict(test_name="Potassium", value="6.1*", flag=None,
@@ -586,6 +632,13 @@ class CompletenessAndFieldTest(unittest.TestCase):
                      "Ref. Interval 100-199 0-149 >39 0-99 0-99"):
             with self.subTest(line=line):
                 self.assertEqual(self.verify(LAB_EXTRACTION, lab_with_row(line)), [])
+
+    def test_spaced_age_table_under_a_heading_is_not_a_wrapped_row(self):
+        table = "Age Male (mg/dL) Female (mg/dL)\n20 - 29 Years 10 - 20 12 - 22"
+        self.assertEqual(self.verify(LAB_EXTRACTION, lab_with_row(table)), [])
+        # A real wrapped row still counts: value first, then a spaced range.
+        fails = self.verify(LAB_EXTRACTION, lab_with_row("Glucose, Plasma\n95 mg/dL 65 - 99"))
+        self.assertTrue(any("was not extracted" in f for f in fails), fails)
 
     def test_range_then_units_under_units_first_header_rejects(self):
         ex = extraction_with({"test_name": "Fasting Glucose", "value": "130", "flag": "H",

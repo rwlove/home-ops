@@ -60,12 +60,21 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   in a row; once the count reaches `MAX_DEFERRED_RUNS` (default 3) the Job
   exits non-zero, so `CronJobLastRunFailed` fires. A run that reaches the
   model resets the count. Without `STATE_PATH` the count cannot carry over.
+- **Transcription prompt.** The model copies every string from the document
+  and never computes anything. It is told that a test name is the one
+  printed at the start of the result's own row, not a longer name from a
+  heading or comment elsewhere on the page; that footnote or site codes
+  (`01`) are never a flag; to copy word ranges (`Negative`,
+  `Negative/Trace`) and units (every digit) exactly as printed; never to
+  output a result with no printed value; and that the value is the current
+  result, never a number from a previous-result column. The prompt only steers the model:
+  `verify` below enforces all of it.
 - **No fabrication.** `verify` normalizes whitespace only, never characters.
   Every extracted value must sit in its own column of the test's OCR row:
   - The row is the line that names the test. A test name that is the tail of a
     longer printed name (HDL inside NON HDL) does not match.
-  - The value is the first number after the name. A leading footnote code
-    such as `01` is skipped. A sign or dash between the name and the value
+  - The value is the first number or qualitative word after the name. A
+    leading footnote code such as `01` is skipped (and is never a flag). A sign or dash between the name and the value
     fails the match, so a dropped minus is never "fixed".
   - A printed flag must sit right after the value and must equal the
     extracted flag. A flag that was extracted but is not printed there fails.
@@ -75,7 +84,8 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
     trailing letter site code (`EN`) is allowed on any row.
   - The extracted fields must each be one field. The reference range must be
     exactly one printed range (`70-99`, `65 - 99`, `<1.0`, `>=60`,
-    `> OR = 60`, `Negative`, `Non Reactive`), and the units one token
+    `> OR = 60`, `Negative`, `Non Reactive`, or qualitative words joined by
+    `/` such as `Negative/Trace`), and the units one token
     (`mg/dL`, `mL/min/1.73`, `x10E3/uL`), or a ratio unit plus one lower-case
     qualifier word as printed (`mg/g creat`). A range with units or a flag
     folded in, or units that are a number, a range, a flag or an
@@ -86,7 +96,8 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
     corpus uses one, so a parser for it could not be tested against real OCR.
   - A row whose values OCR wrapped onto the next line may use that line only
     when the name line is bare (or holds only a footnote code), the next line
-    starts with a number, and the layout is not column-wise (a list of names
+    starts with the value (a number or a qualitative word), and the layout is
+    not column-wise (a list of names
     followed by a list of values). A preceding line is never used.
   - A test name with no letters, or one that is a units string, fails.
   - **Completeness.** Every result row under a results header must be
@@ -94,8 +105,10 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
     rejects the whole document. A row is a test name (letters, digits
     allowed: `25-OH Vitamin D`, `eGFR`, `BUN/Creatinine Ratio`), then a
     numeric or qualitative value (`Reactive`, `Positive`, `Not Detected`,
-    or a urinalysis colour/clarity word such as `Yellow`, `Amber`, `Clear`,
-    `Cloudy`, `Hazy`, `Turbid`), then only column tokens: flag, units, range
+    a urinalysis colour/clarity word such as `Yellow`, `Amber`, `Clear`,
+    `Cloudy`, `Hazy`, `Turbid`, or an amount word such as `Trace`, `Small`,
+    `Moderate`, `Large`, `Few`, `Rare`), after an optional footnote code,
+    then only column tokens: flag, units, range
     (including `Not Estab.`) and site code, in either order. A flag glued to
     the value (`6.1*`) reads as value then flag. The model is told to put that
     flag in `flag` and to copy `Not Estab.` as printed; verify also accepts
@@ -108,8 +121,9 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
     "name" is only interpretation words (`Desirable <200 mg/dL`,
     `Borderline High 200-239`), a header fragment with a non-numeric value
     (`Result Negative`; `Result 5 mg/dL 0-10` is still a row), the
-    low end of a spaced range, a line of ranges (an age table, or a
-    reference-interval line whose label is followed by ranges), a risk table
+    low end of a spaced range, a line of ranges (an age table, also with
+    spaced ranges such as `20 - 29 Years 10 - 20`, or a reference-interval
+    line whose label is followed by ranges), a risk table
     under a result (`2X Avg.Risk 9.6 7.1`), a line ending in a phone number
     (`800-555-0100`, `(800) 555-0100`, `Phone 800 555-0100`), and prose such
     as a page footer.

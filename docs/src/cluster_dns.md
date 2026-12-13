@@ -65,6 +65,15 @@ Instead:
   only used to connect (database, Redis, SMTP and MQTT hosts), so they are
   queried exactly once. Not for `http(s)://` URLs: the dot would end up in
   the `Host` header, the TLS server name and S3 request signing.
+- **Per-workload `ndots:3` where the misses come from 3-4 dot names.** A name
+  with 3 or more dots (`x.ns.svc.cluster.local`, `a.rtmp.youtube.com`) is then
+  tried as written first. Names with fewer than 3 dots, including the
+  `<pod>.<svc>.media` form above, expand exactly as before, so the real-TLD
+  namespaces stay safe. It does nothing for 1-2 dot names such as
+  `api.github.com`; those need a trailing dot or a lower `ndots`. Set on
+  `memory-mcp`, `home-assistant` and `birdcam-youtube` (the top sources of
+  4-dot search-suffix misses, 2026-12-13); `frigate` runs `ndots:2` for its
+  own reason.
 - **The extra search-suffix lookups for external names** are answered
   inside the cluster or the LAN, never by the internet.
 - **If you change a host in an app UI to the dotted form**, also change any

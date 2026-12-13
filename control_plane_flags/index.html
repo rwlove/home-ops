@@ -1150,6 +1150,45 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#etcd-metrics-and-the-host-firewall" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        etcd metrics and the host firewall
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-changed-on-the-running-cluster" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What changed on the running cluster
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="What changed on the running cluster">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#apply-sequence-for-profilingfalse" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Apply sequence for profiling=false
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#rolling-a-change-out" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2804,6 +2843,45 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#etcd-metrics-and-the-host-firewall" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        etcd metrics and the host firewall
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-changed-on-the-running-cluster" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What changed on the running cluster
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="What changed on the running cluster">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#apply-sequence-for-profilingfalse" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Apply sequence for profiling=false
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#rolling-a-change-out" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2955,8 +3033,123 @@ ConfigMap, mirror it in <code>init/clusterconfiguration.yaml</code>, then render
 <td><code>audit-policy-file</code>, <code>audit-log-path</code>, <code>audit-log-maxage</code>, <code>audit-log-maxbackup</code>, <code>audit-log-maxsize</code> (+ <code>audit-policy</code> / <code>audit-log</code> extraVolumes)</td>
 <td>Audit log (see <a href="../apiserver_audit_logging/">Apiserver Audit Logging</a>). The policy file must be on the node before rendering: <code>just cluster audit-policy-sync</code></td>
 </tr>
+<tr>
+<td>apiserver, controller-manager, scheduler</td>
+<td><code>profiling=false</code></td>
+<td>Removes the <code>/debug/pprof</code> handlers from the secure ports. Nothing in the repo scrapes pprof. Declared in <code>init/clusterconfiguration.yaml</code> (security lockdown 2026-12-10); applied to all three masters 2026-12-13</td>
+</tr>
+<tr>
+<td>controller-manager, scheduler</td>
+<td><code>bind-address=0.0.0.0</code></td>
+<td>Lets Prometheus scrape :10257 / :10259 from a pod. It also exposes both ports on every node interface; closing that is the host-firewall work in <a href="#etcd-metrics-and-the-host-firewall">etcd metrics and the host firewall</a></td>
+</tr>
+<tr>
+<td>etcd</td>
+<td><code>listen-metrics-urls=http://0.0.0.0:2381</code>, <code>heartbeat-interval=250</code>, <code>election-timeout=2500</code></td>
+<td>Metrics for the kubeEtcd ServiceMonitor; raft timers in <a href="../etcd_raft_timers/">etcd Raft Timer Tuning</a></td>
+</tr>
 </tbody>
 </table>
+<h2 id="etcd-metrics-and-the-host-firewall">etcd metrics and the host firewall<a class="headerlink" href="#etcd-metrics-and-the-host-firewall" title="Permanent link">&para;</a></h2>
+<p><code>:2381</code> serves etcd metrics over plain HTTP on every interface. The only
+scraper is the <code>kubeEtcd</code> ServiceMonitor in kube-prometheus-stack
+(<code>kubernetes/apps/observability/kube-prometheus-stack/app/helmrelease.yaml</code>),
+which scrapes the three node IPs from a Prometheus pod. The exposure is that
+any host on the LAN can read the metrics, and so can any pod.</p>
+<p>Options considered:</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Bind to <code>127.0.0.1</code></td>
+<td>Rejected: the scraper is a pod on another node, so every etcd target would go down.</td>
+</tr>
+<tr>
+<td><code>https://</code> metrics listener with a client certificate</td>
+<td>Rejected: etcd runs without auth, so there is no RBAC. A client certificate signed by the etcd CA is not scoped to metrics; it also reads and writes every key, including every Secret. Handing that to Prometheus is a worse trade than open metrics.</td>
+</tr>
+<tr>
+<td>A proxy in front (kube-rbac-proxy or similar)</td>
+<td>Rejected: one more component on the control-plane nodes for a read-only endpoint.</td>
+</tr>
+<tr>
+<td>Keep plain HTTP, allow only Prometheus with a Cilium host policy</td>
+<td><strong>Chosen.</strong> Needs the Cilium host firewall, which is off today. Until it is on, :2381 stays open on the LAN.</td>
+</tr>
+</tbody>
+</table>
+<p>So <code>init/clusterconfiguration.yaml</code> keeps the flag unchanged and says why.
+The restriction is a <code>CiliumClusterwideNetworkPolicy</code> with a
+<code>nodeSelector</code> for the control-plane nodes, written when the host firewall
+is turned on (plan only; not part of this change). It should admit
+<code>:2381</code>, <code>:10257</code> and <code>:10259</code> from the Prometheus pods and nothing else.</p>
+<h2 id="what-changed-on-the-running-cluster">What changed on the running cluster<a class="headerlink" href="#what-changed-on-the-running-cluster" title="Permanent link">&para;</a></h2>
+<p>2026-12-13: <code>profiling=false</code> applied to the apiserver, controller-manager
+and scheduler on all three masters with the sequence below (master1,
+master3, then master2 after moving the VIP), together with the
+<a href="../apiserver_audit_logging/">audit policy</a> status-write drop, so each
+apiserver restarted once. The <code>kubeadm-config</code> ConfigMap carries the flag,
+the render diff was exactly <code>--profiling=false</code> on every component, and
+<code>/debug/pprof/</code> returns 404 on each master. Per-master manifest backups:
+<code>/root/kube-*.yaml.pre-20261213</code>. The kubelet <code>seccompDefault</code> change in
+<code>init/clusterconfiguration.yaml</code> is separate: see
+<a href="../kubelet_tuning/#seccompdefault">Kubelet Tuning</a>.</p>
+<h3 id="apply-sequence-for-profilingfalse">Apply sequence for <code>profiling=false</code><a class="headerlink" href="#apply-sequence-for-profilingfalse" title="Permanent link">&para;</a></h3>
+<p>The SPOF to name before starting: all kubelets, Flux and every controller
+reach the API through the kube-vip VIP, held by one master at a time, and
+etcd has three members, so quorum is two. Taking two masters' apiservers
+down at once, or restarting a second master's etcd while one is unhealthy,
+stops the cluster API. This change never touches etcd, but verify its health
+between masters anyway, because an apiserver restart on a master with a
+degraded etcd member would compound an existing fault.</p>
+<p>Preconditions, checked once before starting:</p>
+<ol>
+<li><code>kubectl get nodes</code> shows every master Ready, and no alert named
+   <code>etcd*</code> or <code>KubeAPI*</code> is firing.</li>
+<li>Take an etcd snapshot (see <a href="../debugging/#etcd">Debugging</a>) and copy it off the node.</li>
+<li>Save the rollback copies: <code>kubectl -n kube-system get cm kubeadm-config -o yaml &gt; ~/kubeadm-config.pre.yaml</code>.</li>
+<li>Patch the ConfigMap (step 1 below): add <code>profiling: "false"</code> under
+   <code>apiServer</code>, <code>controllerManager</code> and <code>scheduler</code> <code>extraArgs</code>. Then run the
+   render-and-compare (step 2) per component. The flag diff must be exactly
+   <code>--profiling=false</code> and nothing else.</li>
+</ol>
+<p>Per master, one at a time, <strong>non-holders first, the VIP holder last</strong>:</p>
+<ol>
+<li>Back up the three manifests:
+   <code>cp -p /etc/kubernetes/manifests/kube-{apiserver,controller-manager,scheduler}.yaml /root/</code>
+   with a <code>.pre-profiling</code> suffix.</li>
+<li>Render the apiserver, wait for <code>/readyz</code> <code>ok</code> against that node's own
+   address (<code>kubectl --server=https://&lt;node-ip&gt;:6443 get --raw /readyz</code>),
+   as in step 3 below.</li>
+<li>Render the controller-manager, then the scheduler
+   (<code>kubeadm init phase control-plane controller-manager --config /tmp/cc.yaml</code>
+   and <code>... scheduler ...</code>). Each is leader-elected, so another master's
+   instance takes over while this one restarts. Wait for the pod to be
+   <code>Running</code> and <code>Ready</code>:
+   <code>kubectl -n kube-system get pod -l component=kube-controller-manager -o wide</code>.</li>
+<li>Verify <code>profiling</code> is off:
+   <code>kubectl --server=https://&lt;node-ip&gt;:6443 get --raw /debug/pprof/</code> must
+   return a 404, not an index page.</li>
+<li>Check etcd before the next master:
+   <code>etcdctl endpoint health --cluster</code> and <code>endpoint status --cluster -w table</code>
+   (commands in <a href="../debugging/#etcd">Debugging</a>). All three members healthy,
+   one leader, no recent leader change. If anything is off, stop.</li>
+<li>Confirm <code>kubectl logs</code> against a pod on every node still works (it
+   exercises the apiserver-to-kubelet path).</li>
+</ol>
+<p>Move the VIP off the holder before applying on it (step 3 of
+<a href="#rolling-a-change-out">Rolling a change out</a>). After the last master:
+confirm Flux is reconciling (<code>flux get kustomizations -A | grep -v True</code>
+shows nothing new) and that the Prometheus control-plane targets are up.</p>
+<p>Do not run the three components' renders on two masters at once.</p>
+<p>Rollback is the per-master manifest copy described in <a href="#rollback">Rollback</a>,
+in the same order; the controller-manager and scheduler manifests restore the
+same way.</p>
 <h2 id="rolling-a-change-out">Rolling a change out<a class="headerlink" href="#rolling-a-change-out" title="Permanent link">&para;</a></h2>
 <h3 id="1-patch-the-configmap">1. Patch the ConfigMap<a class="headerlink" href="#1-patch-the-configmap" title="Permanent link">&para;</a></h3>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>get<span class="w"> </span>cm<span class="w"> </span>kubeadm-config<span class="w"> </span>-o<span class="w"> </span>yaml<span class="w"> </span>&gt;<span class="w"> </span>~/kubeadm-config.pre.yaml<span class="w">   </span><span class="c1"># rollback</span>

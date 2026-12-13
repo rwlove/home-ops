@@ -2036,6 +2036,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#edge-virtual-server-allowlist" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Edge virtual-server allowlist
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#tldr" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2859,6 +2870,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#edge-virtual-server-allowlist" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Edge virtual-server allowlist
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#tldr" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3080,7 +3102,43 @@ the mcp-conformance canary flags any scoped profile that lists as many tools
 as the unscoped one.</p>
 </blockquote>
 <p>Owner: home-ops
-Last updated: 2026-12-10</p>
+Last updated: 2026-12-13</p>
+<h2 id="edge-virtual-server-allowlist">Edge virtual-server allowlist<a class="headerlink" href="#edge-virtual-server-allowlist" title="Permanent link">&para;</a></h2>
+<p><strong>Why.</strong> The broker fails open on a virtual server it does not know: an absent,
+misspelled, not-yet-loaded or comma-joined <code>X-Mcp-Virtualserver</code> returns the whole
+federated catalog (<code>internal/broker/filtered_tools_handler.go</code>,
+<code>applyVirtualServerFilter</code>). A client that drops the header, or a typo in one,
+silently gets every tool. The mcp-conformance probe only <em>detects</em> this after the
+fact. The edge can refuse it before the request reaches the broker.</p>
+<p><strong>What.</strong> The general route accepts <code>/mcp*</code> only when the header exactly equals
+one of the four live virtual servers: <code>mcp-system/kagent</code>, <code>mcp-system/laptop</code>,
+<code>mcp-system/openwebui</code> and <code>mcp-system/concierge</code> (the dedicated laptop
+<code>lovenet-concierge</code> client entry uses the last). Any other request, whether the
+header is absent, unknown or carries two values, matches no rule and gets
+<strong>404</strong>. <code>/openwebui/mcp</code> is unaffected: its route sets the header server-side.
+A new virtual server must be added to the route's match list in the same PR
+that creates it, or its clients get 404.</p>
+<p>Two side effects to know. A request with no matching header gets 404 whether or
+not it carries a valid token, so the <code>401</code> an unauthenticated client used to see
+now only appears when the header is valid. Header values are compared exactly,
+so a trailing space or different case is a 404, not a fall-through.</p>
+<p><strong>Rollout.</strong> In two PRs so the behaviour is proven live before it can cut anyone
+off:</p>
+<ol>
+<li><em>Canary (this change).</em> An additive HTTPRoute, <code>mcp-gateway-vsgate-canary</code>,
+   serves <code>https://mcp.${SECRET_DOMAIN}/vsgate/mcp</code>, rewrites the path to the
+   broker's <code>/mcp</code>, and carries the four-header match list. Its SecurityPolicy
+   (<code>mcp-gateway-vsgate-canary-jwt</code>) is a copy of <code>mcp-gateway-jwt</code>. No consumer
+   uses this path, so nothing changes for anyone. The cases to prove: each of the
+   four valid headers returns 200 with its expected tool count; no header, an
+   unknown value and a two-value header return 404.</li>
+<li><em>Cutover.</em> The same match list moves onto <code>mcp-gateway-internal</code>, the canary
+   route and policy are deleted, and mcp-conformance changes to expect 404 for the
+   rejected cases and to read registrations and virtual servers from the
+   Kubernetes API instead of an unscoped broker session.</li>
+</ol>
+<p><strong>Rollback.</strong> Revert the PR. The canary adds only new objects. The cutover
+restores the old match-everything <code>/mcp</code> rule when reverted.</p>
 <h2 id="tldr">TL;DR<a class="headerlink" href="#tldr" title="Permanent link">&para;</a></h2>
 <p>The MCP gateway federates every server in <code>mcp-system</code> (<code>kubectl_*</code>,
 <code>omada_*</code>, <code>ha_*</code>, <code>netbox_*</code>, <code>comfyui_*</code>, …). "Can a policy give different

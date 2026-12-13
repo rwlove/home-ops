@@ -1211,6 +1211,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#seccompdefault" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        seccompDefault
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2854,6 +2865,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#seccompdefault" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        seccompDefault
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3007,6 +3029,11 @@ rebuild silently drops the tuning.</p>
 <td>true</td>
 <td>The :10250 serving certificate comes from the cluster CA and rotates (see <a href="#serving-certificates">Serving certificates</a>)</td>
 </tr>
+<tr>
+<td><code>seccompDefault</code></td>
+<td>true (git + ConfigMap; worker4 only so far)</td>
+<td>Containers with no <code>seccompProfile</code> run under the runtime's default profile instead of unconfined (see <a href="#seccompdefault">seccompDefault</a>)</td>
+</tr>
 </tbody>
 </table>
 <p>master3 overrides the memory reservations (see
@@ -3103,6 +3130,184 @@ for that node until it has a CA-signed one again. To roll back
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>openssl<span class="w"> </span>s_client<span class="w"> </span>-connect<span class="w"> </span>&lt;node-ip&gt;:10250<span class="w"> </span>&lt;/dev/null<span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="w"> </span><span class="se">\</span>
 </span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>openssl<span class="w"> </span>x509<span class="w"> </span>-noout<span class="w"> </span>-issuer<span class="w"> </span>-enddate
 </span></code></pre></div>
+<h3 id="seccompdefault">seccompDefault<a class="headerlink" href="#seccompdefault" title="Permanent link">&para;</a></h3>
+<p><code>seccompDefault: true</code> makes the kubelet give every container that has no
+<code>seccompProfile</code> (neither pod nor container level) the runtime's default
+profile instead of unconfined. It is a GA kubelet setting, with no feature
+gate. It is in <code>init/clusterconfiguration.yaml</code> and in the live
+<code>kube-system/kubelet-config</code> ConfigMap (added 2026-12-13), so any node whose
+kubelet config is re-synced or upgraded (<code>kubelet-resync</code>,
+<code>kubeadm upgrade node</code>) picks it up. Rollout status: worker4 (canary,
+2026-12-13); every other node still runs without it.</p>
+<p>What it does and does not change:</p>
+<ul>
+<li>Only containers <strong>created after</strong> the kubelet restarts get the profile. A
+  running container keeps whatever it started with, so the effect arrives
+  as pods are rescheduled or restarted, not at the resync.</li>
+<li>Containers that set <code>seccompProfile</code> explicitly (including
+  <code>Unconfined</code>) are untouched.</li>
+<li>Privileged containers: the kubelet still hands them the default profile,
+  but CRI-O is expected to skip seccomp for a privileged container when
+  <code>privileged_seccomp_profile</code> is unset (it is unset on the nodes).
+  Confirmed on the worker4 canary (2026-12-13): a recreated privileged
+  container (node-tuning) reads <code>Seccomp: 0</code>, a recreated ordinary one
+  (node-feature-discovery worker) reads <code>Seccomp: 2</code>.</li>
+</ul>
+<p>Audit of running pods on 2026-12-10 (1572 containers, init containers
+included):</p>
+<table>
+<thead>
+<tr>
+<th>Effective seccomp today</th>
+<th>Privileged</th>
+<th>Containers</th>
+<th>After the change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>RuntimeDefault</code></td>
+<td>no</td>
+<td>996</td>
+<td>Same</td>
+</tr>
+<tr>
+<td>unset</td>
+<td>no</td>
+<td>285</td>
+<td><code>RuntimeDefault</code> (this is the change)</td>
+</tr>
+<tr>
+<td>unset</td>
+<td>yes</td>
+<td>213</td>
+<td>Expected unchanged (privileged); confirm on the canary</td>
+</tr>
+<tr>
+<td><code>Unconfined</code> (explicit)</td>
+<td>no</td>
+<td>67</td>
+<td>Same</td>
+</tr>
+<tr>
+<td><code>Unconfined</code> (explicit)</td>
+<td>yes</td>
+<td>11</td>
+<td>Same</td>
+</tr>
+</tbody>
+</table>
+<p>The 285 are operators, controllers, databases, exporters and the media and
+download apps across about 20 namespaces. The 213 privileged
+containers are the storage and device daemons (Ceph CSI and OSDs, Longhorn,
+the NVIDIA operator DaemonSets, the device bridges in <code>home</code>, the VPN, node
+exporters and log shippers).</p>
+<p>The default profile is the container-tools <code>seccomp.json</code>. The syscalls
+that matter for the workloads here:</p>
+<table>
+<thead>
+<tr>
+<th>Syscall</th>
+<th>Default profile</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>io_uring_setup</code>, <code>io_uring_enter</code></td>
+<td>Not allowed</td>
+</tr>
+<tr>
+<td><code>userfaultfd</code></td>
+<td>Not allowed</td>
+</tr>
+<tr>
+<td><code>perf_event_open</code></td>
+<td>Only with <code>CAP_PERFMON</code> (or <code>CAP_SYS_ADMIN</code>)</td>
+</tr>
+<tr>
+<td><code>bpf</code></td>
+<td>Only with <code>CAP_BPF</code> or <code>CAP_SYS_ADMIN</code></td>
+</tr>
+<tr>
+<td><code>ptrace</code>, <code>unshare</code>, <code>mount</code>, <code>pivot_root</code>, <code>keyctl</code>, <code>clone3</code>, <code>process_vm_readv</code></td>
+<td>Allowed</td>
+</tr>
+</tbody>
+</table>
+<p>(Read from the upstream file; the nodes do not ship a copy, so this is the
+reference profile, not a read of the CRI-O binary's built-in default. The
+canary confirms the effective behavior.)</p>
+<p>Workloads most likely to notice:</p>
+<table>
+<thead>
+<tr>
+<th>Workload</th>
+<th>Why</th>
+<th>Expected outcome</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The 6 Dragonfly instances (<code>databases</code>)</td>
+<td>Uses io_uring when it can</td>
+<td>None. The workers already run <code>kernel.io_uring_disabled=2</code> (checked on one worker), and the pods log "Switching to epoll". The wardrowbe release already carries <code>--force_epoll</code> for this exact reason</td>
+</tr>
+<tr>
+<td><code>netdata-parent</code></td>
+<td>Can use <code>perf_event_open</code></td>
+<td>It only needs the syscall when it holds <code>CAP_PERFMON</code>; check it on the canary</td>
+</tr>
+<tr>
+<td>The 5 download-VPN sidecars and <code>node-red</code></td>
+<td><code>NET_ADMIN</code> / <code>NET_RAW</code></td>
+<td>Capabilities are not seccomp; the default profile allows the network syscalls they use. Watch the first restart</td>
+</tr>
+<tr>
+<td><code>frigate</code>, <code>windmill</code> workers, the Actions runners</td>
+<td>Possible nested containers or <code>ptrace</code></td>
+<td><code>unshare</code>, <code>mount</code> and <code>ptrace</code> are allowed. Frigate is privileged, so exempt. The runner pods that build images live in a separate privileged namespace</td>
+</tr>
+</tbody>
+</table>
+<p>I could not prove "no breakage" from static inspection alone; the rollout
+below is the test.</p>
+<p>Rollout, one node at a time, <strong>with Rob present</strong> (it restarts the kubelet,
+and the drain moves pods):</p>
+<ol>
+<li>Mirror the setting in the live ConfigMap:
+   <code>kubectl -n kube-system edit cm kubelet-config</code> and add
+   <code>seccompDefault: true</code> to the <code>kubelet</code> key. Back it up first (step 1 of
+   <a href="#rolling-a-change-out">Rolling a change out</a>).</li>
+<li>Pick a canary worker that hosts no Ceph mon and no Longhorn replica that
+   is the only healthy copy. Ask the storage-operator before draining any
+   storage node. Run <code>just cluster kubelet-resync &lt;canary&gt;</code>. This does not
+   change any running container.</li>
+<li>Confirm the kubelet took it:
+   <code>kubectl get --raw /api/v1/nodes/&lt;node&gt;/proxy/configz | jq .kubeletconfig.seccompDefault</code>
+   returns <code>true</code>.</li>
+<li>Force new containers on the canary. Every worker runs a Ceph OSD, so a
+   drain evicts storage daemons and needs the storage-operator. The checks
+   in step 5 only need one new container of each kind, so deleting one
+   ordinary and one privileged DaemonSet pod on the node is enough (the
+   worker4 canary did this, no drain). The rest of the node's containers
+   pick the profile up as they restart.</li>
+<li>Canary checks, on the node, for one pod of each kind:</li>
+<li>an ordinary unset-profile pod: <code>grep Seccomp: /proc/&lt;pid&gt;/status</code>
+     reads <code>2</code> (filter);</li>
+<li>a privileged pod (a Longhorn manager, or the node-tuning DaemonSet):
+     reads <code>0</code>. If it reads <code>2</code>, privileged containers are being
+     filtered; stop and set CRI-O <code>privileged_seccomp_profile</code> to
+     <code>unconfined</code> through a drop-in under <code>init/</code> before continuing.</li>
+<li>Watch for 30 minutes: <code>kubectl get pods -A --field-selector spec.nodeName=&lt;node&gt;</code>
+   for restarts, and <code>Operation not permitted</code> / <code>Function not implemented</code>
+   in the container logs of the pods that landed there.</li>
+<li>Next: the remaining workers, one at a time, 15 minutes apart. Mon-hosting
+   and Longhorn-replica workers last, after the storage-operator signs off.
+   Masters last of all, one at a time.</li>
+<li>Rollback: remove the line from the ConfigMap, <code>kubelet-resync</code> the node,
+   and drain it again. Containers created while it was on keep the filter
+   until restarted.</li>
+</ol>
 <h2 id="rolling-a-change-out">Rolling a change out<a class="headerlink" href="#rolling-a-change-out" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Back up the ConfigMap:

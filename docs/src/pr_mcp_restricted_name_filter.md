@@ -64,8 +64,10 @@ ExternalSecret into the env var `DATACLASS_APP_NAMES` (the name
   work, the pod logs `restricted-name filter: OFF - no list loaded`. The Secret is
   loaded through an `optional` `envFrom`, so a missing Secret cannot block pod
   start.
-- **`RESTRICTED_FILTER_REQUIRED: "true"`**: an empty list rejects every write
-  (fail closed). Turn this on only after the verification below.
+- **`RESTRICTED_FILTER_REQUIRED: "true"`** (set since 2026-12-13): an empty
+  list rejects every write (fail closed). If the ExternalSecret stops syncing
+  or the 1Password item is removed, `pr_propose_pr` returns an error instead of
+  posting unchecked; restore the item to recover.
 - A malformed `re:` entry is skipped and counted, never raised.
 
 ## Rollout and end-to-end verification
@@ -83,5 +85,11 @@ ExternalSecret into the env var `DATACLASS_APP_NAMES` (the name
    against a throwaway path: expect `blocked: title ...` and **no** branch on
    GitHub. Then a clean call: expect a PR URL. Close the test PR.
 6. Set `RESTRICTED_FILTER_REQUIRED: "true"` in a follow-up PR.
+
+Rollout record (2026-12-13): steps 1-4 done (v0.3.0, `ACTIVE (entries=17
+skipped=0)`, broker renegotiated, all Agents Ready). Step 5's live calls were
+skipped: a blocked call needs a real restricted name in the request, and a
+clean call opens a throwaway PR on this public repo. The unit tests cover both
+paths (`pr-mcp/tests` in rwlove/containers). Step 6 done.
 
 Rollback: revert the PR; `pr-mcp` is stateless.

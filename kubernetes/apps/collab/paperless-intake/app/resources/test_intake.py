@@ -496,6 +496,16 @@ class CompletenessAndFieldTest(unittest.TestCase):
         "not estab. range": ("Vitamin K1 0.40 ng/mL Not Estab.",
                              dict(test_name="Vitamin K1", value="0.40", flag=None,
                                   units="ng/mL", ref_range="Not Estab.")),
+        "ratio units with a qualifier": ("Albumin/Creatinine Ratio 12 mg/g creat 0-29",
+                                         dict(test_name="Albumin/Creatinine Ratio", value="12",
+                                              flag=None, units="mg/g creat",
+                                              ref_range="0-29")),
+        "footnote before a word value": ("Color, Urine 01 Yellow Yellow",
+                                         dict(test_name="Color, Urine", value="Yellow",
+                                              flag=None, units=None, ref_range="Yellow")),
+        "word/word range": ("Protein, Urine 01 Trace Negative/Trace",
+                            dict(test_name="Protein, Urine", value="Trace", flag=None,
+                                 units=None, ref_range="Negative/Trace")),
         "flag glued to value": ("Potassium 6.1* mmol/L 3.5-5.2",
                                 dict(test_name="Potassium", value="6.1", flag="*",
                                      units="mmol/L", ref_range="3.5-5.2")),
@@ -518,12 +528,117 @@ class CompletenessAndFieldTest(unittest.TestCase):
                 ex = extraction_with(dict(result, category="chemistry"))
                 self.assertEqual(self.verify(ex, lab_with_row(row)), [])
 
+    def test_glued_flag_and_not_estab_accept_each_faithful_model_answer(self):
+        glued = "Potassium 6.1* mmol/L 3.5-5.2"
+        base = dict(test_name="Potassium", units="mmol/L", ref_range="3.5-5.2",
+                    category="chemistry")
+        for value, flag in (("6.1", "*"), ("6.1*", None), ("6.1*", "*")):
+            with self.subTest(value=value, flag=flag):
+                ex = extraction_with(dict(base, value=value, flag=flag))
+                self.assertEqual(self.verify(ex, lab_with_row(glued)), [])
+        nest = "Vitamin K1 0.40 ng/mL Not Estab."
+        kbase = dict(test_name="Vitamin K1", value="0.40", flag=None, units="ng/mL",
+                     category="chemistry")
+        for rr in ("Not Estab.", None):
+            with self.subTest(ref_range=rr):
+                ex = extraction_with(dict(kbase, ref_range=rr))
+                self.assertEqual(self.verify(ex, lab_with_row(nest)), [])
+
+    def test_glued_flag_and_not_estab_tolerance_stays_strict(self):
+        glued = "Potassium 6.1* mmol/L 3.5-5.2"
+        base = dict(test_name="Potassium", units="mmol/L", ref_range="3.5-5.2",
+                    category="chemistry")
+        for row, value, flag in ((glued, "6.2*", None), (glued, "6.2", "*"),
+                                 (glued, "6.1*", "H"), (glued, "6.1", None),
+                                 ("Potassium 6.1 mmol/L 3.5-5.2", "6.1*", None)):
+            with self.subTest(row=row, value=value, flag=flag):
+                ex = extraction_with(dict(base, value=value, flag=flag))
+                self.assertNotEqual(self.verify(ex, lab_with_row(row)), [])
+        kbase = dict(test_name="Vitamin K1", flag=None, units="ng/mL", category="chemistry")
+        for row, value, rr in (("Vitamin K1 0.40 ng/mL Not Estab.", "0.41", None),
+                               ("Vitamin K1 0.40 ng/mL Not Estab.", "0.40", "Not established"),
+                               ("Vitamin K1 0.40 Not Estab. ng/mL", "0.40", None)):
+            with self.subTest(row=row, value=value, ref_range=rr):
+                ex = extraction_with(dict(kbase, value=value, ref_range=rr))
+                fails = self.verify(ex, lab_with_row(row))
+                self.assertNotEqual(fails, [])
+
+    def test_two_token_units_only_as_ratio_plus_qualifier(self):
+        self.assertIsNone(intake.field_problem({"units": "mg/g creat"}))
+        for units in ("mg/dL 70-99", "mg/dL high", "mg/dL H", "mg/dL negative", "mg dL",
+                      "mg/g creat extra", "mg/g Creat", "mg/g 12"):
+            with self.subTest(units=units):
+                self.assertEqual(intake.field_problem({"units": units}),
+                                 "units are not a single unit token")
+
+    def test_urinalysis_word_rows_stay_strict(self):
+        cases = (
+            # footnote code before a word value
+            ("Color, Urine 01 Yellow Yellow", dict(value="Amber", ref_range="Yellow")),
+            ("Color, Urine 01 Yellow Yellow", dict(value="Yellow", ref_range="Amber")),
+            ("Color, Urine 01 Yellow Yellow", dict(value="01", ref_range=None)),
+            ("Color, Urine 01 Yellow Yellow", dict(value="Yellow", flag="01", ref_range="Yellow")),
+            ("Color, Urine 01 Yellow Yellow", dict(value="Yellow", ref_range=None)),
+            # word/word range
+            ("Protein, Urine 01 Trace Negative/Trace", dict(value="Trace", ref_range="Negative/Small")),
+            ("Protein, Urine 01 Trace Negative/Trace", dict(value="Trace", ref_range="Negative")),
+            ("Protein, Urine 01 Trace Negative/Trace", dict(value="Small", ref_range="Negative/Trace")),
+            # wrapped word value
+            ("Color, Urine 01\nYellow Yellow", dict(value="Amber", ref_range="Yellow")),
+            ("Color, Urine 01\nYellow Yellow", dict(value="Yellow", ref_range="Clear")),
+        )
+        for row, fields in cases:
+            with self.subTest(row=row, **fields):
+                r = dict(dict(test_name="Color, Urine" if row.startswith("Color") else "Protein, Urine",
+                              flag=None, units=None, category="urinalysis"), **fields)
+                self.assertNotEqual(self.verify(extraction_with(r), lab_with_row(row)), [])
+
+    def test_wrapped_word_value_passes_and_is_required(self):
+        row = "Color, Urine 01\nYellow Yellow"
+        ex = extraction_with(dict(test_name="Color, Urine", value="Yellow", flag=None, units=None,
+                                  ref_range="Yellow", category="urinalysis"))
+        self.assertEqual(self.verify(ex, lab_with_row(row)), [])
+        fails = self.verify(LAB_EXTRACTION, lab_with_row(row))
+        self.assertTrue(any("was not extracted" in f for f in fails), fails)
+
+    def test_word_range_grammar(self):
+        for rr in ("Negative/Trace", "Negative / Trace", "Clear/Hazy", "Trace", "Negative"):
+            with self.subTest(rr=rr):
+                self.assertIsNone(intake.field_problem({"ref_range": rr}))
+        for rr in ("Negative/Trace mg/dL", "Negative/", "Negative/5", "Negative or Trace",
+                   "Normal/Abnormalish"):
+            with self.subTest(rr=rr):
+                self.assertEqual(intake.field_problem({"ref_range": rr}),
+                                 "reference range is not a single printed range")
+
+    def test_schema_moves_a_glued_flag_off_the_value(self):
+        raw = copy.deepcopy(LAB_EXTRACTION)
+        raw["panels"][0]["results"].append(dict(test_name="Potassium", value="6.1*", flag=None,
+                                                units="mmol/L", ref_range="3.5-5.2"))
+        r = intake.validate_lab_schema(raw)["panels"][0]["results"][-1]
+        self.assertEqual((r["value"], r["flag"]), ("6.1", "*"))
+
+    def test_a_row_named_only_result_with_a_number_is_still_a_row(self):
+        fails = self.verify(LAB_EXTRACTION, lab_with_row("Result 5 mg/dL 0-10"))
+        self.assertTrue(any("was not extracted" in f for f in fails), fails)
+        ex = extraction_with(dict(test_name="Result", value="5", flag=None, units="mg/dL",
+                                  ref_range="0-10", category="chemistry"))
+        self.assertEqual(self.verify(ex, lab_with_row("Result 5 mg/dL 0-10")), [])
+
     def test_interpretation_header_and_footer_lines_are_not_rows(self):
         for line in ("Desirable <200 mg/dL", "Very High 240 mg/dL", "Borderline High 200-239",
                      "Result Negative", "Questions? Call 800-555-0100",
-                     "Lab Director Phone 800 555-0100", "Client Services (800) 555-0100"):
+                     "Lab Director Phone 800 555-0100", "Client Services (800) 555-0100",
+                     "Ref. Interval 100-199 0-149 >39 0-99 0-99"):
             with self.subTest(line=line):
                 self.assertEqual(self.verify(LAB_EXTRACTION, lab_with_row(line)), [])
+
+    def test_spaced_age_table_under_a_heading_is_not_a_wrapped_row(self):
+        table = "Age Male (mg/dL) Female (mg/dL)\n20 - 29 Years 10 - 20 12 - 22"
+        self.assertEqual(self.verify(LAB_EXTRACTION, lab_with_row(table)), [])
+        # A real wrapped row still counts: value first, then a spaced range.
+        fails = self.verify(LAB_EXTRACTION, lab_with_row("Glucose, Plasma\n95 mg/dL 65 - 99"))
+        self.assertTrue(any("was not extracted" in f for f in fails), fails)
 
     def test_range_then_units_under_units_first_header_rejects(self):
         ex = extraction_with({"test_name": "Fasting Glucose", "value": "130", "flag": "H",
@@ -589,6 +704,150 @@ class CompletenessAndFieldTest(unittest.TestCase):
         headers = {i: h for i, ln in enumerate(lines)
                    if (h := intake.parse_header(ln)) is not None}
         self.assertEqual(intake.two_up_lines(lines, headers), [])
+
+
+class FailOpenPathTest(unittest.TestCase):
+    """Rows that must never verify: values attributed across a column-wise
+    dump, values that are not results, dropped rows the completeness check
+    must see, and the tolerances that must stay narrow."""
+
+    def verify(self, ocr_rows: str, *results: dict) -> list[str]:
+        ex = copy.deepcopy(LAB_EXTRACTION)
+        ex["panels"][0]["results"].extend(results)
+        return intake.verify_lab(ex, lab_with_row(ocr_rows), NAME, DOB, today=TODAY)
+
+    @staticmethod
+    def r(name, value, units=None, rr=None, flag=None, category="chemistry"):
+        return dict(test_name=name, value=value, units=units, ref_range=rr, flag=flag,
+                    category=category)
+
+    def test_column_wise_word_dump_never_attributes_a_value(self):
+        dump = "Color, Urine 01\nAppearance, Urine 01\nYellow Yellow\nClear Clear"
+        for res in ((self.r("Appearance, Urine", "Yellow", rr="Yellow", category="urinalysis"),),
+                    (self.r("Color, Urine", "Yellow", rr="Yellow", category="urinalysis"),
+                     self.r("Appearance, Urine", "Clear", rr="Clear", category="urinalysis"))):
+            with self.subTest(n=len(res)):
+                self.assertTrue(self.verify(dump, *res))
+
+    def test_column_wise_numeric_dump_never_attributes_a_value(self):
+        dump = "Glucose 01\nSodium 01\n95 mg/dL 65-99\n140 mmol/L 134-144"
+        self.assertTrue(self.verify(dump, self.r("Sodium", "95", "mg/dL", "65-99")))
+        fails = self.verify(dump, self.r("Glucose", "95", "mg/dL", "65-99"),
+                            self.r("Sodium", "140", "mmol/L", "134-144"))
+        self.assertTrue(any("was not extracted" in f or "column-wise" in f for f in fails), fails)
+
+    def test_a_nameless_value_line_must_be_a_wrapped_rows_second_line(self):
+        fails = self.verify("95 mg/dL 65-99")
+        self.assertTrue(any("was not extracted" in f for f in fails), fails)
+        self.assertEqual(self.verify("Glucose, Plasma 01\n95 mg/dL 65-99",
+                                     self.r("Glucose, Plasma", "95", "mg/dL", "65-99")), [])
+
+    def test_column_wise_dump_with_digit_names_never_attributes_a_value(self):
+        for values in ("512 pg/mL 232-1245\n12.4 ng/mL >3.0", "512\n12.4 ng/mL >3.0",
+                       "512 pg/mL 232-1245\n12.4 H ng/mL >3.0", "512 pg/mL 232-1245\n12.4"):
+            with self.subTest(values=values):
+                dump = "Vitamin B12 01\nFolate 01\n" + values
+                self.assertTrue(self.verify(dump, self.r("Folate", "512", "pg/mL", "232-1245")))
+                self.assertTrue(self.verify(dump, self.r("Folate", "512")))
+        self.assertEqual(self.verify("Folate 01\n12.4 ng/mL >3.0",
+                                     self.r("Folate", "12.4", "ng/mL", ">3.0")), [])
+
+    def test_value_lines_under_a_name_list_must_be_covered(self):
+        # The completeness side on its own, apart from the column-wise check.
+        def required(body):
+            lines = intake.ocr_lines(LAB_OCR.splitlines()[4] + "\n" + body)
+            headers = {k: h for k, ln in enumerate(lines)
+                       if (h := intake.parse_header(ln)) is not None}
+            return sorted(intake.result_row_lines(lines, headers))
+        self.assertEqual(required("Vitamin B12 01\nFolate 01\n512\n12.4 ng/mL >3.0"), [3, 4])
+        self.assertEqual(required("Vitamin B12 01\nFolate 01\n512 pg/mL 232-1245\n"
+                                  "12.4 H ng/mL >3.0"), [3, 4])
+        self.assertEqual(required("Folate 01\n12.4 ng/mL >3.0"), [1, 2])
+        self.assertEqual(required("Glucose 95 mg/dL 65-99\n140"), [1])   # not under a bare name
+        self.assertEqual(required("95\n140"), [])                        # header, not a name, above
+        self.assertTrue(intake._bare_name_line("Vitamin B12 01"))
+        self.assertFalse(intake._bare_name_line("Glucose 95 mg/dL 65-99"))
+
+    def test_column_wise_check_on_its_own(self):
+        # Without the value lines' completeness rule: the name lists alone.
+        for names in (["Color, Urine 01", "Appearance, Urine 01"], ["Vitamin B12 01", "Folate 01"],
+                      ["Vitamin B12", "Folate"], ["Glucose 01", "Sodium 01"]):
+            with self.subTest(names=names):
+                self.assertTrue(intake._column_wise(names + ["95 mg/dL 65-99"], 1, {}))
+        self.assertFalse(intake._column_wise(
+            ["Glucose 01", "95 mg/dL 65-99", "Sodium 01", "140 mmol/L 134-144"], 2, {}))
+        self.assertFalse(intake._column_wise(
+            ["Comment: see note", "Sodium 01", "140 mmol/L 134-144"], 1, {}))
+
+    def test_a_qualitative_value_is_never_split_into_value_and_units(self):
+        for row, value, units, rr in (("HCV RNA Not Detected", "Not", "Detected", None),
+                                      ("HIV Ab Non Reactive Non Reactive", "Non", "Reactive",
+                                       "Non Reactive"),
+                                      ("HCV RNA Not Detected Not Detected", "Not", None,
+                                       "Not Detected Detected")):
+            with self.subTest(row=row):
+                name = row.rsplit(" ", 2 if rr is None else 4)[0]
+                self.assertTrue(self.verify(row, self.r(name, value, units, rr)))
+        for v in ("Not", "Non", "Negative Not"):
+            with self.subTest(value=v):
+                self.assertEqual(intake.value_problem(v), "qualitative value is cut short")
+        for u in ("Detected", "Reactive", "Negative"):
+            with self.subTest(units=u):
+                self.assertEqual(intake.field_problem({"units": u}),
+                                 "units are not a single unit token")
+        self.assertEqual(self.verify("HCV RNA Not Detected",
+                                     self.r("HCV RNA", "Not Detected")), [])
+
+    def test_a_value_that_is_not_a_result_never_verifies(self):
+        for value in ("Pending", "TNP", "QNS", "See Note", "Cancelled"):
+            with self.subTest(value=value):
+                fails = self.verify("Hemoglobin A1c %s" % value, self.r("Hemoglobin A1c", value))
+                self.assertIn("Hemoglobin A1c: value is not a number or a qualitative result word",
+                              fails)
+        for value in ("95", "<0.5", "1,250", "-2.1", "Negative", "Non Reactive", "Trace"):
+            with self.subTest(value=value):
+                self.assertIsNone(intake.value_problem(value))
+
+    def test_a_dropped_ca_19_9_row_is_caught(self):
+        for row, name, value, units, rr in (("CA 19-9 23 U/mL 0-35", "CA 19-9", "23", "U/mL", "0-35"),
+                                            ("CA 15-3 12 U/mL 0-25", "CA 15-3", "12", "U/mL", "0-25")):
+            with self.subTest(row=row):
+                fails = self.verify(row)
+                self.assertTrue(any("was not extracted" in f for f in fails), fails)
+                self.assertEqual(self.verify(row, self.r(name, value, units, rr)), [])
+        for line in ("Reference Interval 0-35", "Ref Range 3.5-5.0 mmol/L",
+                     "Interval 100-199 0-149 >39", "Ref 70 mg/dL 65-99"):
+            with self.subTest(line=line):
+                self.assertEqual(self.verify(line), [])
+
+    def test_a_dropped_row_with_an_amount_word_in_its_name_is_caught(self):
+        row = "Absolute Large Unstained Cells 0.1 x10E3/uL"
+        fails = self.verify(row)
+        self.assertTrue(any("was not extracted" in f for f in fails), fails)
+        self.assertEqual(self.verify(row, self.r("Absolute Large Unstained Cells", "0.1",
+                                                 "x10E3/uL")), [])
+
+    def test_a_not_estab_row_never_takes_a_fabricated_range(self):  # kills M2
+        fails = self.verify("Vitamin K1 0.40 ng/mL Not Estab.",
+                            self.r("Vitamin K1", "0.40", "ng/mL", "0-5"))
+        self.assertTrue(any("Vitamin K1" in f for f in fails), fails)
+
+    def test_only_not_estab_stands_in_for_a_null_range(self):  # kills M23
+        fails = self.verify("Hepatitis Index 0.3 IU/mL Not Detected",
+                            self.r("Hepatitis Index", "0.3", "IU/mL"))
+        self.assertTrue(any("Hepatitis Index" in f for f in fails), fails)
+
+    def test_a_footnote_code_is_skipped_only_before_a_value(self):  # kills M14
+        fails = self.verify("Base Excess 01 -2.1 mmol/L", self.r("Base Excess", "-2.1", "mmol/L"))
+        self.assertTrue(any("Base Excess" in f for f in fails), fails)
+
+    def test_a_units_qualifier_needs_a_ratio_unit(self):  # kills M17
+        for u in ("mg creat", "units total", "mg/dL negative", "mg/dL high", "mg/dL result",
+                  "mg/dL detected", "mg/dL elevated"):
+            with self.subTest(units=u):
+                self.assertEqual(intake.field_problem({"units": u}),
+                                 "units are not a single unit token")
+        self.assertIsNone(intake.field_problem({"units": "mg/g creat"}))
 
 
 class TokenTest(unittest.TestCase):
@@ -681,6 +940,47 @@ class PatientGateTest(unittest.TestCase):
             with self.subTest(ocr=ocr):
                 fails = intake.patient_gate("ACME Reference Laboratory\n" + ocr + "\n", NAME, DOB)
                 self.assertIn("patient name not found next to a patient label", fails)
+
+    def test_prothrombin_time_lines_are_not_patient_labels(self):
+        for line in ("PT: 11.2 sec 9.1-12.0", "PT:INR ratio 1.0", "PT: INR 1.0", "pt:inr 1.0",
+                     "PT 11.2 sec 9.1-12.0", "Pt: 11.2 sec"):
+            with self.subTest(line=line):
+                self.assertEqual(intake.patient_gate(LAB_OCR + line + "\n", NAME, DOB), [])
+
+    def test_another_patient_under_an_all_caps_pt_label_rejects(self):
+        cases = (
+            "PT NAME: SAMPLE, JORDAN    Ref Name: EXAMPLE, ALEX  DOB: 01/02/1980",
+            "PT. NAME: SAMPLE, JORDAN    Ref Name: EXAMPLE, ALEX  DOB: 01/02/1980",
+            "pt name: SAMPLE, JORDAN    Ref Name: EXAMPLE, ALEX  DOB: 01/02/1980",
+            "PT: SAMPLE, JORDAN   Contact Name: EXAMPLE, ALEX  DOB: 01/02/1980",
+            "PT: JORDAN SAMPLE   Contact Name: EXAMPLE, ALEX  DOB: 01/02/1980",
+            "Pt: Jordan Sample\nName EXAMPLE, ALEX DOB 01/02/1980",
+            "PT NAME: SAMPLE, JORDAN   AGE: 10\nAccount Holder EXAMPLE, ALEX   DOB: 01/02/1980",
+            "PT NAME: SAMPLE, JORDAN\nName EXAMPLE, ALEX DOB 01/02/1980",
+        )
+        for ident in cases:
+            with self.subTest(ident=ident):
+                ocr = LAB_OCR.replace("Patient: EXAMPLE, ALEX    DOB: 01/02/1980", ident)
+                self.assertTrue(intake.patient_gate(ocr, NAME, DOB))
+
+    def test_broad_roles_count_without_a_colon(self):
+        for ident in ("Patient: SAMPLE, JORDAN\nMember Name EXAMPLE, ALEX   DOB: 01/02/1980",
+                      "PATIENT NAME: SAMPLE, JORDAN\nBill To EXAMPLE, ALEX DOB 01/02/1980",
+                      "Pt Name SAMPLE, JORDAN\nMother EXAMPLE, ALEX DOB 01/02/1980",
+                      "Patient SAMPLE, REX\nOwner EXAMPLE, ALEX DOB 01/02/1980"):
+            with self.subTest(ident=ident):
+                ocr = LAB_OCR.replace("Patient: EXAMPLE, ALEX    DOB: 01/02/1980", ident)
+                self.assertTrue(intake.patient_gate(ocr, NAME, DOB))
+
+    def test_ids_and_account_fields_on_the_patient_line_are_not_roles(self):
+        for line in ("Patient: EXAMPLE, ALEX  Member ID: 123  DOB: 01/02/1980",
+                     "Patient: EXAMPLE, ALEX  Client #: 55  DOB: 01/02/1980",
+                     "Patient: EXAMPLE, ALEX  Client ID 55  DOB: 01/02/1980",
+                     "Patient: EXAMPLE, ALEX  Acct: 9  DOB: 01/02/1980",
+                     "Patient: EXAMPLE, ALEX  Member Number 77  DOB: 01/02/1980"):
+            with self.subTest(line=line):
+                ocr = LAB_OCR.replace("Patient: EXAMPLE, ALEX    DOB: 01/02/1980", line)
+                self.assertEqual(intake.patient_gate(ocr, NAME, DOB), [])
 
     def test_pt_name_label_must_name_the_patient(self):
         ocr = "Pt Name: SAMPLE, JORDAN  DOB: 01/02/1980\nComment: Alex Example\n"
@@ -817,7 +1117,11 @@ class PrecheckTest(unittest.TestCase):
                        "This report has been corrected.", "Previously reported as 5.2",
                        "Results were corrected on 03/06/2025", "Specimen Status: Incomplete",
                        "Status: In Progress", "Hemoglobin A1c           Pending",
-                       "Hemoglobin A1c Pending", "PENDING", "INCOMPLETE"):
+                       "PENDING", "INCOMPLETE", "Result was amended on 03/06/2025",
+                       "Hemoglobin A1c Pending", "Hemoglobin A1c PENDING",
+                       "Hemoglobin A1c Pending 01",
+                       "This result is corrected.", "Report is amended",
+                       "Results are amended"):
             with self.subTest(marker=marker):
                 self.assertEqual(self.status(LAB_DOC, LAB_OCR + marker + "\n"), "needs-manual")
 
@@ -826,9 +1130,18 @@ class PrecheckTest(unittest.TestCase):
                      "CORRECTED CALCIUM       9.4   mg/dL  8.6-10.3",
                      "PARTIAL PRESSURE OF CO2  40   mmHg   35-45",
                      "Calcium, corrected", "Final report", "Specimen Status: Final",
-                     "Pending tests are reported separately when complete."):
+                     "Pending tests are reported separately when complete.",
+                     "This test is corrected for albumin",
+                     "Calcium is corrected for albumin  9.4",
+                     "Tests ordered: CBC, CMP; results pending",
+                     "Insurance claim is pending", "Hemoglobin A1c test is pending",
+                     "Calcium is amended for albumin  9.4"):
             with self.subTest(line=line):
                 self.assertEqual(self.status(LAB_DOC, LAB_OCR + line + "\n"), "ok")
+
+    def test_a_pending_line_counts_only_under_a_results_header(self):
+        ocr = LAB_OCR.replace("Comprehensive Panel", "Hemoglobin A1c Pending\nComprehensive Panel")
+        self.assertEqual(self.status(LAB_DOC, ocr), "ok")
 
     def test_generic_type_matches_only_via_correspondent(self):
         # A generic type (e.g. "Order") is left out of MEDICAL_DOC_TYPE_IDS.

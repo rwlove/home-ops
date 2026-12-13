@@ -60,12 +60,25 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   in a row; once the count reaches `MAX_DEFERRED_RUNS` (default 3) the Job
   exits non-zero, so `CronJobLastRunFailed` fires. A run that reaches the
   model resets the count. Without `STATE_PATH` the count cannot carry over.
+- **Transcription prompt.** The model copies every string from the document
+  and never computes anything. It is told that a test name is the one
+  printed at the start of the result's own row, not a longer name from a
+  heading or comment elsewhere on the page; that footnote or site codes
+  (`01`) are never a flag; to copy word ranges (`Negative`,
+  `Negative/Trace`) and units (every digit) exactly as printed; never to
+  output a result with no printed value; and that the value is the current
+  result, never a number from a previous-result column. The prompt only steers the model:
+  `verify` below enforces all of it.
 - **No fabrication.** `verify` normalizes whitespace only, never characters.
   Every extracted value must sit in its own column of the test's OCR row:
   - The row is the line that names the test. A test name that is the tail of a
     longer printed name (HDL inside NON HDL) does not match.
-  - The value is the first number after the name. A leading footnote code
-    such as `01` is skipped. A sign or dash between the name and the value
+  - The value is the first number or qualitative word after the name, and
+    it must be one: a number (`95`, `-2.1`, `<0.5`) or qualitative result
+    words (`Negative`, `Non Reactive`, `Yellow`, `Trace`). `Pending`, `TNP`,
+    `QNS` or `See Note` is never imported, nor is a qualitative value cut
+    short (`Not` with `Detected` put in the units). A leading footnote code such as
+    `01` is skipped only when a value follows it, and is never a flag. A sign or dash between the name and the value
     fails the match, so a dropped minus is never "fixed".
   - A printed flag must sit right after the value and must equal the
     extracted flag. A flag that was extracted but is not printed there fails.
@@ -75,35 +88,57 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
     trailing letter site code (`EN`) is allowed on any row.
   - The extracted fields must each be one field. The reference range must be
     exactly one printed range (`70-99`, `65 - 99`, `<1.0`, `>=60`,
-    `> OR = 60`, `Negative`, `Non Reactive`), and the units one token
-    (`mg/dL`, `mL/min/1.73`, `x10E3/uL`). A range with units or a flag folded
-    in, or units that are a number or a range, fail even when the row text
-    matches.
+    `> OR = 60`, `Negative`, `Non Reactive`, or qualitative words joined by
+    `/` such as `Negative/Trace`), and the units one token
+    (`mg/dL`, `mL/min/1.73`, `x10E3/uL`), or a ratio unit plus one lower-case
+    qualifier word as printed (`mg/g creat`). A range with units or a flag
+    folded in, or units that are a number, a range, a flag, a qualitative
+    result word (`Detected`, `Reactive`) or an interpretation word, fail
+    even when the row text matches.
   - The table needs a header with a Result column (and Units or Reference).
     A layout with no Result column, such as an `In Range / Out Of Range`
     report, is rejected rather than parsed: no document in the current
     corpus uses one, so a parser for it could not be tested against real OCR.
   - A row whose values OCR wrapped onto the next line may use that line only
     when the name line is bare (or holds only a footnote code), the next line
-    starts with a number, and the layout is not column-wise (a list of names
-    followed by a list of values). A preceding line is never used.
+    starts with the value (a number or a qualitative word), and the layout is
+    not column-wise (a list of bare names, which may hold digits such as
+    `Vitamin B12` and footnote codes, followed by a list of values). A
+    preceding line is never used.
   - A test name with no letters, or one that is a units string, fails.
   - **Completeness.** Every result row under a results header must be
-    extracted, including a row OCR wrapped onto two lines. A dropped row
-    rejects the whole document. A row is a test name (letters, digits
-    allowed: `25-OH Vitamin D`, `eGFR`, `BUN/Creatinine Ratio`), then a
+    extracted, including a row OCR wrapped onto two lines. A line that is
+    the rest of a row with no name (it starts with the value), or a value
+    line (a bare number, or a value then a range) in the block right under a
+    bare name line, must be the second line of an extracted wrapped row. So
+    when the names of a column dump are bare (letters, digits, punctuation
+    such as `,` `(` `/`, footnote codes), its value lines (bare or full
+    values, `>`/`<` ranges, flags) are not attributed to a name. Names that
+    hold other characters (`%`, `#`) are not detected this way. A dropped row rejects the whole document. A row is a test name (letters, digits
+    allowed: `25-OH Vitamin D`, `eGFR`, `BUN/Creatinine Ratio`, `CA 19-9`;
+    a qualitative word followed by more name words stays part of the name,
+    as in `Absolute Large Unstained Cells`), then a
     numeric or qualitative value (`Reactive`, `Positive`, `Not Detected`,
-    or a urinalysis colour/clarity word such as `Yellow`, `Amber`, `Clear`,
-    `Cloudy`, `Hazy`, `Turbid`), then only column tokens: flag, units, range
+    a urinalysis colour/clarity word such as `Yellow`, `Amber`, `Clear`,
+    `Cloudy`, `Hazy`, `Turbid`, or an amount word such as `Trace`, `Small`,
+    `Moderate`, `Large`, `Few`, `Rare`), after an optional footnote code,
+    then only column tokens: flag, units, range
     (including `Not Estab.`) and site code, in either order. A flag glued to
-    the value (`6.1*`) reads as value then flag. A numeric value needs at
+    the value (`6.1*`) reads as value then flag. The model is told to put that
+    flag in `flag` and to copy `Not Estab.` as printed; verify also accepts
+    `6.1*` left on the value (the star must be printed right after it) and a
+    null range on a row whose range column reads `Not Estab.`. A numeric value needs at
     least one column after it; a qualitative value needs none. Extra numbers
     after the value count only as a previous-result column, with its date,
     under a header that has one. Lines that only look like rows are not: an
     interpretation line whose value is a label (`Optimal: 70 - 99`) or whose
     "name" is only interpretation words (`Desirable <200 mg/dL`,
-    `Borderline High 200-239`), a header fragment (`Result Negative`), the
-    low end of a spaced range, a line of ranges (an age table), a risk table
+    `Borderline High 200-239`), a header fragment with a non-numeric value
+    (`Result Negative`; `Result 5 mg/dL 0-10` is still a row), the
+    low end of a spaced range, a line of ranges (an age table, also with
+    spaced ranges such as `20 - 29 Years 10 - 20`, or a reference-interval
+    line: a label with two or more ranges, or a Ref, Reference, Interval or
+    Range label word), a risk table
     under a result (`2X Avg.Risk 9.6 7.1`), a line ending in a phone number
     (`800-555-0100`, `(800) 555-0100`, `Phone 800 555-0100`), and prose such
     as a page footer.
@@ -119,10 +154,14 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   `Patient Name ... DOB` header plus the line of values under it. A line that
   starts with the name and carries `DOB:` also counts. The date must be a whole
   token (`1/2/80` does not match inside `11/2/80`). Text after a role label
-  (guarantor, subscriber, insured, responsible party, policy holder, account
-  holder, owner, client, member, bill to, parent/guardian, mother/father,
-  spouse, emergency contact, ordering/referring physician, provider) is never
-  part of a patient block. A Patient, Pt (`Pt Name`, `Pt:`) or Name label that
+  (guarantor, subscriber, insured, responsible party, policy holder,
+  parent/guardian, spouse, emergency contact, ordering/referring physician,
+  provider, account holder, owner, bill to, mother, father; and member or
+  client only followed by `Name` or a colon) is never part of a patient
+  block, so `Member ID: 123` or `Client #` on the patient's own line does not
+  count as a role. `PT Name` / `Pt. Name` counts as a patient label in any
+  case, and `PT:` when a word other than `INR` follows (`PT: 11.2 sec`,
+  `PT 11.2` and `PT:INR` are the prothrombin time test). A Patient, PT or Name label that
   names somebody else, or a different full date within 20 characters after a
   DOB label (`DOB/Age: 05/06/1990 (36)`), rejects the document. So a document
   that names the patient only as guarantor, account holder or pet owner does
@@ -132,9 +171,12 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   **needs-manual**. The word counts only where a status is printed: alone at a
   line start, as a stamp at a line end, before "report" or "result", after
   "status" (`Specimen Status: Incomplete`, `Status: In Progress`), in "has
-  been corrected" / "were corrected", or "previously reported". A result
-  that reads `Pending` (last on its line, or in a column after a wide gap)
-  counts too. Test names that contain the word (PARTIAL THROMBOPLASTIN TIME,
+  been corrected" / "was corrected" / "were corrected", "report/result is
+  corrected" or "amended", or "previously reported". A result that reads
+  `Pending`, in a column (after a wide gap) or as a row under a results
+  header (`Hemoglobin A1c Pending`, also with a footnote code after it),
+  counts too. Prose such as "results
+  pending", "claim is pending" or "is corrected for albumin" does not. Test names that contain the word (PARTIAL THROMBOPLASTIN TIME,
   CALCIUM, CORRECTED, PARTIAL PRESSURE OF CO2) do not count.
 - **Forms are never interpreted.** Checkbox glyphs, `[ ]` / `[x]` boxes, or a
   run of yes/no options mark the document as a form. A form's OCR lists every

@@ -2088,6 +2088,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Decision 1 — close the authentication side door (recommended)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#1b-ns--same-namespace-deny-cnp-ingress-denyyaml" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1b-ns — same-namespace deny (cnp-ingress-deny.yaml)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2922,6 +2939,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Decision 1 — close the authentication side door (recommended)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#1b-ns--same-namespace-deny-cnp-ingress-denyyaml" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1b-ns — same-namespace deny (cnp-ingress-deny.yaml)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3270,6 +3304,42 @@ identity is allowed as before.</p>
   onto the enforced path. More blast radius (any client still on the bypass
   breaks at once) — stage behind 1a.</li>
 </ul>
+<h3 id="1b-ns--same-namespace-deny-cnp-ingress-denyyaml">1b-ns — same-namespace deny (<code>cnp-ingress-deny.yaml</code>)<a class="headerlink" href="#1b-ns--same-namespace-deny-cnp-ingress-denyyaml" title="Permanent link">&para;</a></h3>
+<p>The cross-namespace bypass is closed (the <code>fromEntities: cluster</code> rule was
+removed 2026-10-02), but the baseline <code>allow-intra-namespace</code> CNP still lets
+<strong>every pod in <code>mcp-system</code> reach the broker and the Istio gateway pod with no
+token</strong>. An unauthenticated <code>initialize</code> from an unrelated <code>mcp-system</code> pod to
+both <code>mcp-gateway:8080</code> and <code>mcp-gateway-istio:8080</code> returned HTTP 200
+(2026-12-13). Because the broker fails open on an absent or unknown
+<code>X-Mcp-Virtualserver</code> (full catalog) and does not filter <code>tools/call</code>, that
+path skips the edge JWT and the edge header allowlist entirely.</p>
+<p><code>mcp-gateway-ingress-deny</code> (a single CNP with two <code>ingressDeny</code> specs) removes
+it. Cilium deny beats allow, so it overrides the baseline without editing it:</p>
+<table>
+<thead>
+<tr>
+<th>Target</th>
+<th>Only mcp-system source still admitted</th>
+<th>Everything else in <code>mcp-system</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Broker (<code>app.kubernetes.io/name=mcp-gateway</code>)</td>
+<td>the Istio gateway pods (<code>:8080</code>, ext_proc <code>:50051</code>)</td>
+<td>denied</td>
+</tr>
+<tr>
+<td>Istio gateway pods</td>
+<td>the broker (it dials its own private host <code>mcp-gateway-istio:8080</code>)</td>
+<td>denied</td>
+</tr>
+</tbody>
+</table>
+<p>Other sources are untouched because the deny matches only mcp-system
+endpoints: the edge Envoy proxies (ns <code>network</code>), Prometheus
+(<code>observability</code>) and kubelet probes (entity <code>host</code>) keep using their
+existing allow rules. Rollback is a revert of the PR; Flux removes the CNP.</p>
 <p>This is pure authentication: it proves <em>who</em> is calling, not <em>what</em> they may
 call. No Authorino, no wasm-shim, no dedicated gateway. It removes the
 largest hole and is a prerequisite for Decision 2 having any meaning.</p>
@@ -3385,7 +3455,7 @@ domain.</p>
 </tr>
 <tr>
 <td>2</td>
-<td>Decision 1b — tighten broker/istio CNP to envoy-only ingress</td>
+<td>Decision 1b — tighten broker/istio CNP to envoy-only ingress (cross-namespace done 2026-10-02; same-namespace via <code>cnp-ingress-deny.yaml</code>)</td>
 <td>Medium (breaks any remaining bypass client)</td>
 <td>revert CNP</td>
 </tr>

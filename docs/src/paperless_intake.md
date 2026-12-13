@@ -73,8 +73,11 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   Every extracted value must sit in its own column of the test's OCR row:
   - The row is the line that names the test. A test name that is the tail of a
     longer printed name (HDL inside NON HDL) does not match.
-  - The value is the first number or qualitative word after the name. A
-    leading footnote code such as `01` is skipped (and is never a flag). A sign or dash between the name and the value
+  - The value is the first number or qualitative word after the name, and
+    it must be one: a number (`95`, `-2.1`, `<0.5`) or qualitative result
+    words (`Negative`, `Non Reactive`, `Yellow`, `Trace`). `Pending`, `TNP`,
+    `QNS` or `See Note` is never imported. A leading footnote code such as
+    `01` is skipped only when a value follows it, and is never a flag. A sign or dash between the name and the value
     fails the match, so a dropped minus is never "fixed".
   - A printed flag must sit right after the value and must equal the
     extracted flag. A flag that was extracted but is not printed there fails.
@@ -97,13 +100,17 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   - A row whose values OCR wrapped onto the next line may use that line only
     when the name line is bare (or holds only a footnote code), the next line
     starts with the value (a number or a qualitative word), and the layout is
-    not column-wise (a list of names
-    followed by a list of values). A preceding line is never used.
+    not column-wise (a list of names, footnote codes included, followed by a
+    list of values). A preceding line is never used.
   - A test name with no letters, or one that is a units string, fails.
   - **Completeness.** Every result row under a results header must be
-    extracted, including a row OCR wrapped onto two lines. A dropped row
-    rejects the whole document. A row is a test name (letters, digits
-    allowed: `25-OH Vitamin D`, `eGFR`, `BUN/Creatinine Ratio`), then a
+    extracted, including a row OCR wrapped onto two lines. A line that is
+    the rest of a row with no name (it starts with the value) must be the
+    second line of an extracted wrapped row, so a column-wise dump never
+    verifies. A dropped row rejects the whole document. A row is a test name (letters, digits
+    allowed: `25-OH Vitamin D`, `eGFR`, `BUN/Creatinine Ratio`, `CA 19-9`;
+    a qualitative word followed by more name words stays part of the name,
+    as in `Absolute Large Unstained Cells`), then a
     numeric or qualitative value (`Reactive`, `Positive`, `Not Detected`,
     a urinalysis colour/clarity word such as `Yellow`, `Amber`, `Clear`,
     `Cloudy`, `Hazy`, `Turbid`, or an amount word such as `Trace`, `Small`,
@@ -123,7 +130,8 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
     (`Result Negative`; `Result 5 mg/dL 0-10` is still a row), the
     low end of a spaced range, a line of ranges (an age table, also with
     spaced ranges such as `20 - 29 Years 10 - 20`, or a reference-interval
-    line whose label is followed by ranges), a risk table
+    line: a label with two or more ranges, or a Ref, Reference, Interval or
+    Range label word), a risk table
     under a result (`2X Avg.Risk 9.6 7.1`), a line ending in a phone number
     (`800-555-0100`, `(800) 555-0100`, `Phone 800 555-0100`), and prose such
     as a page footer.
@@ -141,12 +149,12 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   token (`1/2/80` does not match inside `11/2/80`). Text after a role label
   (guarantor, subscriber, insured, responsible party, policy holder,
   parent/guardian, spouse, emergency contact, ordering/referring physician,
-  provider; and, only as a label followed by a colon, account holder, owner,
-  client, member, bill to, mother, father) is never part of a patient block,
-  so `Member ID: 123` or `Client #` on the patient's own line does not count
-  as a role. `Pt` counts as a patient label only spelled `Pt Name` / `Pt:`
-  with no number after the colon (`PT: 11.2 sec` is the prothrombin time
-  test). A Patient, Pt or Name label that
+  provider, account holder, owner, bill to, mother, father; and member or
+  client only followed by `Name` or a colon) is never part of a patient
+  block, so `Member ID: 123` or `Client #` on the patient's own line does not
+  count as a role. `PT Name` / `Pt. Name` counts as a patient label in any
+  case, and `PT:` only when a `LAST, FIRST` name follows (`PT: 11.2 sec` and
+  `PT:INR` are the prothrombin time test). A Patient, PT or Name label that
   names somebody else, or a different full date within 20 characters after a
   DOB label (`DOB/Age: 05/06/1990 (36)`), rejects the document. So a document
   that names the patient only as guarantor, account holder or pet owner does
@@ -156,10 +164,11 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   **needs-manual**. The word counts only where a status is printed: alone at a
   line start, as a stamp at a line end, before "report" or "result", after
   "status" (`Specimen Status: Incomplete`, `Status: In Progress`), in "has
-  been corrected" / "was corrected" / "were corrected", or "previously
-  reported". A result that reads `Pending` in a column (after a wide gap)
-  counts too. Prose such as "results pending" or "is corrected for albumin"
-  does not. Test names that contain the word (PARTIAL THROMBOPLASTIN TIME,
+  been corrected" / "was corrected" / "were corrected", "report/result is
+  corrected" or "amended", or "previously reported". A result that reads
+  `Pending`, in a column (after a wide gap) or as a row under a results
+  header (`Hemoglobin A1c Pending`), counts too. Prose such as "results
+  pending", "claim is pending" or "is corrected for albumin" does not. Test names that contain the word (PARTIAL THROMBOPLASTIN TIME,
   CALCIUM, CORRECTED, PARTIAL PRESSURE OF CO2) do not count.
 - **Forms are never interpreted.** Checkbox glyphs, `[ ]` / `[x]` boxes, or a
   run of yes/no options mark the document as a form. A form's OCR lists every

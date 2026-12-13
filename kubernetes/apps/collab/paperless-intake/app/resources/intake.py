@@ -491,8 +491,9 @@ def _bare_number(line: str) -> bool:
 
 def _column_wise(lines: list[str], i: int, headers: dict) -> bool:
     """Name line i is bare and its neighbours look like a column dump:
-    a bare word line above it, or a bare number two lines below it."""
-    prev = lines[i - 1] if i > 0 else ""
+    a bare word line above it (a trailing footnote code such as "01" is
+    ignored), or a bare number two lines below it."""
+    prev = re.sub(r"\s+0\d\s*$", "", lines[i - 1]) if i > 0 else ""
     after = lines[i + 2] if i + 2 < len(lines) else ""
     return ((i - 1) not in headers and _BARE_WORDS.match(prev) is not None) or _bare_number(after)
 
@@ -591,16 +592,26 @@ def _column_token(tok: str) -> bool:
 
 
 def _name_ok(toks: list[str], value: str = "") -> bool:
-    """Tokens that can form a test name: no date, no label or time (':'), no
-    numeric range ("100-199": a reference table line), and at least one word
+    """Tokens that can form a test name: no date, no label or time (':'), not
+    a reference-interval label (_range_label), and at least one word
     of 2+ letters that is not a flag or qualitative word
     ("25-OH Vitamin D", "WBC" and "eGFR" qualify; "Negative" or "H" alone do not),
     and not only interpretation or header words ("Desirable", "Result")."""
-    return (bool(toks) and not any(_DATE_TOKEN.match(t) or ":" in t or _RANGE_TOKEN.match(t)
-                                   for t in toks)
-            and not _label_only(toks, value)
+    return (bool(toks) and not any(_DATE_TOKEN.match(t) or ":" in t for t in toks)
+            and not _range_label(toks) and not _label_only(toks, value)
             and any(len(re.findall(r"[A-Za-z]", t)) >= 2 and not is_flag_token(t)
                     and t.casefold() not in _QUAL_WORDS for t in toks))
+
+
+_RANGE_LABEL_WORDS = frozenset(("ref", "reference", "interval", "intervals", "range", "ranges"))
+
+
+def _range_label(toks: list[str]) -> bool:
+    """`toks` label a reference-interval line: two or more numeric ranges
+    ("Ref. Interval 100-199 0-149") or a Ref/Reference/Interval word. One
+    range-shaped token is part of a test name ("CA 19-9", "CA 15-3")."""
+    return (sum(1 for t in toks if _RANGE_TOKEN.match(t)) >= 2
+            or any(t.strip(".,:()").casefold() in _RANGE_LABEL_WORDS for t in toks))
 
 
 def _label_only(toks: list[str], value: str = "") -> bool:
@@ -614,8 +625,12 @@ def _label_only(toks: list[str], value: str = "") -> bool:
 
 
 def _row_value_index(toks: list[str]) -> int | None:
-    """Index of the value when `toks` read as a test name then a value."""
-    v = next((k for k in range(1, len(toks)) if _is_value(toks[k])), None)
+    """Index of the value when `toks` read as a test name then a value. A
+    qualitative word followed by a word that is not a column belongs to the
+    name ("Absolute Large Unstained Cells 0.1 x10E3/uL")."""
+    v = next((k for k in range(1, len(toks)) if _is_value(toks[k])
+              and (_NUM_TOKEN.match(toks[k]) or k + 1 >= len(toks)
+                   or _column_token(toks[k + 1]))), None)
     return v if v is not None and _name_ok(toks[:v], toks[v]) else None
 
 
@@ -665,6 +680,20 @@ def _is_result_row(line: str, hdr: TableHeader | None = None) -> bool:
 
 def _has_column(toks: list[str]) -> bool:
     return any(t not in _SIGN_TOKENS for t in toks)
+
+
+def value_problem(value: str) -> str | None:
+    """A value is a number ("95", "-2.1", "<0.5", "1,250", or "6.1*" with its
+    flag glued on) or qualitative result words ("Negative", "Non Reactive",
+    "Yellow", "Trace"). Anything else ("Pending", "TNP", "QNS", "See Note")
+    is not a result and is never imported."""
+    toks = norm_ws(value).split()
+    num = toks[0].removeprefix("-") if len(toks) == 1 else ""
+    if num and (_NUM_TOKEN.match(num) or _STARRED.match(num)):
+        return None
+    if toks and all(t.casefold() in _QUAL_WORDS for t in toks):
+        return None
+    return "value is not a number or a qualitative result word"
 
 
 def field_problem(r: dict) -> str | None:
@@ -741,7 +770,9 @@ def result_row_lines(lines: list[str], headers: dict) -> list[int]:
     previous-result columns under a header that has them), or a line whose value is followed by columns ending in a
     printed range (_value_then_range). A row that OCR wrapped counts too: a
     bare name line (optionally with a footnote code) followed by a line that
-    starts with the value, unless the layout is column-wise. The completeness
+    starts with the value, unless the layout is column-wise. A line that is
+    the rest of a row with no name (it starts with the value) counts as well,
+    so it must be the second line of a located wrapped row. The completeness
     check needs every one of these lines covered by an extracted result.
     """
     out, hdr = [], None
@@ -757,6 +788,12 @@ def result_row_lines(lines: list[str], headers: dict) -> list[int]:
         if _is_result_row(ln, hdr):
             out.append(i)
             continue
+        if (_is_value(toks[0]) and toks[0].casefold() not in _INTERP_WORDS
+                and _is_result_row("Analyte " + ln, hdr)):
+            # The rest of a row with no name: only the second line of a
+            # wrapped row covers it (a column-wise dump never does).
+            out.append(i)
+            continue
         if not toks[0][:1].isalpha():
             continue
         first = _value_then_range(ln)
@@ -765,7 +802,7 @@ def result_row_lines(lines: list[str], headers: dict) -> list[int]:
             # A "name" holding a numeric range is a reference table line
             # ("Ref. Interval 100-199 0-149 >39"), not a test.
             if (first >= 1 and not _label_only(head[:first], head[first])
-                    and not any(_RANGE_TOKEN.match(t) for t in head[:first])):
+                    and not _range_label(head[:first])):
                 out.append(i)
             continue
         name = toks[:-1] if len(toks) > 1 and _FOOTNOTE.match(toks[-1]) else toks
@@ -819,18 +856,18 @@ def date_renderings(d: dt.date) -> list[str]:
 # A role label owns the text after it, up to the next patient label. That text is
 # somebody else's identity (the guarantor, the ordering physician ...), so it never
 # counts as the patient's name or DOB.
-# The broad role words count anywhere. The ones that also appear in ordinary
-# patient fields ("Member ID", "Client #", "Acct") count only as a label:
-# the word, optional "Name", then a colon ("Member: ...", "Bill To: ...").
+# The broad role words count anywhere. "Member" and "Client", which also start
+# ordinary patient fields ("Member ID", "Client #"), count only as a label: the
+# word, then "Name" or a colon ("Member: ...", "Client Name ...").
 _ROLE_LABEL = (r"\b(?:guarantor|subscriber|insured|responsible\s+party|policy\s*holder|parent"
-               r"|guardian|ordering|physician|provider|referring|doctor|spouse|emergency\s+contact)\b"
-               r"|\b(?:account\s*holder|owner|client|member|bill(?:ed)?\s+to|mother|father)"
-               r"(?=\s*(?:name\s*)?:)")
-# "Pt" is a patient label only as "Pt Name" / "Pt:", matched case-sensitively
-# (capital P, lower-case t) on the raw line and never with a number after the
-# colon: "PT", "PT:INR" and "PT: 11.2 sec" are the prothrombin time test.
-# patient_gate rewrites such a label to "Patient" before it casefolds the line.
-_PT_LABEL = re.compile(r"\bPt\.?(?=\s*(?:[Nn]ame\b|NAME\b|:(?!\s*[\d.<>])))")
+               r"|guardian|ordering|physician|provider|referring|doctor|spouse|emergency\s+contact"
+               r"|account\s*holder|owner|bill(?:ed)?\s+to|mother|father)\b"
+               r"|\b(?:client|member)(?=\s*(?:name\b|:))")
+# "PT" is a patient label as "PT Name" / "Pt. Name" in any case, or as "PT:"
+# when a LAST, FIRST name follows. "PT:INR", "PT: 11.2 sec" and "PT 11.2" are
+# the prothrombin time test. patient_gate rewrites such a label to "Patient"
+# on the raw line before it casefolds the line.
+_PT_LABEL = re.compile(r"\bpt\.?(?=\s*name\b|\s*:\s*[a-z][a-z'’-]+\s*,\s*[a-z])", re.I)
 _OWNER = re.compile(r"(?P<role>" + _ROLE_LABEL + r")|(?P<patient>\bpatient\b(?!['’]s))", re.I)
 _PATIENT_LABEL = re.compile(r"\b(?:patient|name|dob|d\.o\.b\.?|date of birth|birth\s?date|born)\b", re.I)
 _DOB_LABEL = re.compile(r"(?:\bdob|\bd\.o\.b\.?|\bdate of birth|\bbirth\s?date|\bborn)(?!\w)\s*[:#.-]?\s*", re.I)
@@ -1371,6 +1408,10 @@ def verify_lab(extraction: dict, ocr: str, patient_name: str, patient_dob: str,
             if not r.get("value"):
                 fails.append("%s: no value" % name)
                 continue
+            bad = value_problem(r["value"])
+            if bad:
+                fails.append("%s: %s" % (name, bad))
+                continue
             bad = field_problem(r)
             if bad:
                 fails.append("%s: %s" % (name, bad))
@@ -1441,9 +1482,11 @@ _OWN_CITE = re.compile(r"Source: Paperless (\d{1,7}) .*\(imported by paperless-i
 # start ("PRELIMINARY", "CORRECTED 03/05/2025"), as a right-aligned stamp at a
 # line end, before "report"/"result", after "status" ("Specimen Status:
 # Incomplete"), in "has been / was / were corrected", or "previously
-# reported". A result that reads "Pending" in a column (after a 2+ space gap)
-# counts too; prose such as "results pending" or "is corrected for albumin"
-# does not. Test names that contain the word (CALCIUM,
+# reported", or "report/result is/are corrected/amended". A result that reads
+# "Pending" in a column (after a 2+ space gap) counts too, and so does a row
+# under a results header that is a test name then "Pending" (see
+# _pending_row); prose such as "results pending", "claim is pending" or "this
+# test is corrected for albumin" does not. Test names that contain the word (CALCIUM,
 # CORRECTED / CORRECTED CALCIUM / PARTIAL PRESSURE OF CO2 / PARTIAL
 # THROMBOPLASTIN TIME) never count.
 _STATUS_WORD = r"(?:PRELIMINARY|CORRECTED|AMENDED|PARTIAL|INCOMPLETE|PENDING)"
@@ -1455,8 +1498,39 @@ _REPORT_STATUS = re.compile(
     r"(?:preliminary|corrected|amended|partial|incomplete|pending|in[ \t]+progress)\b)"
     r"|(?i:\b(?:has|have)[ \t]+been[ \t]+(?:corrected|amended)\b)"
     r"|(?i:\b(?:was|were)[ \t]+(?:corrected|amended)\b)"
+    r"|(?i:\b(?:report|results?)[ \t]+(?:is|are)[ \t]+(?:corrected|amended)\b)"
     r"|(?i:\bpreviously[ \t]+reported\b)"
     r"|(?i:(?<=\S)[ \t]{2,}pending\b)")
+
+# Words that make a "... pending" line prose rather than a result row.
+_PROSE_WORDS = frozenset(("is", "are", "was", "were", "be", "been", "being", "still", "remain",
+                          "remains", "result", "results", "test", "tests", "report", "claim"))
+
+
+def _pending_row(lines: list[str], headers: dict) -> bool:
+    """A line under a results header that is a test name then "Pending"
+    ("Hemoglobin A1c Pending"): a result not yet reported."""
+    under = False
+    for i, ln in enumerate(lines):
+        if i in headers:
+            under = True
+            continue
+        toks = row_tokens(ln)
+        if (under and len(toks) > 1 and toks[-1].casefold().strip(".") == "pending"
+                and _name_ok(toks[:-1], toks[-1])
+                and not any(t.casefold().strip(".,;") in _PROSE_WORDS for t in toks[:-1])):
+            return True
+    return False
+
+
+def report_unfinalized(ocr: str) -> bool:
+    """The report is preliminary, corrected, amended or partial, or a result
+    on it is still pending."""
+    if _REPORT_STATUS.search(ocr):
+        return True
+    lines = ocr_lines(ocr)
+    return _pending_row(lines, {i: hd for i, ln in enumerate(lines)
+                                if (hd := parse_header(ln)) is not None})
 
 _CITE = re.compile(r"paperless(?:://document/|\W{0,3}(?:doc(?:ument)?\W{0,3})?(?:id\W{0,3})?#?\s*)(\d{1,7})\b",
                    re.I)
@@ -1573,7 +1647,7 @@ class MedikeepLabHandler(Handler):
         markers = form_markers(ocr)
         if markers:
             raise Unhandled("needs-manual", "form layout: " + "; ".join(markers))
-        if _REPORT_STATUS.search(ocr):
+        if report_unfinalized(ocr):
             raise Unhandled("needs-manual", "report is preliminary, corrected, amended or partial")
         lines = ocr_lines(ocr)
         headers = {i: hd for i, ln in enumerate(lines) if (hd := parse_header(ln)) is not None}

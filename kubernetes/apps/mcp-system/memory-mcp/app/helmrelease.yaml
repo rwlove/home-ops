@@ -13,12 +13,17 @@ spec:
     defaultPodOptions:
       # Fail a lost DNS packet over in 1s, not glibc's default 5s (x2). ~1% of
       # cluster DNS UDP is lost between nodes (docs/src/cluster_dns.md); this pod
-      # is one of the heaviest DNS clients. ndots/search are unchanged (merged).
+      # is one of the heaviest DNS clients. ndots:3 (below) sends a 4-dot
+      # in-cluster name (tei-embed-spark.ai.svc.cluster.local) straight to
+      # CoreDNS instead of through all four search suffixes first; names with
+      # fewer than 3 dots still expand as before (docs/src/cluster_dns.md).
       dnsConfig:
         options:
           - name: timeout
             value: "1"
           - name: attempts
+            value: "3"
+          - name: ndots
             value: "3"
       securityContext:
         runAsGroup: 1000

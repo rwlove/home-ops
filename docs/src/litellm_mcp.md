@@ -10,7 +10,7 @@ over, or whether a backend is healthy.
 | **Backend** | `ghcr.io/rwlove/mcp-openapi-proxy` (generic OpenAPI → MCP bridge, the same image `tim-mcp`, `vikunja-mcp` and friends use) |
 | **Manifests** | `kubernetes/apps/ai/litellm-mcp/` (Deployment, Service, ReferenceGrant, OpenAPI subset) and `kubernetes/apps/mcp-system/litellm-mcp/` (HTTPRoute, broker egress CNP, `MCPServerRegistration`) |
 | **Tool prefix at the gateway** | `litellm_` |
-| **Virtual server** | Listed in `mcp-system/laptop` only, and in the unscoped full catalog. Not listed in the `kagent`, `concierge` or `openwebui` virtual servers. A virtual server scopes `tools/list`; it does not enforce `tools/call`, so any caller with a gateway token that names a `litellm_` tool directly can still call it. Reachability is gated by the gateway's Authelia-issued token, not by the virtual server. |
+| **Virtual server** | Listed in `mcp-system/laptop` only. Not listed in the `kagent`, `concierge` or `openwebui` virtual servers. A virtual server scopes `tools/list`; it does not enforce `tools/call`, so any caller with a gateway token that names a `litellm_` tool directly can still call it. Reachability is gated by the gateway's Authelia-issued token, not by the virtual server. |
 | **Auth upstream** | None. LiteLLM runs no-auth and CNP-gated (see `kubernetes/apps/ai/litellm/app/config.yaml`), so this bridge holds no credential and needs no ExternalSecret. |
 
 ## Why a bridge over a hand-authored OpenAPI subset

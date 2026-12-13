@@ -46,6 +46,10 @@ Not available, by design of this deployment: spend, usage, key and team
 endpoints. LiteLLM runs without a database, so they return 500. Use the
 Prometheus tools for usage.
 
+## Accepted risk
+
+Robert decided 2026-12-12: the gateway's Authelia-issued token is accepted as sufficient protection for GET-only reads (models, model-group info, router settings, health/readiness, scoped health). There is no completion tool. Revisit if the spec ever gains a non-GET path.
+
 ## Data tier
 
 The tools return Internal-tier cluster metadata only (aliases, limits, fallback config, health). There is deliberately no completion tool: a completion would put prompt and reply content into a remote model's context and load the LiteLLM replicas shared with kagent and other callers. Run test completions from local code against the OpenAI-compatible API (below). `litellm_get_health` with a `model` is a real round-trip to the backend.

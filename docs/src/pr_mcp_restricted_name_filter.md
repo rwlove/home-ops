@@ -61,8 +61,9 @@ ExternalSecret into the env var `DATACLASS_APP_NAMES` (the name
 ## Fail-safe behavior
 
 - **List absent** (Secret not created, or old image): filter OFF, clean writes
-  work, the pod logs `restricted-name filter: OFF - no list loaded`. The env var is
-  `optional`, so a missing Secret cannot block pod start.
+  work, the pod logs `restricted-name filter: OFF - no list loaded`. The Secret is
+  loaded through an `optional` `envFrom`, so a missing Secret cannot block pod
+  start.
 - **`RESTRICTED_FILTER_REQUIRED: "true"`**: an empty list rejects every write
   (fail closed). Turn this on only after the verification below.
 - A malformed `re:` entry is skipped and counted, never raised.

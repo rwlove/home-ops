@@ -74,6 +74,18 @@ Instead:
   `memory-mcp`, `home-assistant` and `birdcam-youtube` (the top sources of
   4-dot search-suffix misses, 2026-12-13); `frigate` runs `ndots:2` for its
   own reason.
+- **Operator-built pods get `ndots:3` at admission.** The mcp-gateway broker
+  dials every backend as `<svc>.<ns>.svc.cluster.local`, but its Deployment is
+  built by the mcp-gateway controller (no `dnsConfig` field in the CRD or the
+  chart, and the controller reconciles the Deployment itself), so Git cannot
+  set it. A `MutatingAdmissionPolicy` (`mcp-gateway-broker-ndots`, in
+  `kubernetes/apps/mcp-system/mcp-gateway/app/`) adds
+  `dnsConfig.options: ndots=3` to the broker pod at creation. It mutates the
+  Pod, not the Deployment, so the controller sees an unchanged template. It
+  applies only when the broker pod is (re)created, and it is a no-op if
+  `dnsConfig` is already set. A trailing dot on the backend host is not an
+  option here: the controller builds the URL from the HTTPRoute `backendRef`
+  (a bare Service name), so there is nowhere to put one.
 - **The extra search-suffix lookups for external names** are answered
   inside the cluster or the LAN, never by the internet.
 - **If you change a host in an app UI to the dotted form**, also change any

@@ -1,0 +1,67 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/admissionregistration.k8s.io/mutatingadmissionpolicy_v1.json
+# The broker-router Deployment is built by mcp-gateway-controller (ownerRef
+# MCPGatewayExtension). Neither the MCPGatewayExtension CRD nor the chart has
+# a dnsConfig / pod-template field, and the controller reconciles the
+# Deployment from Go code, so Git cannot set `dnsConfig` on it.
+#
+# The broker dials every backend as `<svc>.<ns>.svc.cluster.local` (4 dots,
+# built by the controller from the HTTPRoute backendRef). With the default
+# `ndots:5` each dial first walks the whole search path, which is the largest
+# source of search-suffix NXDOMAINs in the cluster (~12k/h on 2026-12-13).
+# `ndots:3` makes a 4-dot name go out as written first. See
+# docs/src/cluster_dns.md.
+#
+# This mutates the *Pod* at admission, not the Deployment, so the pod template
+# the controller compares stays untouched and the controller has nothing to
+# revert. It only takes effect when the broker pod is (re)created.
+# failurePolicy Ignore: a policy fault admits the pod unmutated (ndots:5), never
+# blocks the broker from scheduling.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: mcp-gateway-broker-ndots
+spec:
+  failurePolicy: Ignore
+  reinvocationPolicy: Never
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: mcp-system
+    # Only the controller-built broker-router pod. The controller's own pod
+    # (app.kubernetes.io/name: mcp-gateway-controller) does not carry this
+    # managed-by label.
+    objectSelector:
+      matchLabels:
+        app.kubernetes.io/name: mcp-gateway
+        app.kubernetes.io/managed-by: mcp-gateway-controller
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: no-existing-dnsconfig
+      expression: "!has(object.spec.dnsConfig)"
+  # JSONPatch, not ApplyConfiguration: the apiserver rejects an apply that
+  # touches PodSpec.dnsConfig.options ("may not mutate atomic arrays"), so the
+  # whole dnsConfig is added in one op. Tested on kind v1.36.4.
+  mutations:
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          [
+            JSONPatch{
+              op: "add", path: "/spec/dnsConfig",
+              value: Object.spec.dnsConfig{
+                options: [Object.spec.dnsConfig.options{name: "ndots", value: "3"}]
+              }
+            }
+          ]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: mcp-gateway-broker-ndots
+spec:
+  policyName: mcp-gateway-broker-ndots

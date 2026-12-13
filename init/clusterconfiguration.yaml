@@ -59,6 +59,11 @@ apiServer:
     value: ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true
   - name: kubelet-certificate-authority
     value: /etc/kubernetes/pki/ca.crt
+  # profiling=false (here and on the controller-manager and scheduler): drops
+  # the /debug/pprof handlers from the secure port. Nothing in the repo reads
+  # pprof (git grep pprof). Lockdown 2026-12-10, docs/src/control_plane_flags.md.
+  - name: profiling
+    value: "false"
   - name: runtime-config
     value: certificates.k8s.io/v1alpha1=true,certificates.k8s.io/v1beta1=true
   # Cap the kube-apiserver Go heap so its working set stops growing to ~2x the
@@ -94,6 +99,8 @@ controllerManager:
     value: ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true
   - name: bind-address
     value: 0.0.0.0
+  - name: profiling
+    value: "false"
 # kubeadm must NOT deploy CoreDNS: it is Flux-managed via the coredns
 # HelmRelease (chart coredns-1.48.2). The live kubeadm-config ConfigMap
 # already carries `disabled: true`; this file had drifted to `{}`, so a
@@ -146,6 +153,12 @@ etcd:
     # (not Flux-reconciled).
     dataDir: /var/lib/etcd
     extraArgs:
+    # Plain HTTP on every interface: kube-prometheus-stack's kubeEtcd
+    # ServiceMonitor scrapes http://<node-ip>:2381 from a pod, so loopback-only
+    # would break it. Left as is on purpose; the exposure is closed by a Cilium
+    # host policy (docs/src/control_plane_flags.md, "etcd metrics"), not here.
+    # An https listener would need a client cert, and etcd has no RBAC: any
+    # cert from the etcd CA reads and writes every key.
     - name: listen-metrics-urls
       value: http://0.0.0.0:2381
     - name: heartbeat-interval
@@ -173,6 +186,8 @@ scheduler:
     value: ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true
   - name: bind-address
     value: 0.0.0.0
+  - name: profiling
+    value: "false"
 ---
 # Cluster-wide kubelet settings. kubeadm init uploads this to the
 # kube-system/kubelet-config ConfigMap, and every `kubeadm join` /
@@ -211,6 +226,11 @@ kubeReserved:
 # p99 pull time was 440-1593s on several workers before this change.
 maxParallelImagePulls: 3
 serializeImagePulls: false
+# Run every container without a seccompProfile under the runtime's default
+# profile (RuntimeDefault) instead of unconfined. Privileged containers stay
+# unconfined. Applies to containers created after the kubelet restarts; rollout
+# and audit in docs/src/kubelet_tuning.md ("seccompDefault").
+seccompDefault: true
 # Get the :10250 serving certificate from the cluster CA through a CSR
 # (approved by kubelet-csr-approver) and rotate it, instead of a self-signed
 # certificate that silently expires a year after the node joined.

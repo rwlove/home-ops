@@ -31,7 +31,7 @@ The controller-manager and scheduler have the same layout
 | apiserver | `runtime-config=certificates.k8s.io/v1alpha1,v1beta1` | Serves those APIs |
 | apiserver | `kubelet-certificate-authority=/etc/kubernetes/pki/ca.crt` | Verifies kubelet serving certificates on logs/exec/port-forward (see [Kubelet Tuning](kubelet_tuning.md#serving-certificates)) |
 | apiserver | `audit-policy-file`, `audit-log-path`, `audit-log-maxage`, `audit-log-maxbackup`, `audit-log-maxsize` (+ `audit-policy` / `audit-log` extraVolumes) | Audit log (see [Apiserver Audit Logging](apiserver_audit_logging.md)). The policy file must be on the node before rendering: `just cluster audit-policy-sync` |
-| apiserver, controller-manager, scheduler | `profiling=false` | Removes the `/debug/pprof` handlers from the secure ports. Nothing in the repo scrapes pprof. Declared in `init/clusterconfiguration.yaml` (security lockdown 2026-12-10); **not yet applied to the running cluster** until the sequence below is run |
+| apiserver, controller-manager, scheduler | `profiling=false` | Removes the `/debug/pprof` handlers from the secure ports. Nothing in the repo scrapes pprof. Declared in `init/clusterconfiguration.yaml` (security lockdown 2026-12-10); applied to all three masters 2026-12-13 |
 | controller-manager, scheduler | `bind-address=0.0.0.0` | Lets Prometheus scrape :10257 / :10259 from a pod. It also exposes both ports on every node interface; closing that is the host-firewall work in [etcd metrics and the host firewall](#etcd-metrics-and-the-host-firewall) |
 | etcd | `listen-metrics-urls=http://0.0.0.0:2381`, `heartbeat-interval=250`, `election-timeout=2500` | Metrics for the kubeEtcd ServiceMonitor; raft timers in [etcd Raft Timer Tuning](etcd_raft_timers.md) |
 
@@ -60,10 +60,16 @@ is turned on (plan only; not part of this change). It should admit
 
 ## What changed on the running cluster
 
-Nothing yet. The `profiling=false` flags are in git and in the bootstrap
-config only. Applying them restarts the apiserver, controller-manager and
-scheduler on every master (not etcd: the etcd manifest does not change),
-so run the sequence below with Rob present.
+2026-12-13: `profiling=false` applied to the apiserver, controller-manager
+and scheduler on all three masters with the sequence below (master1,
+master3, then master2 after moving the VIP), together with the
+[audit policy](apiserver_audit_logging.md) status-write drop, so each
+apiserver restarted once. The `kubeadm-config` ConfigMap carries the flag,
+the render diff was exactly `--profiling=false` on every component, and
+`/debug/pprof/` returns 404 on each master. Per-master manifest backups:
+`/root/kube-*.yaml.pre-20261213`. The kubelet `seccompDefault` change in
+`init/clusterconfiguration.yaml` is separate: see
+[Kubelet Tuning](kubelet_tuning.md#seccompdefault).
 
 ### Apply sequence for `profiling=false`
 

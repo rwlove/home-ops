@@ -145,6 +145,27 @@ jobs:
             exit 1
           fi
 
+      # workaround: https://github.com/home-operations/flate/issues/1766 — remove when a flate release stops its persistent cache growing per render
+      # flate >=0.8.0 adds render entries to its store on every run and never
+      # prunes them, and the cache above carries them forward. By 2026-12-13
+      # the restored store was ~913 MiB (a cold one is ~50 MiB), `flate test`
+      # had slowed from ~40s to ~5m, and HelmRelease chart fetches
+      # intermittently failed `cache: context deadline exceeded`. Prune what
+      # this run didn't touch before the setup action's post step saves the
+      # cache. `test all` touches every chart and source (a cache hit counts
+      # as a use), so those stay warm. Only this job prunes: the `diff` job is
+      # changed-only, often saves first, and would drop every chart it didn't
+      # render. A failed or timed-out gc empties the store (next run is cold)
+      # rather than saving a half-pruned one. gc ignores SIGTERM (it ran 17m
+      # past a plain `timeout 15m` on 2026-12-13), hence --kill-after.
+      - name: Prune flate cache
+        if: ${{ always() }}
+        run: |
+          timeout --kill-after=30s 10m flate cache gc --max-age 1h --no-progress || {
+            echo "::warning::flate cache gc failed; dropping the store so a half-pruned cache isn't saved"
+            rm -rf "${FLATE_CACHE_DIR:?}"
+          }
+
   diff:
     # Diff-against-default-branch only makes sense on PRs.
     if: ${{ github.event_name == 'pull_request' && needs.filter-changes.outputs.changed-files != '[]' }}

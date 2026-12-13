@@ -86,10 +86,10 @@ spec:
       # module toggle reproduces; #13086 disabled dashboard for zero benefit).
       # prometheus stays enabled (it feeds kube-prometheus-stack and the
       # ceph_default alerts; the module's tunables are already at their
-      # memory-safe defaults, so the leak is a genuine upstream bug on 20.2.2).
-      # The leak is instead mitigated by a periodic active-mgr recycle CronJob
-      # (see app/mgr-recycle-*). So the dashboard has no reason to stay off —
-      # re-enabled here (reverts #13086).
+      # memory-safe defaults, so the leak was a genuine upstream bug on 20.2.2;
+      # it no longer reproduces on 20.2.4, so the periodic recycle CronJob that
+      # mitigated it was retired, #17026). So the dashboard has no reason to
+      # stay off — re-enabled here (reverts #13086).
       dashboard:
         enabled: true
         prometheusEndpoint: http://kube-prometheus-stack-prometheus.observability.svc.cluster.local:9090
@@ -107,8 +107,8 @@ spec:
           # known ceph-mgr memory leaker (https://tracker.ceph.com/issues/40260),
           # so it stays disabled. It was NOT the dominant leaker, though: the
           # ~330Mi/hr active-mgr leak was isolated 2026-07-17 to the `prometheus`
-          # module (kept enabled for metrics; mitigated by the recycle CronJob in
-          # app/mgr-recycle-*), and dashboard (ceph#48792) was ruled out entirely.
+          # module (kept enabled for metrics; gone on 20.2.4, #17026), and
+          # dashboard (ceph#48792) was ruled out entirely.
           - enabled: false
             name: restful
 
@@ -175,22 +175,17 @@ spec:
             # The active mgr leaked memory linearly (~330Mi/hr) — not a stable
             # "creep" — driven by the dashboard module (ceph#48792), now disabled
             # above along with restful. 940Mi→1536Mi (#12513) only extended the
-            # OOMKill period; cutting the leak source is the real fix. The real
-            # mitigation is the 3h active-mgr recycle CronJob (app/mgr-recycle-*),
-            # which caps the leak well before it threatens this limit — keep
-            # 1536Mi here as the OOM ceiling (unchanged).
+            # OOMKill period. On Ceph 20.2.4 the leak is gone (see #17026), so
+            # 1536Mi stays as the OOM ceiling (unchanged).
             memory: 1536Mi
           requests:
-            # Right-sized downward — the follow-up this comment used to defer
-            # (previously 1536Mi, pinned to the limit). Re-verified against the
-            # recycle-mitigated plateau: 117 recycle generations over the last 14d
-            # (schedule: every 3h) show the mgr container itself peaking at
-            # 351.1Mi, with live VPA upperBound topping out at 408.8Mi (the
-            # busier of the two mgr replicas) and zero OOMKills/restarts in that
-            # window. 512Mi keeps ~25% headroom over the VPA upperBound and ~46%
-            # over the observed 14d peak while reclaiming 1024Mi/replica. Request
-            # only — the 1536Mi limit above is untouched, so the OOM ceiling (and
-            # the recycle job's safety margin under it) is unaffected.
+            # Right-sized downward (previously 1536Mi, pinned to the limit).
+            # Sized while the recycle CronJob was running: the mgr container
+            # peaked at 351.1Mi over 117 recycle generations, with live VPA
+            # upperBound topping out at 408.8Mi and zero OOMKills. Without the
+            # recycle (#17026) the active mgr sat at ~307Mi after ~64h and was
+            # still creeping ~1Mi/hr, so 512Mi is unchanged. Request only —
+            # the 1536Mi limit above is untouched.
             cpu: 100m
             memory: 512Mi
         mgr-sidecar:
@@ -433,20 +428,20 @@ spec:
             )
             * on(instance) group_left(nodename) node_uname_info
           for: 1h
-        # rook-ceph-mgr-recycle restarts the active mgr every 3h (prometheus
-        # module leak). Its first scrape after a restart reports every OSD
-        # down for one sample, and upstream gives this rule no for:, so it
-        # fired as critical on 2026-11-27 with all 8 OSDs up. 2m outlasts
-        # the cold-start sample; CephOSDDown (5m) still catches a real loss.
+        # Absorbs sub-2m single-OSD flaps: upstream gives this rule no for:,
+        # so a one-sample single-OSD blip would page critical. Three such
+        # blips were absorbed 2026-12-07..10 (#16737) while real OSD losses
+        # still fired. CephOSDDown (5m) remains the backstop for a real loss.
         CephOSDDownHigh:
           for: 2m
-        # The same 3h mgr recycle re-keys every firing mgr-exported alert:
-        # the new mgr pod is a new `pod`/`instance` label set, so the old
-        # alert resolves, `for:` restarts on the new one and it pages again
-        # (one 11:43 osd.0 crash re-paged at 15:20 on 2026-12-10). Aggregate
-        # the pod labels away (keep cluster for the annotations, namespace +
-        # job for routing) and bridge the ~15s scrape gap during the mgr
-        # handover with keep_firing_for, so an ongoing condition is one alert.
+        # Any mgr failover (the retired 3h recycle, a node drain, an upgrade)
+        # re-keys every firing mgr-exported alert: the new mgr pod is a new
+        # `pod`/`instance` label set, so the old alert resolves, `for:`
+        # restarts on the new one and it pages again (one 11:43 osd.0 crash
+        # re-paged at 15:20 on 2026-12-10). Aggregate the pod labels away
+        # (keep cluster for the annotations, namespace + job for routing) and
+        # bridge the ~15s scrape gap during the mgr handover with
+        # keep_firing_for, so an ongoing condition is one alert.
         CephDaemonCrash:
           expr: max by (cluster, namespace, job) (ceph_health_detail{name="RECENT_CRASH"}) == 1
           keep_firing_for: 5m

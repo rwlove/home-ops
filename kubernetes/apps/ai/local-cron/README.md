@@ -256,7 +256,8 @@ log says `recheck: N inconclusive item(s) not mailed`. The old
 
 The mail is one flat bullet list with no section headers and no protocol tag
 (`PROBLEM:` is for the gate, not the reader; it is stripped on every cron,
-recheck or not). A recurring item carries `(recurring: flagged N+ times in D
+recheck or not, from every item, so a reply that repeats the tag on each
+finding mails none of them). A recurring item carries `(recurring: flagged N+ times in D
 days)`. Cleared and inconclusive items (a task that did not complete, or a
 reply with zero tool calls) are recorded and stay silent; the next sweep covers
 a real problem. Only a `STILL PRESENT` verdict mails. **Recurrence is not a mail

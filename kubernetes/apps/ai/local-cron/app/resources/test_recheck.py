@@ -104,6 +104,19 @@ class MailShape(unittest.TestCase):
                                                + "\n" + PROBLEM_ITEM)[0:2],
                          recheck.problem_items("PROBLEM:\n" + PROBLEM_ITEM)[0:2])
 
+    def test_problem_items_repeated_tag(self):
+        # The model tagged every finding; none of the tags reaches the mail.
+        items = recheck.problem_items(
+            "PROBLEM: x is down. Proposed fix: restart x.\n\n"
+            "PROBLEM: y is full. Proposed fix: expand y.\n\n"
+            "- **PROBLEM:** z failed. Proposed fix: rerun z.")
+        self.assertEqual(len(items), 3)
+        for it in items:
+            self.assertNotIn("PROBLEM", it["text"])
+            self.assertNotIn("PROBLEM", it["desc"])
+            self.assertNotIn("PROBLEM", recheck.as_bullet(it["text"]))
+        self.assertEqual(items[1]["desc"], "y is full. Proposed fix: expand y.")
+
 
 class Verdicts(unittest.TestCase):
     ITEMS = [{"key": "a/b", "desc": "x"}, {"key": "c.d", "desc": "y"},

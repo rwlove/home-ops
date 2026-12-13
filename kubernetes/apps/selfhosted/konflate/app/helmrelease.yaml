@@ -49,6 +49,9 @@ spec:
       # off, konflate's SSRF egress guard also stays off so it can reach
       # the in-cluster ZOT (a private address) to render.
       renderForkPrs: false
+      # Cap on reconcile goroutines within one render (auto = NumCPU*4 = 40
+      # on a 10-core node). Sized down for memory; see the resources comment.
+      renderConcurrency: "12"
     # App PEM supplied by the konflate ExternalSecret (key
     # KONFLATE_APP_PRIVATE_KEY). No KONFLATE_TOKEN — see appClientId above.
     secret:
@@ -122,9 +125,14 @@ spec:
     # sweeping render. The chart's own sizing note puts a repo-wide PR at ~2Gi
     # for ~180 apps, and we're right at that size.
     #
-    # If it recurs at 3Gi, the next lever is config `renderConcurrency`
-    # (reconcile goroutines *within* one render, auto = NumCPU*4 = 40 on
-    # a 10-core node, since no CPU limit is set here).
+    # 4Gi + `renderConcurrency: "12"` since 2026-12-12. It still OOMed at
+    # 3Gi: about 6 restarts in 39h, with a 14-day working-set peak of 2.86GiB
+    # against a GOMEMLIMIT of ~2.7GiB. A single render running 40 reconcile
+    # goroutines in parallel is what spikes, so cap them at 12. Raise the
+    # limit to 4Gi too, so the GC has room while we confirm the cap holds.
+    # Cost: a sweeping render gets slower. On 0.7.2 the worst 30-minute mean
+    # render was ~2m, well inside the 10m `diffTimeout`. If renders start
+    # failing with `outcome: timeout`, raise the cap before the timeout.
     #
     # workaround: https://github.com/home-operations/konflate/issues/434 — remove when a konflate release renders a sweeping PR within the chart's 1Gi default
     resources:
@@ -132,4 +140,4 @@ spec:
         cpu: 50m
         memory: 256Mi
       limits:
-        memory: 3Gi
+        memory: 4Gi

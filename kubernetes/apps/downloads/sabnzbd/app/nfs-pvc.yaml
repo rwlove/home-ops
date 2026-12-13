@@ -71,3 +71,87 @@ spec:
       storage: 10Ti
   volumeName: sabnzbd-downloads-pv
   storageClassName: sabnzbd-downloads-storage-class
+
+---
+# Completed-download staging for the movie category: a hidden dir INSIDE the
+# movie library export. The movie media manager mounts that export once, so it
+# sees this dir through the SAME mount and imports with an atomic rename
+# instead of a cross-filesystem copy. A partial copy landing in the library is
+# what the media server's post-import refresh tripped on (transient NFS EPERM
+# -> title removed). The media server and the managers' disk scans skip
+# dot-dirs, and .staging/.ignore makes the media server skip it explicitly.
+# The category dir is set in the download client's UI config (not GitOps).
+# Tier B (active write). The dir must exist on the server before this mounts.
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolume-v1.json
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: sabnzbd-staging-movies-pv
+  labels:
+    type: nfs
+spec:
+  storageClassName: sabnzbd-staging-movies-storage-class
+  capacity:
+    storage: 1Ti
+  accessModes:
+    - ReadWriteMany
+  mountOptions: ["nfsvers=4.2", "nconnect=8", "hard", "noatime"]
+  nfs:
+    server: "${NFS_HOST_2}"
+    path: /mnt/mass_storage/storage/video/Movies/.staging
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolumeclaim-v1.json
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sabnzbd-staging-movies-pvc
+  labels:
+    type: nfs
+spec:
+  accessModes:
+    - ReadWriteMany
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: 1Ti
+  volumeName: sabnzbd-staging-movies-pv
+  storageClassName: sabnzbd-staging-movies-storage-class
+
+---
+# Same pattern for the TV category, inside the TV library export.
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolume-v1.json
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: sabnzbd-staging-tv-pv
+  labels:
+    type: nfs
+spec:
+  storageClassName: sabnzbd-staging-tv-storage-class
+  capacity:
+    storage: 1Ti
+  accessModes:
+    - ReadWriteMany
+  mountOptions: ["nfsvers=4.2", "nconnect=8", "hard", "noatime"]
+  nfs:
+    server: "${NFS_HOST_0}"
+    path: /mnt/mass_storage/storage/video/Television/.staging
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolumeclaim-v1.json
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sabnzbd-staging-tv-pvc
+  labels:
+    type: nfs
+spec:
+  accessModes:
+    - ReadWriteMany
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: 1Ti
+  volumeName: sabnzbd-staging-tv-pv
+  storageClassName: sabnzbd-staging-tv-storage-class

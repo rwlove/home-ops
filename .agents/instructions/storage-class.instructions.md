@@ -211,7 +211,9 @@ Per-app PV + PVC pattern; pin `volumeName` and `nfs.server` /
 specific filesystem semantics. NFS servers in use:
 
 - **`beast`** (`NFS_HOST_2`) — primary bulk storage: media libraries
-  (MP3s, pictures, Movies), app data, **Longhorn backup target**
+  (MP3s, pictures, Movies — the Movies export also holds the download
+  client's hidden completed-download staging dir, see "Atomic-import
+  staging" below), app data, **Longhorn backup target**
   (`nfs://beast:/mnt/mass_storage/longhorn-backups` — see Longhorn
   HelmRelease's `backupTarget`). `/mnt/mass_storage` is **RAID6**
   (tolerates 2-disk failure).
@@ -281,7 +283,7 @@ All exports share the same option set:
 
 | Export path | Consumers |
 |---|---|
-| `/mnt/mass_storage/storage/video/Television` | jellyfin (read-intent) + the TV media-manager (rw) |
+| `/mnt/mass_storage/storage/video/Television` | jellyfin (read-intent) + the TV media-manager (rw) + download client (`.staging` subdir, rw) |
 | `/mnt/kubernetes` | Garage substrate |
 | `/mnt/downloads/media` | download client + TV media-manager |
 | `/mnt/downloads-nvme` | download client + TV media-manager |
@@ -296,6 +298,8 @@ All exports share the same option set:
 | `jellyfin-music-pv` | beast | `/mnt/mass_storage/storage/MP3s/` | **B** | `nfsvers=4.2,nconnect=8,hard,noatime` |
 | TV media-manager television-pv | brain | (Television) | **B** | already correct |
 | download-client mounts | brain | (downloads) | **B** | already correct |
+| download-client staging (movies) | beast | `/mnt/mass_storage/storage/video/Movies/.staging` | **B** | `nfsvers=4.2,nconnect=8,hard,noatime` |
+| download-client staging (TV) | brain | `/mnt/mass_storage/storage/video/Television/.staging` | **B** | `nfsvers=4.2,nconnect=8,hard,noatime` |
 
 ### UID/GID alignment
 
@@ -305,6 +309,39 @@ movie/music media-managers. Files land `1101:1001` mode `0664`;
 directories are `2775` with setgid, so new files inherit the `media`
 group. Alignment is clean — **no** squash / anon-uid / anon-gid change
 is needed on the exports (`root_squash,no_all_squash` stays as-is).
+
+### Atomic-import staging
+
+The download client unpacks completed movie and TV jobs into a hidden
+`.staging` dir **inside** each library export (beast `Movies/.staging`,
+brain `Television/.staging`), mounted into the client at
+`/staging-movies` and `/staging-tv`. The media-managers already mount
+each library export once at `/media`, so they see staging at
+`/media/.staging` through the **same** mount and import with an atomic
+`rename(2)` instead of a cross-filesystem copy. Partial copies landing
+in the library are what the media server's post-import refresh tripped
+on (transient NFS `EPERM` → title removed).
+
+Rules:
+
+- **Staging must be reachable through the same mount as the library**
+  in the importer pods. Never give an importer a separate staging
+  mount: two NFS mounts of dirs on the same server filesystem still
+  return `EXDEV` on rename, and the import silently degrades to a copy.
+- **`.ignore` lives only inside `.staging`**, never at a library root.
+  The media server treats a `.ignore` as "skip this tree"; one at a
+  root would drop the whole library and the removal would sync to
+  every client.
+- The client's category dirs and the managers' remote path mappings
+  (`/staging-movies/`, `/staging-tv/` → `/media/.staging/`) are UI/API
+  config, not GitOps.
+- Both managers show a permanent "downloads in root folder" health
+  warning (the staging dir is under the root folder). It is expected
+  and does not block imports.
+- Imported library files are owned by the download client's UID
+  (1106, group `media`). The managers can still rename, upgrade and
+  delete them because that needs only group write on the parent dir.
+- The client pod now needs **both** beast and brain NFS to start.
 
 ### Correction note — actimeo dropped on media library mounts
 

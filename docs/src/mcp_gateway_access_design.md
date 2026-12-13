@@ -51,9 +51,9 @@ fact. The edge can refuse it before the request reaches the broker.
 
 **What.** The general route accepts `/mcp*` only when the header exactly equals
 one of three virtual servers: `mcp-system/kagent`, `mcp-system/laptop` and
-`mcp-system/openwebui`. `mcp-system/concierge` is left out: no client sends it
-(the laptop `lovenet-concierge` entry it was made for is gone), so allowing it
-would be unused access. Any other request, whether the header is absent,
+`mcp-system/openwebui`. The fourth virtual server, `mcp-system/concierge`, was
+deleted on 2026-12-13: no client sent its header (the laptop `lovenet-concierge`
+entry it was made for is gone). Any other request, whether the header is absent,
 unknown or comma-joined, matches no rule and gets **404**.
 
 There is one rule per value, and each rule **sets** the header to its own value

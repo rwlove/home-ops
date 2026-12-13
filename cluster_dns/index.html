@@ -2909,6 +2909,15 @@ the internet <em>before</em> the cluster, and a registered internet name would w
   only used to connect (database, Redis, SMTP and MQTT hosts), so they are
   queried exactly once. Not for <code>http(s)://</code> URLs: the dot would end up in
   the <code>Host</code> header, the TLS server name and S3 request signing.</li>
+<li><strong>Per-workload <code>ndots:3</code> where the misses come from 3-4 dot names.</strong> A name
+  with 3 or more dots (<code>x.ns.svc.cluster.local</code>, <code>a.rtmp.youtube.com</code>) is then
+  tried as written first. Names with fewer than 3 dots, including the
+  <code>&lt;pod&gt;.&lt;svc&gt;.media</code> form above, expand exactly as before, so the real-TLD
+  namespaces stay safe. It does nothing for 1-2 dot names such as
+  <code>api.github.com</code>; those need a trailing dot or a lower <code>ndots</code>. Set on
+  <code>memory-mcp</code>, <code>home-assistant</code> and <code>birdcam-youtube</code> (the top sources of
+  4-dot search-suffix misses, 2026-12-13); <code>frigate</code> runs <code>ndots:2</code> for its
+  own reason.</li>
 <li><strong>The extra search-suffix lookups for external names</strong> are answered
   inside the cluster or the LAN, never by the internet.</li>
 <li><strong>If you change a host in an app UI to the dotted form</strong>, also change any

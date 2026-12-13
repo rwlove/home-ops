@@ -12,6 +12,9 @@
 # `mcp-gateway-internal` and deletes this route. The match list must stay
 # identical to that route's.
 #
+# One rule per value: Gateway API allows a ReplacePrefixMatch rewrite only on a
+# rule with exactly one PathPrefix match, so the values cannot share a rule.
+#
 # `/vsgate/mcp` is outside the general route's `/mcp` prefix, so the routes never
 # overlap. securitypolicy-vsgate-canary.yaml gives it the same JWT validation
 # as the real route; without its own policy it would not be login-gated the same way.
@@ -27,10 +30,7 @@ spec:
   hostnames:
     - mcp.${SECRET_DOMAIN}
   rules:
-    - backendRefs:
-        - name: mcp-gateway-istio
-          port: 8080
-      matches:
+    - matches:
         - path:
             type: PathPrefix
             value: /vsgate/mcp
@@ -38,6 +38,21 @@ spec:
             - type: Exact
               name: X-Mcp-Virtualserver
               value: mcp-system/kagent
+      backendRefs:
+        - name: mcp-gateway-istio
+          port: 8080
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /mcp
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            add:
+              - name: strict-transport-security
+                value: max-age=31536000
+    - matches:
         - path:
             type: PathPrefix
             value: /vsgate/mcp
@@ -45,6 +60,21 @@ spec:
             - type: Exact
               name: X-Mcp-Virtualserver
               value: mcp-system/laptop
+      backendRefs:
+        - name: mcp-gateway-istio
+          port: 8080
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /mcp
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            add:
+              - name: strict-transport-security
+                value: max-age=31536000
+    - matches:
         - path:
             type: PathPrefix
             value: /vsgate/mcp
@@ -52,6 +82,21 @@ spec:
             - type: Exact
               name: X-Mcp-Virtualserver
               value: mcp-system/openwebui
+      backendRefs:
+        - name: mcp-gateway-istio
+          port: 8080
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /mcp
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            add:
+              - name: strict-transport-security
+                value: max-age=31536000
+    - matches:
         - path:
             type: PathPrefix
             value: /vsgate/mcp
@@ -59,6 +104,9 @@ spec:
             - type: Exact
               name: X-Mcp-Virtualserver
               value: mcp-system/concierge
+      backendRefs:
+        - name: mcp-gateway-istio
+          port: 8080
       filters:
         - type: URLRewrite
           urlRewrite:

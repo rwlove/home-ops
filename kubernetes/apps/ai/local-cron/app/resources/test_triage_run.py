@@ -360,6 +360,19 @@ class ContextOverflow(unittest.TestCase):
         slp.assert_not_called()
         self.assertIn("TRIAGE_RESULT=overflow", logged)
 
+    def test_bare_400_at_window_end_still_gets_a_reask_budget(self):
+        # 2026-12-13: the 400 landed with the backend window already spent, the
+        # re-ask hit one slow model call, and the run logged `error`. The re-ask
+        # now gets its own per-call budget, so a transient timeout is requeued.
+        with mock.patch.dict(os.environ, {"BACKEND_RETRY_SECONDS": "0"}):
+            rc, prompts, mail, _slp, logged = self._run([
+                (self.BARE_400, "failed", {}),
+                ("", "transport-error: TimeoutError('timed out')", {}),
+                ("ALL CLEAR", "completed", {})])
+        self.assertEqual(len(prompts), 3)
+        self.assertIn("TRIAGE_RESULT=allclear", logged)
+        self.assertNotIn("TRIAGE_RESULT=error", logged)
+
     def test_bare_400_then_all_clear_recovers(self):
         rc, prompts, mail, _slp, logged = self._run(
             [(self.BARE_400, "failed", {}), ("ALL CLEAR", "completed", {})])

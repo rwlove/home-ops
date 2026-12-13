@@ -474,7 +474,8 @@ OVERFLOW_PREFACE = (
     "too large for your context window. Do NOT list resources across all "
     "namespaces, do NOT request json/yaml output for listings, and aggregate "
     "every PromQL query (count by / topk). Query one namespace or one named "
-    "object at a time.\n\n"
+    "object at a time. For ha_* tools make ONE call per turn, pass fields / "
+    "limit / result_fields, and never request diagnostics or full detail.\n\n"
 )
 
 
@@ -823,6 +824,11 @@ def main():
         if a2a_client.is_probable_overflow(text, state):
             if not overflow_retry_used and not drift_retry_used:
                 overflow_retry_used = True
+                # The re-ask is a fresh call that needs its own per-call budget even
+                # when the overflow landed at the end of the backend window
+                # (2026-12-13: the 400 arrived with ~0s left, so a single slow
+                # model call on the re-ask spent the window and logged `error`).
+                deadline = max(deadline, time.monotonic() + per_call + 30)
                 log("bare 400 from the model call (state=%s) — probable context "
                     "overflow; re-asking once with the bounded-output preface" % state)
                 continue

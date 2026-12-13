@@ -161,6 +161,12 @@ persona):
   known-noise entity means updating both the prompt and the allowlist.** HA unreachable → body passes through unchanged. Tests:
   `cd resources && PYTHONPATH=. python3 -m unittest test_ha_verify` (stdlib
   only; not shipped in the ConfigMap).
+- `smart-home-triage` context bound — the agent prompt includes the
+  `smart-home-bounded-output.md` fragment (one `ha_*` listing/search/history
+  read per turn, mandatory `fields` / `limit` / `result_fields`, no diagnostics
+  dumps, 30-call cap), after a 2026-12-13 sweep overflowed Spark's window with
+  one unscoped parallel `ha_*` burst. A probable-overflow re-ask also gets its
+  own per-call budget past the backend window.
 - `smart-home-best-practices` — weekly (Sunday 13:45 ET) propose-only audit
   of HA automations against ha-mcp's bundled `home-assistant-best-practices`
   skill. The `smart-home-operator` reads the skill with `ha_get_skill_guide`

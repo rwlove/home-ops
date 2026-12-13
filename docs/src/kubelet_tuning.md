@@ -34,7 +34,7 @@ rebuild silently drops the tuning.
 | `systemReserved` / `kubeReserved` | 1Gi + 100m each | Keeps pod requests from claiming the OS's and kubelet's memory; allocatable is 2.4Gi lower per node |
 | `evictionHard.memory.available` | 500Mi (was 100Mi) | The kubelet evicts pods before the kernel OOM killer has to step in. Every signal is listed, because setting the map replaces the defaults |
 | `serverTLSBootstrap` | true | The :10250 serving certificate comes from the cluster CA and rotates (see [Serving certificates](#serving-certificates)) |
-| `seccompDefault` | true (git + ConfigMap; worker4 only so far) | Containers with no `seccompProfile` run under the runtime's default profile instead of unconfined (see [seccompDefault](#seccompdefault)) |
+| `seccompDefault` | true (all nodes since 2026-12-13) | Containers with no `seccompProfile` run under the runtime's default profile instead of unconfined (see [seccompDefault](#seccompdefault)) |
 
 master3 overrides the memory reservations (see
 [Control-plane override](#control-plane-override)).
@@ -157,8 +157,9 @@ profile instead of unconfined. It is a GA kubelet setting, with no feature
 gate. It is in `init/clusterconfiguration.yaml` and in the live
 `kube-system/kubelet-config` ConfigMap (added 2026-12-13), so any node whose
 kubelet config is re-synced or upgraded (`kubelet-resync`,
-`kubeadm upgrade node`) picks it up. Rollout status: worker4 (canary,
-2026-12-13); every other node still runs without it.
+`kubeadm upgrade node`) picks it up. Rolled out to every node on 2026-12-13
+(worker4 canary, then the rest with drains); `configz` reports `true` on all
+of them.
 
 What it does and does not change:
 
@@ -248,9 +249,39 @@ and the drain moves pods):
 6. Watch for 30 minutes: `kubectl get pods -A --field-selector spec.nodeName=<node>`
    for restarts, and `Operation not permitted` / `Function not implemented`
    in the container logs of the pods that landed there.
-7. Next: the remaining workers, one at a time, 15 minutes apart. Mon-hosting
-   and Longhorn-replica workers last, after the storage-operator signs off.
-   Masters last of all, one at a time.
+7. Next, the rest, one node at a time, each a drain, `kubelet-resync`,
+   uncordon. The 2026-12-13 rollout used this order (least to most
+   storage-bearing, the mon nodes last among the workers, masters last):
+   spark, worker4, worker7, worker6, worker5, worker1, worker2, worker3,
+   master3, master2, master1. Per node:
+   - **Promote CNPG primaries off the node first**
+     (`kubectl cnpg promote <cluster> <replica> -n databases`, a ready
+     replica on another node). Every `-primary` PDB allows 0 disruptions,
+     so the drain otherwise hangs. Each switchover is a ~20s write pause
+     for that app. Never `--force` or `--disable-eviction`.
+   - Drain with `--ignore-daemonsets --delete-emptydir-data`. The Longhorn
+     instance-manager PDB holds the drain for a minute or two until the
+     node no longer has any volume's last replica (`node-drain-policy:
+     block-if-contains-last-replica`); that is expected. Rook sets `noout`
+     for the drained OSD's failure domain itself.
+   - Keep each node out under 10 minutes: Longhorn starts rebuilding
+     replicas after `replica-replenishment-wait-interval` (600s) and Rook
+     fails a mon over after 600s. Nodes were out 10s to 200s.
+   - Gate before the next node, not a timer: Ceph `HEALTH_OK`, all PGs
+     `active+clean`, 8/8 OSDs, mon quorum 3, no `noout`; every attached
+     Longhorn volume `healthy`; every CNPG cluster at its full instance
+     count; no cordoned nodes; nothing `Pending` for over 2 minutes; etcd
+     3/3. Gates went green 0 to 7 minutes after uncordon.
+   - Device-bound pods (Frigate's Coral, the Z-Wave and Zigbee sticks, the
+     SDR) are down while their node is out.
+   - Expect two transient side effects. On a GPU node, a pod scheduled in
+     the second after the kubelet restart can be rejected with
+     `UnexpectedAdmissionError` (the device plugin has not re-registered);
+     its controller replaces it, so delete the leftover. And after a drain,
+     a freshly uncordoned node can take a large share of the evicted pods
+     at once; on 2026-12-13 its image pulls stalled for ~5 minutes and
+     then recovered on their own. The Pending gate holds the next node
+     until it clears.
 8. Rollback: remove the line from the ConfigMap, `kubelet-resync` the node,
    and drain it again. Containers created while it was on keep the filter
    until restarted.

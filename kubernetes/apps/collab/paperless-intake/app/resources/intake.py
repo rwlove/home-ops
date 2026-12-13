@@ -306,6 +306,7 @@ _DATE_TOKEN = re.compile(r"^\d{1,2}/\d{1,2}/\d{2,4}$")
 _SIGN_TOKENS = frozenset(("-", "−", "–", "—", "~", "+", "±"))
 _RANGE_END = re.compile(r"(?:\d[\d.,]*\s?-\s?\d[\d.,]*|[<>]=?\s?\d[\d.,]*)(?:\s0\d)?$")
 _BARE_WORDS = re.compile(r"^[A-Za-z][A-Za-z ,.'()/-]*$")
+_BARE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9 ,.'()/-]*$")   # "Vitamin B12": digits allowed
 _RANGE_TOKEN = re.compile(r"^\d[\d.,]*[-‐-–]\d[\d.,]*$")   # 70-99 as one token
 # Footnote or performing-site code printed after the range ("01", "EN"). "IU"
 # is a unit, and a flag token is never read as a site code.
@@ -491,11 +492,31 @@ def _bare_number(line: str) -> bool:
 
 def _column_wise(lines: list[str], i: int, headers: dict) -> bool:
     """Name line i is bare and its neighbours look like a column dump:
-    a bare word line above it (a trailing footnote code such as "01" is
-    ignored), or a bare number two lines below it."""
-    prev = re.sub(r"\s+0\d\s*$", "", lines[i - 1]) if i > 0 else ""
+    a bare name line above it (words, or words with digits such as
+    "Vitamin B12", holding no value; a trailing footnote code such as "01"
+    is ignored), or a bare number two lines below it."""
     after = lines[i + 2] if i + 2 < len(lines) else ""
-    return ((i - 1) not in headers and _BARE_WORDS.match(prev) is not None) or _bare_number(after)
+    return ((i > 0 and (i - 1) not in headers and _bare_name_line(lines[i - 1]))
+            or _bare_number(after))
+
+
+def _bare_name_line(line: str) -> bool:
+    """`line` is only a test name, perhaps with digits ("Vitamin B12") and a
+    trailing footnote code ("Folate 01"), and holds no value."""
+    name = re.sub(r"\s+0\d\s*$", "", line)
+    return (_BARE_WORDS.match(name) is not None
+            or (_BARE_NAME.match(name) is not None
+                and not any(_is_value(t) for t in row_tokens(name))))
+
+
+def _under_name_list(lines: list[str], k: int, headers: dict) -> bool:
+    """Line k sits in a block of value lines that directly follows a bare
+    name line: the value half of a column dump, or a wrapped row's second
+    line."""
+    j = k - 1
+    while j >= 0 and (t := row_tokens(lines[j])) and _is_value(t[0]):
+        j -= 1
+    return j >= 0 and j not in headers and _bare_name_line(lines[j])
 
 
 def name_problem(name: str, all_units: set[str]) -> str | None:
@@ -686,11 +707,14 @@ def value_problem(value: str) -> str | None:
     """A value is a number ("95", "-2.1", "<0.5", "1,250", or "6.1*" with its
     flag glued on) or qualitative result words ("Negative", "Non Reactive",
     "Yellow", "Trace"). Anything else ("Pending", "TNP", "QNS", "See Note")
-    is not a result and is never imported."""
+    is not a result and is never imported, nor is a qualitative value cut
+    short ("Not" with "Detected" put in the units)."""
     toks = norm_ws(value).split()
     num = toks[0].removeprefix("-") if len(toks) == 1 else ""
     if num and (_NUM_TOKEN.match(num) or _STARRED.match(num)):
         return None
+    if toks and toks[-1].casefold() in ("not", "non"):
+        return "qualitative value is cut short"  # "Not" of "Not Detected"
     if toks and all(t.casefold() in _QUAL_WORDS for t in toks):
         return None
     return "value is not a number or a qualitative result word"
@@ -712,14 +736,15 @@ def field_problem(r: dict) -> str | None:
 
 def _units_field_ok(u: str) -> bool:
     """One unit token ("mg/dL", "x10E3/uL"), or a ratio unit plus one
-    lower-case qualifier word as printed ("mg/g creat"). The qualifier may not
+    lower-case qualifier word as printed ("mg/g creat"). A qualitative word
+    ("Detected", "Reactive") is never units. The qualifier may not
     be a number, range, flag, qualitative or interpretation word, so a model
     that folds a column into the units ("mg/dL 70-99", "mg/dL high") still
     fails."""
     toks = u.split(" ")
     head = toks[0]
     if (len(toks) > 2 or _NUM_TOKEN.match(head) or _RANGE_TOKEN.match(head)
-            or not re.search(r"[A-Za-z%]", head)):
+            or head.casefold() in _QUAL_WORDS or not re.search(r"[A-Za-z%]", head)):
         return False
     if len(toks) == 1:
         return True
@@ -789,9 +814,13 @@ def result_row_lines(lines: list[str], headers: dict) -> list[int]:
             out.append(i)
             continue
         if (_is_value(toks[0]) and toks[0].casefold() not in _INTERP_WORDS
-                and _is_result_row("Analyte " + ln, hdr)):
-            # The rest of a row with no name: only the second line of a
-            # wrapped row covers it (a column-wise dump never does).
+                and (_is_result_row("Analyte " + ln, hdr)
+                     or ((_value_then_range(ln) == 0
+                          or (len(toks) == 1 and not _FOOTNOTE.match(toks[0])))
+                         and _under_name_list(lines, i, headers)))):
+            # The rest of a row with no name, or a bare value under a list
+            # of bare names: only the second line of a wrapped row covers
+            # it (the value lines of a column dump never are).
             out.append(i)
             continue
         if not toks[0][:1].isalpha():
@@ -864,10 +893,10 @@ _ROLE_LABEL = (r"\b(?:guarantor|subscriber|insured|responsible\s+party|policy\s*
                r"|account\s*holder|owner|bill(?:ed)?\s+to|mother|father)\b"
                r"|\b(?:client|member)(?=\s*(?:name\b|:))")
 # "PT" is a patient label as "PT Name" / "Pt. Name" in any case, or as "PT:"
-# when a LAST, FIRST name follows. "PT:INR", "PT: 11.2 sec" and "PT 11.2" are
-# the prothrombin time test. patient_gate rewrites such a label to "Patient"
+# followed by a word other than INR. "PT:INR", "PT: 11.2 sec" and "PT 11.2"
+# are the prothrombin time test. patient_gate rewrites such a label to "Patient"
 # on the raw line before it casefolds the line.
-_PT_LABEL = re.compile(r"\bpt\.?(?=\s*name\b|\s*:\s*[a-z][a-z'’-]+\s*,\s*[a-z])", re.I)
+_PT_LABEL = re.compile(r"\bpt\.?(?=\s*name\b|\s*:\s*(?!inr\b)[a-z])", re.I)
 _OWNER = re.compile(r"(?P<role>" + _ROLE_LABEL + r")|(?P<patient>\bpatient\b(?!['’]s))", re.I)
 _PATIENT_LABEL = re.compile(r"\b(?:patient|name|dob|d\.o\.b\.?|date of birth|birth\s?date|born)\b", re.I)
 _DOB_LABEL = re.compile(r"(?:\bdob|\bd\.o\.b\.?|\bdate of birth|\bbirth\s?date|\bborn)(?!\w)\s*[:#.-]?\s*", re.I)
@@ -1516,6 +1545,8 @@ def _pending_row(lines: list[str], headers: dict) -> bool:
             under = True
             continue
         toks = row_tokens(ln)
+        if len(toks) > 2 and _FOOTNOTE.match(toks[-1]):
+            toks = toks[:-1]                # "Hemoglobin A1c Pending 01"
         if (under and len(toks) > 1 and toks[-1].casefold().strip(".") == "pending"
                 and _name_ok(toks[:-1], toks[-1])
                 and not any(t.casefold().strip(".,;") in _PROSE_WORDS for t in toks[:-1])):

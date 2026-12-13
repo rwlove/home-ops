@@ -742,6 +742,62 @@ class FailOpenPathTest(unittest.TestCase):
         self.assertEqual(self.verify("Glucose, Plasma 01\n95 mg/dL 65-99",
                                      self.r("Glucose, Plasma", "95", "mg/dL", "65-99")), [])
 
+    def test_column_wise_dump_with_digit_names_never_attributes_a_value(self):
+        for values in ("512 pg/mL 232-1245\n12.4 ng/mL >3.0", "512\n12.4 ng/mL >3.0",
+                       "512 pg/mL 232-1245\n12.4 H ng/mL >3.0", "512 pg/mL 232-1245\n12.4"):
+            with self.subTest(values=values):
+                dump = "Vitamin B12 01\nFolate 01\n" + values
+                self.assertTrue(self.verify(dump, self.r("Folate", "512", "pg/mL", "232-1245")))
+                self.assertTrue(self.verify(dump, self.r("Folate", "512")))
+        self.assertEqual(self.verify("Folate 01\n12.4 ng/mL >3.0",
+                                     self.r("Folate", "12.4", "ng/mL", ">3.0")), [])
+
+    def test_value_lines_under_a_name_list_must_be_covered(self):
+        # The completeness side on its own, apart from the column-wise check.
+        def required(body):
+            lines = intake.ocr_lines(LAB_OCR.splitlines()[4] + "\n" + body)
+            headers = {k: h for k, ln in enumerate(lines)
+                       if (h := intake.parse_header(ln)) is not None}
+            return sorted(intake.result_row_lines(lines, headers))
+        self.assertEqual(required("Vitamin B12 01\nFolate 01\n512\n12.4 ng/mL >3.0"), [3, 4])
+        self.assertEqual(required("Vitamin B12 01\nFolate 01\n512 pg/mL 232-1245\n"
+                                  "12.4 H ng/mL >3.0"), [3, 4])
+        self.assertEqual(required("Folate 01\n12.4 ng/mL >3.0"), [1, 2])
+        self.assertEqual(required("Glucose 95 mg/dL 65-99\n140"), [1])   # not under a bare name
+        self.assertEqual(required("95\n140"), [])                        # header, not a name, above
+        self.assertTrue(intake._bare_name_line("Vitamin B12 01"))
+        self.assertFalse(intake._bare_name_line("Glucose 95 mg/dL 65-99"))
+
+    def test_column_wise_check_on_its_own(self):
+        # Without the value lines' completeness rule: the name lists alone.
+        for names in (["Color, Urine 01", "Appearance, Urine 01"], ["Vitamin B12 01", "Folate 01"],
+                      ["Vitamin B12", "Folate"], ["Glucose 01", "Sodium 01"]):
+            with self.subTest(names=names):
+                self.assertTrue(intake._column_wise(names + ["95 mg/dL 65-99"], 1, {}))
+        self.assertFalse(intake._column_wise(
+            ["Glucose 01", "95 mg/dL 65-99", "Sodium 01", "140 mmol/L 134-144"], 2, {}))
+        self.assertFalse(intake._column_wise(
+            ["Comment: see note", "Sodium 01", "140 mmol/L 134-144"], 1, {}))
+
+    def test_a_qualitative_value_is_never_split_into_value_and_units(self):
+        for row, value, units, rr in (("HCV RNA Not Detected", "Not", "Detected", None),
+                                      ("HIV Ab Non Reactive Non Reactive", "Non", "Reactive",
+                                       "Non Reactive"),
+                                      ("HCV RNA Not Detected Not Detected", "Not", None,
+                                       "Not Detected Detected")):
+            with self.subTest(row=row):
+                name = row.rsplit(" ", 2 if rr is None else 4)[0]
+                self.assertTrue(self.verify(row, self.r(name, value, units, rr)))
+        for v in ("Not", "Non", "Negative Not"):
+            with self.subTest(value=v):
+                self.assertEqual(intake.value_problem(v), "qualitative value is cut short")
+        for u in ("Detected", "Reactive", "Negative"):
+            with self.subTest(units=u):
+                self.assertEqual(intake.field_problem({"units": u}),
+                                 "units are not a single unit token")
+        self.assertEqual(self.verify("HCV RNA Not Detected",
+                                     self.r("HCV RNA", "Not Detected")), [])
+
     def test_a_value_that_is_not_a_result_never_verifies(self):
         for value in ("Pending", "TNP", "QNS", "See Note", "Cancelled"):
             with self.subTest(value=value):
@@ -760,7 +816,7 @@ class FailOpenPathTest(unittest.TestCase):
                 self.assertTrue(any("was not extracted" in f for f in fails), fails)
                 self.assertEqual(self.verify(row, self.r(name, value, units, rr)), [])
         for line in ("Reference Interval 0-35", "Ref Range 3.5-5.0 mmol/L",
-                     "Interval 100-199 0-149 >39"):
+                     "Interval 100-199 0-149 >39", "Ref 70 mg/dL 65-99"):
             with self.subTest(line=line):
                 self.assertEqual(self.verify(line), [])
 
@@ -786,7 +842,8 @@ class FailOpenPathTest(unittest.TestCase):
         self.assertTrue(any("Base Excess" in f for f in fails), fails)
 
     def test_a_units_qualifier_needs_a_ratio_unit(self):  # kills M17
-        for u in ("mg creat", "units total", "mg/dL negative", "mg/dL high", "mg/dL result"):
+        for u in ("mg creat", "units total", "mg/dL negative", "mg/dL high", "mg/dL result",
+                  "mg/dL detected", "mg/dL elevated"):
             with self.subTest(units=u):
                 self.assertEqual(intake.field_problem({"units": u}),
                                  "units are not a single unit token")
@@ -885,7 +942,7 @@ class PatientGateTest(unittest.TestCase):
                 self.assertIn("patient name not found next to a patient label", fails)
 
     def test_prothrombin_time_lines_are_not_patient_labels(self):
-        for line in ("PT: 11.2 sec 9.1-12.0", "PT:INR ratio 1.0", "PT: INR 1.0",
+        for line in ("PT: 11.2 sec 9.1-12.0", "PT:INR ratio 1.0", "PT: INR 1.0", "pt:inr 1.0",
                      "PT 11.2 sec 9.1-12.0", "Pt: 11.2 sec"):
             with self.subTest(line=line):
                 self.assertEqual(intake.patient_gate(LAB_OCR + line + "\n", NAME, DOB), [])
@@ -896,6 +953,8 @@ class PatientGateTest(unittest.TestCase):
             "PT. NAME: SAMPLE, JORDAN    Ref Name: EXAMPLE, ALEX  DOB: 01/02/1980",
             "pt name: SAMPLE, JORDAN    Ref Name: EXAMPLE, ALEX  DOB: 01/02/1980",
             "PT: SAMPLE, JORDAN   Contact Name: EXAMPLE, ALEX  DOB: 01/02/1980",
+            "PT: JORDAN SAMPLE   Contact Name: EXAMPLE, ALEX  DOB: 01/02/1980",
+            "Pt: Jordan Sample\nName EXAMPLE, ALEX DOB 01/02/1980",
             "PT NAME: SAMPLE, JORDAN   AGE: 10\nAccount Holder EXAMPLE, ALEX   DOB: 01/02/1980",
             "PT NAME: SAMPLE, JORDAN\nName EXAMPLE, ALEX DOB 01/02/1980",
         )
@@ -1060,6 +1119,7 @@ class PrecheckTest(unittest.TestCase):
                        "Status: In Progress", "Hemoglobin A1c           Pending",
                        "PENDING", "INCOMPLETE", "Result was amended on 03/06/2025",
                        "Hemoglobin A1c Pending", "Hemoglobin A1c PENDING",
+                       "Hemoglobin A1c Pending 01",
                        "This result is corrected.", "Report is amended",
                        "Results are amended"):
             with self.subTest(marker=marker):
@@ -1078,6 +1138,10 @@ class PrecheckTest(unittest.TestCase):
                      "Calcium is amended for albumin  9.4"):
             with self.subTest(line=line):
                 self.assertEqual(self.status(LAB_DOC, LAB_OCR + line + "\n"), "ok")
+
+    def test_a_pending_line_counts_only_under_a_results_header(self):
+        ocr = LAB_OCR.replace("Comprehensive Panel", "Hemoglobin A1c Pending\nComprehensive Panel")
+        self.assertEqual(self.status(LAB_DOC, ocr), "ok")
 
     def test_generic_type_matches_only_via_correspondent(self):
         # A generic type (e.g. "Order") is left out of MEDICAL_DOC_TYPE_IDS.

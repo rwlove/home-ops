@@ -76,7 +76,8 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   - The value is the first number or qualitative word after the name, and
     it must be one: a number (`95`, `-2.1`, `<0.5`) or qualitative result
     words (`Negative`, `Non Reactive`, `Yellow`, `Trace`). `Pending`, `TNP`,
-    `QNS` or `See Note` is never imported. A leading footnote code such as
+    `QNS` or `See Note` is never imported, nor is a qualitative value cut
+    short (`Not` with `Detected` put in the units). A leading footnote code such as
     `01` is skipped only when a value follows it, and is never a flag. A sign or dash between the name and the value
     fails the match, so a dropped minus is never "fixed".
   - A printed flag must sit right after the value and must equal the
@@ -91,8 +92,9 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
     `/` such as `Negative/Trace`), and the units one token
     (`mg/dL`, `mL/min/1.73`, `x10E3/uL`), or a ratio unit plus one lower-case
     qualifier word as printed (`mg/g creat`). A range with units or a flag
-    folded in, or units that are a number, a range, a flag or an
-    interpretation word, fail even when the row text matches.
+    folded in, or units that are a number, a range, a flag, a qualitative
+    result word (`Detected`, `Reactive`) or an interpretation word, fail
+    even when the row text matches.
   - The table needs a header with a Result column (and Units or Reference).
     A layout with no Result column, such as an `In Range / Out Of Range`
     report, is rejected rather than parsed: no document in the current
@@ -100,14 +102,19 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   - A row whose values OCR wrapped onto the next line may use that line only
     when the name line is bare (or holds only a footnote code), the next line
     starts with the value (a number or a qualitative word), and the layout is
-    not column-wise (a list of names, footnote codes included, followed by a
-    list of values). A preceding line is never used.
+    not column-wise (a list of bare names, which may hold digits such as
+    `Vitamin B12` and footnote codes, followed by a list of values). A
+    preceding line is never used.
   - A test name with no letters, or one that is a units string, fails.
   - **Completeness.** Every result row under a results header must be
     extracted, including a row OCR wrapped onto two lines. A line that is
-    the rest of a row with no name (it starts with the value) must be the
-    second line of an extracted wrapped row, so a column-wise dump never
-    verifies. A dropped row rejects the whole document. A row is a test name (letters, digits
+    the rest of a row with no name (it starts with the value), or a value
+    line (a bare number, or a value then a range) in the block right under a
+    bare name line, must be the second line of an extracted wrapped row. So
+    when the names of a column dump are bare (letters, digits, punctuation
+    such as `,` `(` `/`, footnote codes), its value lines (bare or full
+    values, `>`/`<` ranges, flags) are not attributed to a name. Names that
+    hold other characters (`%`, `#`) are not detected this way. A dropped row rejects the whole document. A row is a test name (letters, digits
     allowed: `25-OH Vitamin D`, `eGFR`, `BUN/Creatinine Ratio`, `CA 19-9`;
     a qualitative word followed by more name words stays part of the name,
     as in `Absolute Large Unstained Cells`), then a
@@ -153,8 +160,8 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   client only followed by `Name` or a colon) is never part of a patient
   block, so `Member ID: 123` or `Client #` on the patient's own line does not
   count as a role. `PT Name` / `Pt. Name` counts as a patient label in any
-  case, and `PT:` only when a `LAST, FIRST` name follows (`PT: 11.2 sec` and
-  `PT:INR` are the prothrombin time test). A Patient, PT or Name label that
+  case, and `PT:` when a word other than `INR` follows (`PT: 11.2 sec`,
+  `PT 11.2` and `PT:INR` are the prothrombin time test). A Patient, PT or Name label that
   names somebody else, or a different full date within 20 characters after a
   DOB label (`DOB/Age: 05/06/1990 (36)`), rejects the document. So a document
   that names the patient only as guarantor, account holder or pet owner does
@@ -167,7 +174,8 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   been corrected" / "was corrected" / "were corrected", "report/result is
   corrected" or "amended", or "previously reported". A result that reads
   `Pending`, in a column (after a wide gap) or as a row under a results
-  header (`Hemoglobin A1c Pending`), counts too. Prose such as "results
+  header (`Hemoglobin A1c Pending`, also with a footnote code after it),
+  counts too. Prose such as "results
   pending", "claim is pending" or "is corrected for albumin" does not. Test names that contain the word (PARTIAL THROMBOPLASTIN TIME,
   CALCIUM, CORRECTED, PARTIAL PRESSURE OF CO2) do not count.
 - **Forms are never interpreted.** Checkbox glyphs, `[ ]` / `[x]` boxes, or a

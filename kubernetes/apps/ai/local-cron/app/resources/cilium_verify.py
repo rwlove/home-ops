@@ -250,7 +250,9 @@ def suppress_false_exhaustion(body, log=None, query=None, recheck=False):
 # MD5 mismatch would never reach established. Any non-1 sample, an empty
 # vector, or a query failure keeps the chunk. If BGP auth is ever introduced,
 # delete this check: a missing secret could then coexist with a live session.
-_BGP = re.compile(r"(?i)\bbgp\b")
+# No word boundaries: the model names the CRD or a mangled object path
+# ("CiliumBGPNodeConfig/BGP_peer", 2026-12-13), where \b never fires.
+_BGP = re.compile(r"(?i)bgp")
 _AUTH = re.compile(
     r"(?i)missing[ \t_-]*auth[ \t_-]*secret|auth(?:entication)?[ \t_-]*secret|"
     r"\bmd5\b|\bunauthenticated\b|"
@@ -334,11 +336,19 @@ def suppress_false_bgp_auth(body, log=None, query=None):
 # empty vector, or a query failure keeps the chunk. A chunk that also reports a
 # session fault (not established, idle, down, flap, ...) is never dropped:
 # that is the session-state signal's job, not this one's.
+#
+# 2026-12-13 07:03 ET the same misread came back as a RECHECK item with no
+# receive verb: "worker7/<domain>/CiliumBGPNodeConfig/BGP_peer — established
+# but 0 routes; re-check in 4h to see if routes populate". "Session up/
+# established ... 0 routes" is the received-count claim by construction
+# (advertised routes are never phrased against the session state).
 _ROUTES_CLAIM = re.compile(
     r"(?i)(?:\b(?:receiv\w*|learn\w*)\b[^.\n]{0,40}?"
     r"(?:\b(?:0|zero|no|few|only[ \t]+\d+)[ \t]+routes?\b|\bno[ \t]+routes?\b)|"
     r"\b(?:0|zero|no)[ \t]+routes?[ \t]+(?:are[ \t]+|is[ \t]+|were[ \t]+|was[ \t]+)?"
-    r"(?:received|learned|being[ \t]+received))"
+    r"(?:received|learned|being[ \t]+received)|"
+    r"\b(?:established|up)\b[ \t,]+(?:but|with|and)?[ \t]*"
+    r"(?:only[ \t]+)?(?:0|zero|no)[ \t]+routes?\b(?![ \t]+(?:advertis|export|announc)))"
 )
 _ROUTES_SESSION_FAULT = re.compile(
     r"(?i)not[ \t]+established|\bidle\b|\bflap|\bdown\b|\bactive\b[ \t]+state|"

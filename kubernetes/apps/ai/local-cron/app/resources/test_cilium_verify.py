@@ -518,6 +518,34 @@ class RecheckMode(unittest.TestCase):
         self.assertEqual(cilium_verify.suppress_false_bgp_routes(
             body, query=_routes(), recheck=True), body)
 
+    def test_1213_established_but_zero_suppressed_both_modes(self):
+        for rc in (False, True):
+            with self.subTest(recheck=rc):
+                self.assertTrue(cilium_verify.is_bgp_routes_claim(
+                    RECHECK_ROUTES_1213, rc))
+                out = cilium_verify.suppress_false_bgp_routes(
+                    RECHECK_ROUTES_1213, query=_routes(), recheck=rc)
+                self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_1213_real_zero_kept(self):
+        self.assertEqual(cilium_verify.suppress_false_bgp_routes(
+            RECHECK_ROUTES_1213, query=_routes({"worker7": 0.0}), recheck=True),
+            RECHECK_ROUTES_1213)
+
+    def test_established_zero_advertised_not_a_claim(self):
+        body = ("PROBLEM:\n- worker7 BGP peer established but 0 routes "
+                "advertised to the gateway.")
+        self.assertFalse(cilium_verify.is_bgp_routes_claim(body))
+        self.assertFalse(cilium_verify.is_bgp_routes_claim(body, True))
+
+
+# 2026-12-13 07:03 ET: the RECHECK line mailed after the same run's PROBLEM
+# version was dropped. No receive verb, so neither mode matched it.
+RECHECK_ROUTES_1213 = (
+    "PROBLEM:\n- worker7/example.test/CiliumBGPNodeConfig/BGP_peer — "
+    "established but 0 routes; re-check in 4h to see if routes populate "
+    "during convergence")
+
 
 
 class ObservedPodFault(unittest.TestCase):

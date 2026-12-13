@@ -50,11 +50,20 @@ silently gets every tool. The mcp-conformance probe only *detects* this after th
 fact. The edge can refuse it before the request reaches the broker.
 
 **What.** The general route accepts `/mcp*` only when the header exactly equals
-one of the four live virtual servers: `mcp-system/kagent`, `mcp-system/laptop`,
-`mcp-system/openwebui` and `mcp-system/concierge` (the dedicated laptop
-`lovenet-concierge` client entry uses the last). Any other request, whether the
-header is absent, unknown or carries two values, matches no rule and gets
-**404**. `/openwebui/mcp` is unaffected: its route sets the header server-side.
+one of three virtual servers: `mcp-system/kagent`, `mcp-system/laptop` and
+`mcp-system/openwebui`. `mcp-system/concierge` is left out: no client sends it
+(the laptop `lovenet-concierge` entry it was made for is gone), so allowing it
+would be unused access. Any other request, whether the header is absent,
+unknown or comma-joined, matches no rule and gets **404**.
+
+There is one rule per value, and each rule **sets** the header to its own value
+before forwarding. A request can carry the header twice. Envoy routes it when
+one of the values matches, but the broker reads the *last* value, so
+`kagent` followed by an unknown or empty value returned the whole catalog
+(1,266 tools) through the canary's first version. Overwriting the header means
+the broker only ever sees a single allowlisted value. A request that names two
+allowlisted values gets one of them, which is no more than it could ask for
+directly. `/openwebui/mcp` is unaffected: its route sets the header server-side.
 A new virtual server must be added to the route's match list in the same PR
 that creates it, or its clients get 404.
 
@@ -68,11 +77,13 @@ off:
 
 1. *Canary (this change).* An additive HTTPRoute, `mcp-gateway-vsgate-canary`,
    serves `https://mcp.${SECRET_DOMAIN}/vsgate/mcp`, rewrites the path to the
-   broker's `/mcp`, and carries the four-header match list. Its SecurityPolicy
+   broker's `/mcp`, and carries the three-value match list. Its SecurityPolicy
    (`mcp-gateway-vsgate-canary-jwt`) is a copy of `mcp-gateway-jwt`. No consumer
    uses this path, so nothing changes for anyone. The cases to prove: each of the
-   four valid headers returns 200 with its expected tool count; no header, an
-   unknown value and a two-value header return 404.
+   three valid headers returns 200 with its expected tool count; no header, an
+   unknown value, a comma-joined value and `concierge` return 404; and a valid
+   header followed by an unknown or empty second header returns the first
+   value's tool count, never the whole catalog.
 2. *Cutover.* The same match list moves onto `mcp-gateway-internal`, the canary
    route and policy are deleted, and mcp-conformance changes to expect 404 for the
    rejected cases and to read registrations and virtual servers from the

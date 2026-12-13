@@ -33,9 +33,11 @@ its hard constraints carry forward here unchanged.
 > Per-tool call enforcement is still Decision 2 and is not built. Open WebUI
 > admins can also read the route's bearer token from the tool-server config,
 > so treat the token as reaching every tool, writes included. The broker
-> also falls back to the full catalog for a virtual server it doesn't know, so
-> the mcp-conformance canary flags any scoped profile that lists as many tools
-> as the unscoped one.
+> also falls back to the full catalog for a virtual server it doesn't know. The
+> edge refuses any request whose header is not a known virtual server (see
+> [Edge virtual-server allowlist](#edge-virtual-server-allowlist)), and the
+> mcp-conformance canary flags any scoped profile that lists more tools than its
+> virtual server declares.
 
 Owner: home-ops
 Last updated: 2026-12-13
@@ -72,25 +74,52 @@ not it carries a valid token, so the `401` an unauthenticated client used to see
 now only appears when the header is valid. Header values are compared exactly,
 so a trailing space or different case is a 404, not a fall-through.
 
-**Rollout.** In two PRs so the behaviour is proven live before it can cut anyone
+**Status (2026-12-13).** Cutover applied to `mcp-gateway-internal`. The canary
+was proven first and then removed. The allowlist is enforced at the edge only: a
+client that dials the broker Service inside the cluster does not pass through it.
+
+**Rollout.** Two PRs, so the behaviour was proven live before it could cut anyone
 off:
 
-1. *Canary (this change).* An additive HTTPRoute, `mcp-gateway-vsgate-canary`,
-   serves `https://mcp.${SECRET_DOMAIN}/vsgate/mcp`, rewrites the path to the
-   broker's `/mcp`, and carries the three-value match list. Its SecurityPolicy
-   (`mcp-gateway-vsgate-canary-jwt`) is a copy of `mcp-gateway-jwt`. No consumer
-   uses this path, so nothing changes for anyone. The cases to prove: each of the
+1. *Canary.* An additive HTTPRoute, `mcp-gateway-vsgate-canary`,
+   served `https://mcp.${SECRET_DOMAIN}/vsgate/mcp`, rewrote the path to the
+   broker's `/mcp`, and carried the allowlist. Its SecurityPolicy
+   (`mcp-gateway-vsgate-canary-jwt`) was a copy of `mcp-gateway-jwt`. No consumer
+   used this path, so nothing changed for anyone. The cases to prove: each of the
    three valid headers returns 200 with its expected tool count; no header, an
    unknown value, a comma-joined value and `concierge` return 404; and a valid
    header followed by an unknown or empty second header returns the first
    value's tool count, never the whole catalog.
-2. *Cutover.* The same match list moves onto `mcp-gateway-internal`, the canary
-   route and policy are deleted, and mcp-conformance changes to expect 404 for the
-   rejected cases and to read registrations and virtual servers from the
-   Kubernetes API instead of an unscoped broker session.
 
-**Rollback.** Revert the PR. The canary adds only new objects. The cutover
-restores the old match-everything `/mcp` rule when reverted.
+   Thirteen cases ran. `kagent`, `laptop` and `openwebui` returned 200 with 206,
+   600 and 70 tools. `concierge`, no header, an unknown value, a comma-joined
+   value and the wrong case returned 404. Every two-header case returned a single
+   allowlisted set. Two findings shaped the cutover. First, the API server
+   rejects `ReplacePrefixMatch` on a rule with more than one match, and the first
+   canary passed every offline check yet broke the Kustomization on apply, so
+   each value got its own rule. Second, without the header overwrite, `kagent`
+   followed by an unknown or empty value returned the full 1,266-tool catalog.
+2. *Cutover.* The same three rules, minus the path rewrite, moved onto
+   `mcp-gateway-internal` (`/mcp`, which also serves `/mcp/stateful`, the path
+   kagent uses), the canary route and policy were deleted, and mcp-conformance
+   changed as below.
+
+**Conformance.** There is no unscoped session any more, since the edge refuses
+it. mcp-conformance now (a) sends eight cases to `/mcp` with a valid token (one
+confirm retry before it reports). Five must return 404: no header, an unknown
+value, two values comma-joined, the wrong case, and the removed `concierge`
+value. Three two-line cases (valid then unknown, valid then empty, unknown then
+valid) must return 200 with exactly the first valid value's tool count, as read
+by Check A, and fewer tools than the union of the probed catalogs; (b) reads
+MCPServerRegistrations and MCPVirtualServers from the Kubernetes API and reports
+a registration that a probed virtual server declares tools for but that serves
+none in any probed catalog; and (c) reports a scoped profile that lists more
+tools than its virtual server declares, or whose virtual server does not exist.
+A backend that vanishes from one consumer's catalog but not the others is no
+longer caught by (b).
+
+**Rollback.** Revert the cutover PR: the old match-everything `/mcp` rule and
+the previous conformance checks come back together.
 
 ## TL;DR
 

@@ -366,7 +366,7 @@ the app itself. Nothing else in the cluster depended on any of it.
 - **claude-runner** — `kubernetes/apps/automation/claude-runner/`
 - **MCP gateway** — `kubernetes/apps/mcp-system/mcp-gateway/`
 - **MCP servers** — sibling directories under `kubernetes/apps/mcp-system/`
-- **litellm-mcp** — `kubernetes/apps/ai/litellm-mcp/` + `kubernetes/apps/mcp-system/litellm-mcp/` (read-mostly LiteLLM inspection, listed in the laptop virtual server and the unscoped catalog; see [LiteLLM MCP](litellm_mcp.md))
+- **litellm-mcp** — `kubernetes/apps/ai/litellm-mcp/` + `kubernetes/apps/mcp-system/litellm-mcp/` (read-mostly LiteLLM inspection, listed in the laptop virtual server; see [LiteLLM MCP](litellm_mcp.md))
 
 **Removed 2026-07-06** (no longer exist, no path to reference):
 `kubernetes/apps/ai/langgraph-agents/`, `kubernetes/apps/ai/sync-receiver/`,

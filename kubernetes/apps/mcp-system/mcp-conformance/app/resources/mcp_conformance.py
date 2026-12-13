@@ -14,15 +14,25 @@ Four check types:
 
   Check A -- catalog scan (one tools/list per consumer profile). The prefix-presence sub-check (did a whole backend silently
     vanish from the served catalog -- the single-version
-    supportedProtocolVersions regression class, home-ops#15975/#16001) only
-    runs against the 'unscoped' profile, since it is the one profile with
-    no VirtualServer scoping -- every registered backend's prefix MUST
-    appear there. kagent/laptop/open-webui curate a subset, so an absent
-    prefix on those profiles is by design, not a finding. (A former
+    supportedProtocolVersions regression class, home-ops#15975/#16001) reads
+    the MCPServerRegistrations and MCPVirtualServers from the k8s API and
+    flags a registration that a probed virtual server declares tools for but
+    that serves none of them in ANY probed catalog. There is no unscoped
+    session any more: the edge refuses a request without a known
+    X-Mcp-Virtualserver (see the edge gate below), so the full aggregate is
+    not reachable to probe. The fail-open sub-check flags a scoped profile
+    that lists more tools than its virtual server declares. (A former
     schema-dialect sub-check -- flag any pre-2020-12 `$schema` because
     Claude Code dropped such tools, anthropics/claude-code#88882 -- was
     removed 2026-11-21: Claude Code 2.1.296 registers and calls draft-07
     tools, and the broker no longer strips the label.)
+
+  Edge gate -- the broker FAILS OPEN on a virtual server it does not know, so
+    the general route (mcp-gateway-internal) accepts /mcp only when
+    X-Mcp-Virtualserver exactly equals a live virtual server. This check sends
+    the cases in canary-tools.yaml (no header, unknown, comma-joined, two header
+    lines) with a valid token and requires HTTP 404 for each; anything else
+    means the gate is open or the route is down.
 
   Check B -- a real tools/call, one canary tool per backend (from
     canary-tools.yaml), against every consumer profile whose OWN live
@@ -113,6 +123,7 @@ is valid JSON (kept as *.yaml for human skimmability) so it parses with the
 stdlib json module -- no PyYAML dependency.
 """
 import calendar
+import http.client
 import json
 import os
 import re
@@ -130,7 +141,6 @@ CANARY_FILE = os.environ.get("CANARY_FILE", "/app/canary-tools.yaml")
 AGENT_NAME = "mcp-platform"
 HTTP_TIMEOUT = 15
 INIT_TIMEOUT = 20
-FULL_AGGREGATE_PROFILE = "unscoped"  # the one profile with no VS header
 PROTOCOL_VERSION = "2026-07-28"  # what Checks A-C negotiate
 STRICT_PROFILE = "laptop"  # Check D's profile: the broadest /mcp/stateful view
 STRICT_PROTOCOL_VERSION = "2025-06-18"  # Check D: a strict 2025-family SDK client
@@ -160,7 +170,6 @@ CONSUMER_LABELS = {
     "kagent": "the kagent agents",
     "laptop": "Claude Code on the laptop",
     "open-webui": "Open WebUI chats",
-    "unscoped": "any client using the general route with no virtual server",
 }
 
 
@@ -378,41 +387,229 @@ def call_tool_result(token, path, vs_header, session_id, tool, args, protocol_ve
 # --------------------------------------------------------------------------
 # Check A -- prefix-presence (full-aggregate profile only).
 # --------------------------------------------------------------------------
-def vanished_backends(tools, backends):
-    """Backends with no tool at all in the full-aggregate catalog."""
-    live_names = [t.get("name", "") for t in tools]
-    return [b for b in backends if not any(n.startswith(b["prefix"]) for n in live_names)]
+def vs_tool_names(vs):
+    """Declared tool names of one MCPVirtualServer object (strings or {name: ...})."""
+    return [t if isinstance(t, str) else (t or {}).get("name", "")
+            for t in (vs.get("spec") or {}).get("tools") or []]
 
 
-def virtualserver_fail_open_findings(tool_counts, profiles):
+def read_registry():
+    """(registrations, declared, error) from the k8s API. registrations: list of
+    {registration, prefix}; declared: 'namespace/name' -> declared tool names."""
+    try:
+        regs = k8s_get("/apis/mcp.kuadrant.io/v1/namespaces/mcp-system/mcpserverregistrations")
+        vss = k8s_get("/apis/mcp.kuadrant.io/v1/namespaces/mcp-system/mcpvirtualservers")
+    except Exception as e:
+        return None, None, repr(e)
+    registrations = [{"registration": r["metadata"]["name"], "prefix": (r.get("spec") or {}).get("prefix", "")}
+                     for r in regs.get("items", []) if (r.get("spec") or {}).get("prefix")]
+    declared = {"%s/%s" % (v["metadata"].get("namespace", "mcp-system"), v["metadata"]["name"]): vs_tool_names(v)
+                for v in vss.get("items", [])}
+    return registrations, declared, None
+
+
+def owning_prefix(name, prefixes):
+    """The longest registration prefix a tool name starts with (health_rw_ beats health_)."""
+    best = ""
+    for p in prefixes:
+        if name.startswith(p) and len(p) > len(best):
+            best = p
+    return best
+
+
+def vanished_backends(live_names, registrations, declared_names):
+    """Registrations a probed virtual server declares tools for, but none of whose
+    tools appear in any probed live catalog. A registration no probed virtual
+    server lists is unobservable and is skipped, not reported."""
+    prefixes = [r["prefix"] for r in registrations]
+    live_owners = {owning_prefix(n, prefixes) for n in live_names}
+    declared_owners = {owning_prefix(n, prefixes) for n in declared_names}
+    return [r for r in registrations
+            if r["prefix"] in declared_owners and r["prefix"] not in live_owners]
+
+
+def virtualserver_fail_open_findings(tool_counts, profiles, declared):
     """The broker FAILS OPEN on a virtual server it doesn't know: an unknown
     X-Mcp-Virtualserver value (typo, VS not yet loaded, controller unable to
     write config) returns the full catalog instead of an error
-    (internal/broker/filtered_tools_handler.go applyVirtualServerFilter). A
-    scoped profile that lists as many tools as the unscoped profile is that
-    failure. Matters most for open-webui, whose scope is its read-only
-    boundary."""
-    full = tool_counts.get(FULL_AGGREGATE_PROFILE)
-    if not full:
+    (internal/broker/filtered_tools_handler.go applyVirtualServerFilter). The
+    edge allowlist keeps a client from sending an unlisted value, but a listed
+    virtual server the broker has not loaded still fails open. A scoped profile
+    that lists MORE tools than its virtual server declares (or whose virtual
+    server doesn't exist) is that failure. Matters most for open-webui, whose
+    scope is its read-only boundary. `declared` is None when the k8s read
+    failed; the check is then skipped (the registry read reports itself)."""
+    if declared is None:
         return []
     findings = []
     for p in profiles:
         vs = p.get("virtualserver")
         n = tool_counts.get(p["name"])
-        if vs and n is not None and n >= full:
-            findings.append(
-                "%s IS SEEING THE WHOLE TOOL CATALOG\n"
-                "  What's broken: the %s virtual server was not applied, so %s gets every "
-                "federated tool (%d), not its scoped set. The gateway falls back to the full "
-                "catalog when it doesn't know a virtual server.\n"
-                "  Likely cause: the MCPVirtualServer is missing or misnamed, or the controller "
-                "couldn't write the broker config.\n"
-                "  Where to look: kubectl -n mcp-system get mcpvirtualserver %s; "
-                "kubectl -n mcp-system logs deploy/mcp-gateway-controller | grep -i error"
-                % (consumer_label(p["name"]).upper(), vs, consumer_label(p["name"]), n,
-                   vs.split("/")[-1])
-            )
+        if not vs or n is None:
+            continue
+        if vs not in declared:
+            reason = "the %s virtual server does not exist" % vs
+        elif n > len(declared[vs]):
+            reason = "the %s virtual server declares only %d tools" % (vs, len(declared[vs]))
+        else:
+            continue
+        findings.append(
+            "%s IS SEEING MORE TOOLS THAN IT SHOULD\n"
+            "  What's broken: %s, so %s gets %d tools, not its scoped set. The gateway falls back "
+            "to the full catalog when it doesn't know a virtual server.\n"
+            "  Likely cause: the MCPVirtualServer is missing or misnamed, or the controller "
+            "couldn't write the broker config.\n"
+            "  Where to look: kubectl -n mcp-system get mcpvirtualserver %s; "
+            "kubectl -n mcp-system logs deploy/mcp-gateway-controller | grep -i error"
+            % (consumer_label(p["name"]).upper(), reason, consumer_label(p["name"]), n,
+               vs.split("/")[-1])
+        )
     return findings
+
+
+# --------------------------------------------------------------------------
+# Edge gate -- the general route must refuse every request whose
+# X-Mcp-Virtualserver is not exactly a known virtual server.
+# --------------------------------------------------------------------------
+def edge_probe(token, path, values):
+    """POST an MCP initialize to the edge with one X-Mcp-Virtualserver header LINE
+    per value (urllib can't repeat a header). Returns (status, error)."""
+    body = json.dumps({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                   "clientInfo": {"name": "mcp-conformance-probe", "version": "1.0"}},
+    }).encode()
+    conn = http.client.HTTPSConnection(BROKER_HOST, timeout=HTTP_TIMEOUT,
+                                       context=ssl.create_default_context())
+    try:
+        conn.putrequest("POST", path, skip_accept_encoding=True)
+        conn.putheader("Authorization", "Bearer %s" % token)
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Accept", "application/json, text/event-stream")
+        conn.putheader("Content-Length", str(len(body)))
+        for v in values:
+            conn.putheader("X-Mcp-Virtualserver", v)
+        conn.endheaders(body)
+        resp = conn.getresponse()
+        resp.read(1024)
+        return resp.status, None
+    except Exception as e:
+        return None, repr(e)
+    finally:
+        conn.close()
+
+
+def edge_probe_tools(token, path, values):
+    """Open a session and list tools with one X-Mcp-Virtualserver header LINE per
+    value (urllib can't repeat a header), as a client that sends two lines would.
+    Returns (status, tool_count, error); tool_count is None unless tools/list
+    answered. The session is closed before returning."""
+    ctx = ssl.create_default_context()
+
+    def post(payload, session_id=None, method="POST"):
+        body = json.dumps(payload).encode() if payload else b""
+        conn = http.client.HTTPSConnection(BROKER_HOST, timeout=INIT_TIMEOUT, context=ctx)
+        try:
+            conn.putrequest(method, path, skip_accept_encoding=True)
+            conn.putheader("Authorization", "Bearer %s" % token)
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Accept", "application/json, text/event-stream")
+            conn.putheader("Content-Length", str(len(body)))
+            if session_id:
+                conn.putheader("Mcp-Session-Id", session_id)
+            for v in values:
+                conn.putheader("X-Mcp-Virtualserver", v)
+            conn.endheaders(body)
+            resp = conn.getresponse()
+            raw = resp.read().decode(errors="replace")
+            return resp.status, {k.lower(): v for k, v in resp.getheaders()}, raw
+        finally:
+            conn.close()
+
+    session_id = None
+    try:
+        status, hdrs, _ = post({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                       "clientInfo": {"name": "mcp-conformance-probe", "version": "1.0"}}})
+        if status != 200:
+            return status, None, None
+        session_id = hdrs.get("mcp-session-id")
+        if not session_id:
+            return status, None, "initialize returned no Mcp-Session-Id header"
+        status, _, raw = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, session_id)
+        if status != 200:
+            return status, None, None
+        tools = ((_parse_jsonrpc(raw) or {}).get("result") or {}).get("tools")
+        return status, (len(tools) if tools is not None else None), None
+    except Exception as e:
+        return None, None, repr(e)
+    finally:
+        if session_id:
+            try:
+                post(None, session_id, method="DELETE")
+            except Exception as e:
+                log("WARN: edge probe session DELETE failed: %r" % e)
+
+
+def edge_gate_failures(token, gate, probe=edge_probe, vs_counts=None, floor=0,
+                       tools_probe=edge_probe_tools):
+    """Cases the edge did not handle as required, as (case, got). A case with
+    `expect_vs` must return 200 with exactly that virtual server's tool count
+    (from Check A, `vs_counts`) and fewer tools than the full catalog (`floor`,
+    the union of every probed catalog; 0 skips that bound); any other case must
+    return the gate's expect_status (404)."""
+    want = gate.get("expect_status", 404)
+    vs_counts = vs_counts or {}
+    failed = []
+    for case in gate.get("cases", []):
+        vs = case.get("expect_vs")
+        if vs:
+            status, count, err = tools_probe(token, gate["path"], case["values"])
+            if err is not None:
+                failed.append((case, "no response (%s)" % err))
+            elif status != 200:
+                failed.append((case, "HTTP %s" % status))
+            elif count is None:
+                failed.append((case, "HTTP 200 but no tool list"))
+            elif vs in vs_counts and count != vs_counts[vs]:
+                failed.append((case, "%d tools, expected %s's %d" % (count, vs, vs_counts[vs])))
+            elif floor and count >= floor:
+                failed.append((case, "%d tools, not fewer than the %d-tool catalog" % (count, floor)))
+            continue
+        status, err = probe(token, gate["path"], case["values"])
+        if status != want:
+            failed.append((case, "HTTP %s" % status if err is None else "no response (%s)" % err))
+    return failed
+
+
+def edge_gate_findings(token, gate, probe=edge_probe, sleep=time.sleep, vs_counts=None, floor=0,
+                       tools_probe=edge_probe_tools):
+    """Findings for edge-gate cases that fail twice (one confirm after
+    CONFIRM_DELAY_S, so an envoy blip during a rollout stays silent)."""
+    if not gate:
+        return []
+    failed = edge_gate_failures(token, gate, probe, vs_counts, floor, tools_probe)
+    if failed:
+        sleep(CONFIRM_DELAY_S)
+        names = {c["name"] for c, _ in failed}
+        gate_again = dict(gate, cases=[c for c in gate["cases"] if c["name"] in names])
+        failed = edge_gate_failures(token, gate_again, probe, vs_counts, floor, tools_probe)
+    for case, got in failed:
+        log("Edge gate [%s]: %s" % (case["name"], got))
+    if not failed:
+        return []
+    return [
+        "THE GATEWAY'S VIRTUAL-SERVER GATE IS NOT HOLDING\n"
+        "  What's broken: %d request(s) were not handled as required (%s). Unrefused, a client "
+        "that drops, mistypes or repeats its virtual-server header would get the whole tool catalog.\n"
+        "  Likely cause: the allowlist rules (or their header overwrite) were removed from the "
+        "mcp-gateway-internal HTTPRoute, another route now matches /mcp, or the edge gateway is unhealthy.\n"
+        "  Where to look: kubectl -n mcp-system get httproute mcp-gateway-internal -o yaml; "
+        "kubectl -n network get pods -l app.kubernetes.io/name=envoy"
+        % (len(failed),
+           "; ".join("%s: %s" % (c["name"], got) for c, got in failed))
+    ]
 
 
 def prefix_presence_findings(vanished):
@@ -888,8 +1085,9 @@ def main():
 
     findings = []
     call_failures = {}  # registration -> {tool, consumers, errors}; rendered once per backend
-    vanished = []  # backends absent from the full-aggregate catalog (Check A)
+    vanished = []  # registrations absent from every probed catalog (Check A)
     tool_counts = {}  # profile name -> live tools/list size (Check A)
+    live_names = set()  # every tool name seen in any probed catalog (Check A)
 
     for profile in profiles:
         session_id, tools, err = mcp_session(token, profile["path"], profile.get("virtualserver"))
@@ -910,15 +1108,29 @@ def main():
 
         log("Check A [%s]: session established, %d tools live" % (profile["name"], len(tools)))
         tool_counts[profile["name"]] = len(tools)
-        if profile["name"] == FULL_AGGREGATE_PROFILE:
-            vanished = vanished_backends(tools, backends)
-            findings += prefix_presence_findings(vanished)
+        live_names.update(t.get("name", "") for t in tools)
 
         profile["_session_id"] = session_id
         canary_call_findings(token, profile, tools, backends, call_failures)
         close_session(token, profile["path"], profile.get("virtualserver"), session_id)
 
-    findings += virtualserver_fail_open_findings(tool_counts, profiles)
+    registrations, declared, registry_err = read_registry()
+    if registry_err:
+        findings.append(
+            "Check A: could not read the MCPServerRegistrations/MCPVirtualServers via the k8s API: %s "
+            "(RBAC/connectivity issue in this checker, not a tool outage); the vanished-backend and "
+            "fail-open checks did not run" % registry_err)
+    else:
+        # Only profiles whose session opened: a failed one has no live tools to compare.
+        probed_declared = [n for p in profiles if p.get("virtualserver") and p["name"] in tool_counts
+                           for n in declared.get(p["virtualserver"], [])]
+        vanished = vanished_backends(live_names, registrations, probed_declared)
+        findings += prefix_presence_findings(vanished)
+    findings += virtualserver_fail_open_findings(tool_counts, profiles, declared)
+    vs_counts = {p["virtualserver"]: tool_counts[p["name"]] for p in profiles
+                 if p.get("virtualserver") and p["name"] in tool_counts}
+    findings += edge_gate_findings(token, manifest.get("edge_gate"), vs_counts=vs_counts,
+                                   floor=len(live_names))
     findings += render_call_failures(call_failures)
     findings += check_c_kagent_discovery_staleness(vanished)
     findings += check_d_strict_client(token, profiles, backends)

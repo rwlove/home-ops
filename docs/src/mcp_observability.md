@@ -215,9 +215,13 @@ Those belong in log lines, not metric labels.
 ## Why not Class C / fork upstream?
 
 The 2026-05-19 sweep checked `/metrics` on every third-party backend.
-All 9 returned 404. Three upstream repos (`jmtvms/tplink-omada-mcp`,
-`isokoliuk/mcp-searxng`, and an aplaceforallmystuff redirect) are gone
-from GitHub — only the published images remain on registries.
+All 9 returned 404. Two upstream repos (`isokoliuk/mcp-searxng` and an
+aplaceforallmystuff redirect) are gone from GitHub; only the published
+images remain on registries. A third, the Omada MCP published as
+`jmtvms/tplink-omada-mcp`, lives at `MiguelTVMS/tplink-omada-mcp`. Since
+2026-12-13 it runs as a carry-patch build from that source
+(`ghcr.io/rwlove/tplink-omada-mcp`, for an HTTP session leak, #17170), so
+adding `/metrics` there is now possible but not done.
 
 For the remaining live upstream repos (`grafana/mcp-grafana`,
 `pab1it0/prometheus-mcp-server`, `rohitg00/kubectl-mcp-server`,

@@ -492,21 +492,27 @@ def _bare_number(line: str) -> bool:
 
 def _column_wise(lines: list[str], i: int, headers: dict) -> bool:
     """Name line i is bare and its neighbours look like a column dump:
-    a bare name line above it (words, or words with digits such as
-    "Vitamin B12", holding no value; a trailing footnote code such as "01"
-    is ignored), or a bare number two lines below it."""
+    a bare name line above it (_bare_name_line), or a bare number two
+    lines below it."""
     after = lines[i + 2] if i + 2 < len(lines) else ""
     return ((i > 0 and (i - 1) not in headers and _bare_name_line(lines[i - 1]))
             or _bare_number(after))
 
 
 def _bare_name_line(line: str) -> bool:
-    """`line` is only a test name, perhaps with digits ("Vitamin B12") and a
-    trailing footnote code ("Folate 01"), and holds no value."""
-    name = re.sub(r"\s+0\d\s*$", "", line)
-    return (_BARE_WORDS.match(name) is not None
-            or (_BARE_NAME.match(name) is not None
-                and not any(_is_value(t) for t in row_tokens(name))))
+    """`line` is only a test name, perhaps with a trailing footnote code
+    ("Folate 01"). A denylist, so any name characters count ("Vitamin B12",
+    "Neutrophils %", "Iron & TIBC", "Lymphs [%]"): the line starts with a
+    letter, has no ":", and holds no value, range, date or units token
+    ("mg/dL"). Word and digit names ("BUN/Creatinine Ratio") always count."""
+    name = re.sub(r"\s+0\d\s*$", "", line).strip()
+    toks = row_tokens(name)
+    if _BARE_WORDS.match(name) is not None or (
+            _BARE_NAME.match(name) is not None and not any(_is_value(t) for t in toks)):
+        return True
+    return (name[:1].isalpha() and ":" not in name and bool(toks)
+            and not any(_is_value(t) or _RANGE_TOKEN.match(t) or _DATE_TOKEN.match(t)
+                        or (_units_like(t) and re.search(r"[A-Za-z]", t)) for t in toks))
 
 
 def _under_name_list(lines: list[str], k: int, headers: dict) -> bool:

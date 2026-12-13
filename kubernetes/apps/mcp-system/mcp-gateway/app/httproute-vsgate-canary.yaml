@@ -5,7 +5,7 @@
 # doesn't know: an absent, unknown or malformed `X-Mcp-Virtualserver` returns the
 # whole federated catalog. This route proves, off the production path, that the
 # edge can refuse those requests before they reach the broker: `/vsgate/mcp` is
-# accepted ONLY when the header exactly equals one of the four known virtual
+# accepted ONLY when the header exactly equals one of the three known virtual
 # servers; every other request matches no rule and gets 404. The path is
 # rewritten to the broker's `/mcp`, so a client behaves exactly as on the real
 # route. Nothing consumes this path; the cutover PR applies the same match set to
@@ -14,6 +14,10 @@
 #
 # One rule per value: Gateway API allows a ReplacePrefixMatch rewrite only on a
 # rule with exactly one PathPrefix match, so the values cannot share a rule.
+# Each rule also SETS the header to its own value. A request may carry the
+# header twice; Envoy routes it when one value matches, but the broker reads
+# the last value and serves the whole catalog when that one is unknown or
+# empty. Overwriting leaves the broker exactly one allowlisted value.
 #
 # `/vsgate/mcp` is outside the general route's `/mcp` prefix, so the routes never
 # overlap. securitypolicy-vsgate-canary.yaml gives it the same JWT validation
@@ -47,6 +51,11 @@ spec:
             path:
               type: ReplacePrefixMatch
               replacePrefixMatch: /mcp
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: X-Mcp-Virtualserver
+                value: mcp-system/kagent
         - type: ResponseHeaderModifier
           responseHeaderModifier:
             add:
@@ -69,6 +78,11 @@ spec:
             path:
               type: ReplacePrefixMatch
               replacePrefixMatch: /mcp
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: X-Mcp-Virtualserver
+                value: mcp-system/laptop
         - type: ResponseHeaderModifier
           responseHeaderModifier:
             add:
@@ -91,28 +105,11 @@ spec:
             path:
               type: ReplacePrefixMatch
               replacePrefixMatch: /mcp
-        - type: ResponseHeaderModifier
-          responseHeaderModifier:
-            add:
-              - name: strict-transport-security
-                value: max-age=31536000
-    - matches:
-        - path:
-            type: PathPrefix
-            value: /vsgate/mcp
-          headers:
-            - type: Exact
-              name: X-Mcp-Virtualserver
-              value: mcp-system/concierge
-      backendRefs:
-        - name: mcp-gateway-istio
-          port: 8080
-      filters:
-        - type: URLRewrite
-          urlRewrite:
-            path:
-              type: ReplacePrefixMatch
-              replacePrefixMatch: /mcp
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: X-Mcp-Virtualserver
+                value: mcp-system/openwebui
         - type: ResponseHeaderModifier
           responseHeaderModifier:
             add:

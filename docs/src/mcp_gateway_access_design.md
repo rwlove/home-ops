@@ -38,7 +38,48 @@ its hard constraints carry forward here unchanged.
 > as the unscoped one.
 
 Owner: home-ops
-Last updated: 2026-12-10
+Last updated: 2026-12-13
+
+## Edge virtual-server allowlist
+
+**Why.** The broker fails open on a virtual server it does not know: an absent,
+misspelled, not-yet-loaded or comma-joined `X-Mcp-Virtualserver` returns the whole
+federated catalog (`internal/broker/filtered_tools_handler.go`,
+`applyVirtualServerFilter`). A client that drops the header, or a typo in one,
+silently gets every tool. The mcp-conformance probe only *detects* this after the
+fact. The edge can refuse it before the request reaches the broker.
+
+**What.** The general route accepts `/mcp*` only when the header exactly equals
+one of the four live virtual servers: `mcp-system/kagent`, `mcp-system/laptop`,
+`mcp-system/openwebui` and `mcp-system/concierge` (the dedicated laptop
+`lovenet-concierge` client entry uses the last). Any other request, whether the
+header is absent, unknown or carries two values, matches no rule and gets
+**404**. `/openwebui/mcp` is unaffected: its route sets the header server-side.
+A new virtual server must be added to the route's match list in the same PR
+that creates it, or its clients get 404.
+
+Two side effects to know. A request with no matching header gets 404 whether or
+not it carries a valid token, so the `401` an unauthenticated client used to see
+now only appears when the header is valid. Header values are compared exactly,
+so a trailing space or different case is a 404, not a fall-through.
+
+**Rollout.** In two PRs so the behaviour is proven live before it can cut anyone
+off:
+
+1. *Canary (this change).* An additive HTTPRoute, `mcp-gateway-vsgate-canary`,
+   serves `https://mcp.${SECRET_DOMAIN}/vsgate/mcp`, rewrites the path to the
+   broker's `/mcp`, and carries the four-header match list. Its SecurityPolicy
+   (`mcp-gateway-vsgate-canary-jwt`) is a copy of `mcp-gateway-jwt`. No consumer
+   uses this path, so nothing changes for anyone. The cases to prove: each of the
+   four valid headers returns 200 with its expected tool count; no header, an
+   unknown value and a two-value header return 404.
+2. *Cutover.* The same match list moves onto `mcp-gateway-internal`, the canary
+   route and policy are deleted, and mcp-conformance changes to expect 404 for the
+   rejected cases and to read registrations and virtual servers from the
+   Kubernetes API instead of an unscoped broker session.
+
+**Rollback.** Revert the PR. The canary adds only new objects. The cutover
+restores the old match-everything `/mcp` rule when reverted.
 
 ## TL;DR
 

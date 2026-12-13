@@ -1,0 +1,73 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumnetworkpolicy_v2.json
+#
+# Same-namespace ingress DENY for the MCP gateway data path (broker + Istio
+# gateway pods). Closes the in-namespace bypass of the enforced edge.
+#
+# The hole: the baseline `allow-intra-namespace` CNP (selector {}) admits every
+# mcp-system pod to every other mcp-system pod. The ~45 pods in this namespace
+# can therefore dial the broker (mcp-gateway:8080 / 50051) and the Istio gateway
+# pod (mcp-gateway-istio:8080) directly, with NO bearer token. That skips both
+# the edge Envoy JWT SecurityPolicy and the edge X-Mcp-Virtualserver allowlist,
+# and the broker fails open on an absent/unknown virtual server (full catalog),
+# so a single compromised or confused pod in this namespace reaches every tool.
+# Proven 2026-12-13: an unauthenticated `initialize` from an unrelated
+# mcp-system pod to each Service returned HTTP 200.
+#
+# Why ingressDeny: Cilium deny always wins over allow, so this overrides the
+# `allow-intra-namespace` baseline without editing it (the baseline is shared
+# platform config owned elsewhere). Cross-namespace and host/remote-node ingress
+# are NOT touched: the `fromEndpoints` below only match mcp-system pods, so the
+# edge Envoy proxies (ns `network`), Prometheus (ns `observability`) and kubelet
+# probes (entity `host`) keep working under their existing allow rules.
+#
+# Each spec denies every mcp-system pod EXCEPT the legitimate client(s):
+# - broker (app.kubernetes.io/name=mcp-gateway): only the Istio gateway pods
+#   (label gateway.networking.k8s.io/gateway-name=mcp-gateway) -- ext_proc gRPC
+#   :50051 and the routed MCP traffic :8080. The mcp-gateway-controller needs no
+#   ingress to the broker (it writes config via the Kubernetes API).
+# - Istio gateway pods: only the broker (app.kubernetes.io/name=mcp-gateway),
+#   which calls its own private host mcp-gateway-istio:8080 (helmrelease
+#   --mcp-gateway-private-host). Edge traffic arrives from ns `network` and is
+#   not an mcp-system endpoint, so it is unaffected.
+# The two NotIn expressions are AND-ed within one fromEndpoints entry, i.e.
+# "an mcp-system pod that is neither the broker nor the gateway" is denied. A
+# pod missing both labels also matches NotIn (Kubernetes label-selector
+# semantics), which is the intent.
+#
+# Not a default-deny trigger (ingressDeny only subtracts); additive to the
+# existing allows. Rollback: revert the PR that added this file (or delete the
+# CNP); Flux removes it and the baseline allow takes effect again.
+# See docs/src/mcp_gateway_access_design.md (Decision 1b, Stage 1).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: mcp-gateway-ingress-deny
+specs:
+  # Broker pod: deny all mcp-system sources except the Istio gateway pods.
+  - endpointSelector:
+      matchLabels:
+        app.kubernetes.io/name: mcp-gateway
+    ingressDeny:
+      - fromEndpoints:
+          - matchLabels:
+              io.kubernetes.pod.namespace: mcp-system
+            matchExpressions:
+              - key: gateway.networking.k8s.io/gateway-name
+                operator: NotIn
+                values:
+                  - mcp-gateway
+  # Istio gateway pods: deny all mcp-system sources except the broker.
+  - endpointSelector:
+      matchLabels:
+        gateway.networking.k8s.io/gateway-name: mcp-gateway
+        gateway.istio.io/managed: istio.io-gateway-controller
+    ingressDeny:
+      - fromEndpoints:
+          - matchLabels:
+              io.kubernetes.pod.namespace: mcp-system
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: NotIn
+                values:
+                  - mcp-gateway

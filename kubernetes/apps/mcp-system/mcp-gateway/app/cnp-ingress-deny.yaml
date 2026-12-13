@@ -22,18 +22,20 @@
 # probes (entity `host`) keep working under their existing allow rules.
 #
 # Each spec denies every mcp-system pod EXCEPT the legitimate client(s):
-# - broker (app.kubernetes.io/name=mcp-gateway): only the Istio gateway pods
+# - broker (app.kubernetes.io/name=mcp-gateway): the Istio gateway pods
 #   (label gateway.networking.k8s.io/gateway-name=mcp-gateway) -- ext_proc gRPC
-#   :50051 and the routed MCP traffic :8080. The mcp-gateway-controller needs no
-#   ingress to the broker (it writes config via the Kubernetes API).
-# - Istio gateway pods: only the broker (app.kubernetes.io/name=mcp-gateway),
-#   which calls its own private host mcp-gateway-istio:8080 (helmrelease
-#   --mcp-gateway-private-host). Edge traffic arrives from ns `network` and is
-#   not an mcp-system endpoint, so it is unaffected.
-# The two NotIn expressions are AND-ed within one fromEndpoints entry, i.e.
-# "an mcp-system pod that is neither the broker nor the gateway" is denied. A
-# pod missing both labels also matches NotIn (Kubernetes label-selector
-# semantics), which is the intent.
+#   :50051 and the routed MCP traffic :8080 -- and the mcp-gateway-controller,
+#   which polls the broker's :9090 every few minutes. (The first version of this
+#   policy blocked that poll; a 9-minute Hubble sample had missed it.)
+# - Istio gateway pods: the broker (app.kubernetes.io/name=mcp-gateway), which
+#   calls its own private host mcp-gateway-istio:8080 (helmrelease
+#   --mcp-gateway-private-host), and the controller, as trusted control plane.
+#   Edge traffic arrives from ns `network` and is not an mcp-system endpoint,
+#   so it is unaffected.
+# Expressions in one selector are AND-ed, so a source is denied only when it
+# matches none of the admitted labels. A pod missing a label matches NotIn
+# (Kubernetes label-selector semantics; confirmed live: an unlabelled source's
+# SYN is "Policy denied by denylist").
 #
 # Not a default-deny trigger (ingressDeny only subtracts); additive to the
 # existing allows. Rollback: revert the PR that added this file (or delete the
@@ -44,7 +46,8 @@ kind: CiliumNetworkPolicy
 metadata:
   name: mcp-gateway-ingress-deny
 specs:
-  # Broker pod: deny all mcp-system sources except the Istio gateway pods.
+  # Broker pod: deny all mcp-system sources except the Istio gateway pods and
+  # the controller.
   - endpointSelector:
       matchLabels:
         app.kubernetes.io/name: mcp-gateway
@@ -57,7 +60,12 @@ specs:
                 operator: NotIn
                 values:
                   - mcp-gateway
-  # Istio gateway pods: deny all mcp-system sources except the broker.
+              - key: app.kubernetes.io/name
+                operator: NotIn
+                values:
+                  - mcp-gateway-controller
+  # Istio gateway pods: deny all mcp-system sources except the broker and the
+  # controller.
   - endpointSelector:
       matchLabels:
         gateway.networking.k8s.io/gateway-name: mcp-gateway
@@ -71,3 +79,4 @@ specs:
                 operator: NotIn
                 values:
                   - mcp-gateway
+                  - mcp-gateway-controller

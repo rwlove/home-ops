@@ -202,8 +202,13 @@ it. Cilium deny beats allow, so it overrides the baseline without editing it:
 
 | Target | Only mcp-system source still admitted | Everything else in `mcp-system` |
 |---|---|---|
-| Broker (`app.kubernetes.io/name=mcp-gateway`) | the Istio gateway pods (`:8080`, ext_proc `:50051`) | denied |
-| Istio gateway pods | the broker (it dials its own private host `mcp-gateway-istio:8080`) | denied |
+| Broker (`app.kubernetes.io/name=mcp-gateway`) | the Istio gateway pods (`:8080`, ext_proc `:50051`) and `mcp-gateway-controller` (polls `:9090`) | denied |
+| Istio gateway pods | the broker (it dials its own private host `mcp-gateway-istio:8080`) and `mcp-gateway-controller` | denied |
+
+The controller exception was added after the first version went live: it
+blocked the controller's poll of the broker's `:9090` every few minutes, which
+the 9-minute Hubble sample taken before merge had missed. Sample at least an
+hour of flows before tightening this policy again.
 
 Other sources are untouched because the deny matches only mcp-system
 endpoints: the edge Envoy proxies (ns `network`), Prometheus

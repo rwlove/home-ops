@@ -186,6 +186,30 @@ Options, lowest-risk first:
   onto the enforced path. More blast radius (any client still on the bypass
   breaks at once) — stage behind 1a.
 
+### 1b-ns — same-namespace deny (`cnp-ingress-deny.yaml`)
+
+The cross-namespace bypass is closed (the `fromEntities: cluster` rule was
+removed 2026-10-02), but the baseline `allow-intra-namespace` CNP still lets
+**every pod in `mcp-system` reach the broker and the Istio gateway pod with no
+token**. An unauthenticated `initialize` from an unrelated `mcp-system` pod to
+both `mcp-gateway:8080` and `mcp-gateway-istio:8080` returned HTTP 200
+(2026-12-13). Because the broker fails open on an absent or unknown
+`X-Mcp-Virtualserver` (full catalog) and does not filter `tools/call`, that
+path skips the edge JWT and the edge header allowlist entirely.
+
+`mcp-gateway-ingress-deny` (a single CNP with two `ingressDeny` specs) removes
+it. Cilium deny beats allow, so it overrides the baseline without editing it:
+
+| Target | Only mcp-system source still admitted | Everything else in `mcp-system` |
+|---|---|---|
+| Broker (`app.kubernetes.io/name=mcp-gateway`) | the Istio gateway pods (`:8080`, ext_proc `:50051`) | denied |
+| Istio gateway pods | the broker (it dials its own private host `mcp-gateway-istio:8080`) | denied |
+
+Other sources are untouched because the deny matches only mcp-system
+endpoints: the edge Envoy proxies (ns `network`), Prometheus
+(`observability`) and kubelet probes (entity `host`) keep using their
+existing allow rules. Rollback is a revert of the PR; Flux removes the CNP.
+
 This is pure authentication: it proves *who* is calling, not *what* they may
 call. No Authorino, no wasm-shim, no dedicated gateway. It removes the
 largest hole and is a prerequisite for Decision 2 having any meaning.
@@ -302,7 +326,7 @@ domain.
 | Stage | Action | Risk | Rollback |
 |---|---|---|---|
 | 1 | Decision 1a — move `open-webui` onto `mcp.${SECRET_DOMAIN}` with a bearer token | Low | revert helmrelease TOOL_SERVER_CONNECTIONS |
-| 2 | Decision 1b — tighten broker/istio CNP to envoy-only ingress | Medium (breaks any remaining bypass client) | revert CNP |
+| 2 | Decision 1b — tighten broker/istio CNP to envoy-only ingress (cross-namespace done 2026-10-02; same-namespace via `cnp-ingress-deny.yaml`) | Medium (breaks any remaining bypass client) | revert CNP |
 | 3 | kagent governance — `toolNames` tier check + live-vs-Git audit | Low | drop the check |
 | 4 | *(only if a real need appears)* Decision 2 on a **dedicated** Istio Gateway, ZOT-preloaded digest-pinned wasm, per-client identities | **High — prior outage** | Flux prune; keep policy off `mcp`/`mcps` at all times |
 

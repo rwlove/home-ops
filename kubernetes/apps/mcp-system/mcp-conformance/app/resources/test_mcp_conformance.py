@@ -362,5 +362,42 @@ class EdgeGate(unittest.TestCase):
                              "a single known value would be ACCEPTED, not refused")
 
 
+class K8sGetRetry(unittest.TestCase):
+    """A throttled (429) or 5xx API read is retried; other errors are not."""
+
+    def _run(self, errors):
+        import io
+        import urllib.error
+        calls = []
+
+        def fake_urlopen(req, timeout=None, context=None):
+            calls.append(1)
+            if errors:
+                code = errors.pop(0)
+                raise urllib.error.HTTPError(req.full_url, code, "x", {"Retry-After": "1"}, None)
+            return io.BytesIO(b'{"items": []}')
+
+        with mock.patch("builtins.open", mock.mock_open(read_data="tok")), \
+                mock.patch.object(m.ssl, "create_default_context"), \
+                mock.patch.object(m.urllib.request, "urlopen", side_effect=fake_urlopen), \
+                mock.patch.object(m.time, "sleep") as sleep:
+            return m.k8s_get("/x"), len(calls), sleep
+
+    def test_429_then_success(self):
+        got, n, sleep = self._run([429])
+        self.assertEqual((got, n), ({"items": []}, 2))
+        sleep.assert_called_once_with(1.0)
+
+    def test_gives_up_after_retries(self):
+        import urllib.error
+        with self.assertRaises(urllib.error.HTTPError):
+            self._run([429, 503, 429])
+
+    def test_403_is_not_retried(self):
+        import urllib.error
+        with self.assertRaises(urllib.error.HTTPError):
+            self._run([403])
+
+
 if __name__ == "__main__":
     unittest.main()

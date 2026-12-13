@@ -828,7 +828,14 @@ def check_d_strict_client(token, profiles, backends):
 # live MCPVirtualServer declared tool count. Pure k8s-API read, no HTTP to
 # the broker -- this class lives one layer above it.
 # --------------------------------------------------------------------------
+K8S_RETRIES = 3          # attempts for a throttled or 5xx API read
+K8S_RETRY_MAX_WAIT = 5   # seconds; caps the server's Retry-After
+
+
 def k8s_get(path):
+    """GET a k8s API path. A 429 (API Priority and Fairness throttling) or 5xx is
+    retried, honouring Retry-After up to K8S_RETRY_MAX_WAIT: one throttled read
+    failed a whole run on 2026-12-13 although the run's container restart passed."""
     token_path = "/var/run/secrets/kubernetes.io/serviceaccount/token"
     ca_path = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
     with open(token_path) as f:
@@ -838,8 +845,18 @@ def k8s_get(path):
         "https://kubernetes.default.svc%s" % path,
         headers={"Authorization": "Bearer %s" % tok, "Accept": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=10, context=ctx) as r:
-        return json.loads(r.read().decode())
+    for attempt in range(1, K8S_RETRIES + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=10, context=ctx) as r:
+                return json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            if attempt == K8S_RETRIES or not (e.code == 429 or e.code >= 500):
+                raise
+            try:
+                wait = float(e.headers.get("Retry-After") or attempt)
+            except ValueError:
+                wait = attempt
+            time.sleep(min(max(wait, 0.5), K8S_RETRY_MAX_WAIT))
 
 
 def unsettled_nodes():

@@ -42,18 +42,18 @@ spec:
               # ignore the var. Flip to "true" only after verifying the list
               # loaded (the pod logs "restricted-name filter: ACTIVE").
               RESTRICTED_FILTER_REQUIRED: "false"
-              DATACLASS_APP_NAMES:
-                valueFrom:
-                  secretKeyRef:
-                    name: pr-mcp-restricted-names
-                    key: DATACLASS_APP_NAMES
-                    optional: true
             envFrom:
               # GITHUB_PR_TOKEN — the doers' scoped Contents+PullRequests-write
               # token (rwlove/home-ops only, NO merge). The agent never sees it;
               # only this service holds it.
               - secretRef:
                   name: pr-mcp-secret
+              # DATACLASS_APP_NAMES (the Secret's only key). envFrom rather than
+              # env.valueFrom because app-template's secretKeyRef schema has no
+              # `optional`; a missing Secret must not block pod start.
+              - secretRef:
+                  name: pr-mcp-restricted-names
+                  optional: true
             resources:
               requests:
                 cpu: 10m

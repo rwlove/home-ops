@@ -3057,12 +3057,25 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   in a row; once the count reaches <code>MAX_DEFERRED_RUNS</code> (default 3) the Job
   exits non-zero, so <code>CronJobLastRunFailed</code> fires. A run that reaches the
   model resets the count. Without <code>STATE_PATH</code> the count cannot carry over.</li>
+<li><strong>Transcription prompt.</strong> The model copies every string from the document
+  and never computes anything. It is told that a test name is the one
+  printed at the start of the result's own row, not a longer name from a
+  heading or comment elsewhere on the page; that footnote or site codes
+  (<code>01</code>) are never a flag; to copy word ranges (<code>Negative</code>,
+  <code>Negative/Trace</code>) and units (every digit) exactly as printed; never to
+  output a result with no printed value; and that the value is the current
+  result, never a number from a previous-result column. The prompt only steers the model:
+  <code>verify</code> below enforces all of it.</li>
 <li><strong>No fabrication.</strong> <code>verify</code> normalizes whitespace only, never characters.
   Every extracted value must sit in its own column of the test's OCR row:</li>
 <li>The row is the line that names the test. A test name that is the tail of a
     longer printed name (HDL inside NON HDL) does not match.</li>
-<li>The value is the first number after the name. A leading footnote code
-    such as <code>01</code> is skipped. A sign or dash between the name and the value
+<li>The value is the first number or qualitative word after the name, and
+    it must be one: a number (<code>95</code>, <code>-2.1</code>, <code>&lt;0.5</code>) or qualitative result
+    words (<code>Negative</code>, <code>Non Reactive</code>, <code>Yellow</code>, <code>Trace</code>). <code>Pending</code>, <code>TNP</code>,
+    <code>QNS</code> or <code>See Note</code> is never imported, nor is a qualitative value cut
+    short (<code>Not</code> with <code>Detected</code> put in the units). A leading footnote code such as
+    <code>01</code> is skipped only when a value follows it, and is never a flag. A sign or dash between the name and the value
     fails the match, so a dropped minus is never "fixed".</li>
 <li>A printed flag must sit right after the value and must equal the
     extracted flag. A flag that was extracted but is not printed there fails.</li>
@@ -3072,35 +3085,57 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
     trailing letter site code (<code>EN</code>) is allowed on any row.</li>
 <li>The extracted fields must each be one field. The reference range must be
     exactly one printed range (<code>70-99</code>, <code>65 - 99</code>, <code>&lt;1.0</code>, <code>&gt;=60</code>,
-    <code>&gt; OR = 60</code>, <code>Negative</code>, <code>Non Reactive</code>), and the units one token
-    (<code>mg/dL</code>, <code>mL/min/1.73</code>, <code>x10E3/uL</code>). A range with units or a flag folded
-    in, or units that are a number or a range, fail even when the row text
-    matches.</li>
+    <code>&gt; OR = 60</code>, <code>Negative</code>, <code>Non Reactive</code>, or qualitative words joined by
+    <code>/</code> such as <code>Negative/Trace</code>), and the units one token
+    (<code>mg/dL</code>, <code>mL/min/1.73</code>, <code>x10E3/uL</code>), or a ratio unit plus one lower-case
+    qualifier word as printed (<code>mg/g creat</code>). A range with units or a flag
+    folded in, or units that are a number, a range, a flag, a qualitative
+    result word (<code>Detected</code>, <code>Reactive</code>) or an interpretation word, fail
+    even when the row text matches.</li>
 <li>The table needs a header with a Result column (and Units or Reference).
     A layout with no Result column, such as an <code>In Range / Out Of Range</code>
     report, is rejected rather than parsed: no document in the current
     corpus uses one, so a parser for it could not be tested against real OCR.</li>
 <li>A row whose values OCR wrapped onto the next line may use that line only
     when the name line is bare (or holds only a footnote code), the next line
-    starts with a number, and the layout is not column-wise (a list of names
-    followed by a list of values). A preceding line is never used.</li>
+    starts with the value (a number or a qualitative word), and the layout is
+    not column-wise (a list of bare names, which may hold digits such as
+    <code>Vitamin B12</code> and footnote codes, followed by a list of values). A
+    preceding line is never used.</li>
 <li>A test name with no letters, or one that is a units string, fails.</li>
 <li><strong>Completeness.</strong> Every result row under a results header must be
-    extracted, including a row OCR wrapped onto two lines. A dropped row
-    rejects the whole document. A row is a test name (letters, digits
-    allowed: <code>25-OH Vitamin D</code>, <code>eGFR</code>, <code>BUN/Creatinine Ratio</code>), then a
+    extracted, including a row OCR wrapped onto two lines. A line that is
+    the rest of a row with no name (it starts with the value), or a value
+    line (a bare number, or a value then a range) in the block right under a
+    bare name line, must be the second line of an extracted wrapped row. So
+    when the names of a column dump are bare (letters, digits, punctuation
+    such as <code>,</code> <code>(</code> <code>/</code>, footnote codes), its value lines (bare or full
+    values, <code>&gt;</code>/<code>&lt;</code> ranges, flags) are not attributed to a name. Names that
+    hold other characters (<code>%</code>, <code>#</code>) are not detected this way. A dropped row rejects the whole document. A row is a test name (letters, digits
+    allowed: <code>25-OH Vitamin D</code>, <code>eGFR</code>, <code>BUN/Creatinine Ratio</code>, <code>CA 19-9</code>;
+    a qualitative word followed by more name words stays part of the name,
+    as in <code>Absolute Large Unstained Cells</code>), then a
     numeric or qualitative value (<code>Reactive</code>, <code>Positive</code>, <code>Not Detected</code>,
-    or a urinalysis colour/clarity word such as <code>Yellow</code>, <code>Amber</code>, <code>Clear</code>,
-    <code>Cloudy</code>, <code>Hazy</code>, <code>Turbid</code>), then only column tokens: flag, units, range
+    a urinalysis colour/clarity word such as <code>Yellow</code>, <code>Amber</code>, <code>Clear</code>,
+    <code>Cloudy</code>, <code>Hazy</code>, <code>Turbid</code>, or an amount word such as <code>Trace</code>, <code>Small</code>,
+    <code>Moderate</code>, <code>Large</code>, <code>Few</code>, <code>Rare</code>), after an optional footnote code,
+    then only column tokens: flag, units, range
     (including <code>Not Estab.</code>) and site code, in either order. A flag glued to
-    the value (<code>6.1*</code>) reads as value then flag. A numeric value needs at
+    the value (<code>6.1*</code>) reads as value then flag. The model is told to put that
+    flag in <code>flag</code> and to copy <code>Not Estab.</code> as printed; verify also accepts
+    <code>6.1*</code> left on the value (the star must be printed right after it) and a
+    null range on a row whose range column reads <code>Not Estab.</code>. A numeric value needs at
     least one column after it; a qualitative value needs none. Extra numbers
     after the value count only as a previous-result column, with its date,
     under a header that has one. Lines that only look like rows are not: an
     interpretation line whose value is a label (<code>Optimal: 70 - 99</code>) or whose
     "name" is only interpretation words (<code>Desirable &lt;200 mg/dL</code>,
-    <code>Borderline High 200-239</code>), a header fragment (<code>Result Negative</code>), the
-    low end of a spaced range, a line of ranges (an age table), a risk table
+    <code>Borderline High 200-239</code>), a header fragment with a non-numeric value
+    (<code>Result Negative</code>; <code>Result 5 mg/dL 0-10</code> is still a row), the
+    low end of a spaced range, a line of ranges (an age table, also with
+    spaced ranges such as <code>20 - 29 Years 10 - 20</code>, or a reference-interval
+    line: a label with two or more ranges, or a Ref, Reference, Interval or
+    Range label word), a risk table
     under a result (<code>2X Avg.Risk 9.6 7.1</code>), a line ending in a phone number
     (<code>800-555-0100</code>, <code>(800) 555-0100</code>, <code>Phone 800 555-0100</code>), and prose such
     as a page footer.</li>
@@ -3116,10 +3151,14 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   <code>Patient Name ... DOB</code> header plus the line of values under it. A line that
   starts with the name and carries <code>DOB:</code> also counts. The date must be a whole
   token (<code>1/2/80</code> does not match inside <code>11/2/80</code>). Text after a role label
-  (guarantor, subscriber, insured, responsible party, policy holder, account
-  holder, owner, client, member, bill to, parent/guardian, mother/father,
-  spouse, emergency contact, ordering/referring physician, provider) is never
-  part of a patient block. A Patient, Pt (<code>Pt Name</code>, <code>Pt:</code>) or Name label that
+  (guarantor, subscriber, insured, responsible party, policy holder,
+  parent/guardian, spouse, emergency contact, ordering/referring physician,
+  provider, account holder, owner, bill to, mother, father; and member or
+  client only followed by <code>Name</code> or a colon) is never part of a patient
+  block, so <code>Member ID: 123</code> or <code>Client #</code> on the patient's own line does not
+  count as a role. <code>PT Name</code> / <code>Pt. Name</code> counts as a patient label in any
+  case, and <code>PT:</code> when a word other than <code>INR</code> follows (<code>PT: 11.2 sec</code>,
+  <code>PT 11.2</code> and <code>PT:INR</code> are the prothrombin time test). A Patient, PT or Name label that
   names somebody else, or a different full date within 20 characters after a
   DOB label (<code>DOB/Age: 05/06/1990 (36)</code>), rejects the document. So a document
   that names the patient only as guarantor, account holder or pet owner does
@@ -3129,9 +3168,12 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   <strong>needs-manual</strong>. The word counts only where a status is printed: alone at a
   line start, as a stamp at a line end, before "report" or "result", after
   "status" (<code>Specimen Status: Incomplete</code>, <code>Status: In Progress</code>), in "has
-  been corrected" / "were corrected", or "previously reported". A result
-  that reads <code>Pending</code> (last on its line, or in a column after a wide gap)
-  counts too. Test names that contain the word (PARTIAL THROMBOPLASTIN TIME,
+  been corrected" / "was corrected" / "were corrected", "report/result is
+  corrected" or "amended", or "previously reported". A result that reads
+  <code>Pending</code>, in a column (after a wide gap) or as a row under a results
+  header (<code>Hemoglobin A1c Pending</code>, also with a footnote code after it),
+  counts too. Prose such as "results
+  pending", "claim is pending" or "is corrected for albumin" does not. Test names that contain the word (PARTIAL THROMBOPLASTIN TIME,
   CALCIUM, CORRECTED, PARTIAL PRESSURE OF CO2) do not count.</li>
 <li><strong>Forms are never interpreted.</strong> Checkbox glyphs, <code>[ ]</code> / <code>[x]</code> boxes, or a
   run of yes/no options mark the document as a form. A form's OCR lists every

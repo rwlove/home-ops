@@ -59,11 +59,15 @@ rules:
         resources: ["events"]
 
   # Authentication and authorization reviews (webhooks, proxies, kubectl auth
-  # checks): one create per request they gate.
+  # checks): one create per request they gate. Self-reviews
+  # (selfsubjectaccessreviews, selfsubjectrulesreviews: `kubectl auth can-i`,
+  # including --list recon) are not dropped and log at Metadata.
   - level: None
     resources:
       - group: "authentication.k8s.io"
+        resources: ["tokenreviews"]
       - group: "authorization.k8s.io"
+        resources: ["subjectaccessreviews", "localsubjectaccessreviews"]
 
   # Kubelet self-status updates.
   - level: None
@@ -149,6 +153,16 @@ rules:
     resources:
       - group: ""
         resources: ["secrets"]
+
+  # Interactive access into pods and nodes. kubectl exec, attach and
+  # port-forward connect over a websocket upgrade of a GET (the SPDY fallback
+  # is a POST), and node proxy reads are GETs too, so without this rule the
+  # read drop below swallows them. Metadata: who opened a shell where, not the
+  # stream.
+  - level: Metadata
+    resources:
+      - group: ""
+        resources: ["pods/exec", "pods/attach", "pods/portforward", "nodes/proxy"]
 
   # All other reads.
   - level: None

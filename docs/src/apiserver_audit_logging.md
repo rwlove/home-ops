@@ -40,7 +40,8 @@ live in the kubeadm config. Never hand-edit the manifest.
 Rules are first-match. In order:
 
 1. **Dropped (`None`):** health/version/metrics/OpenAPI URLs, leases, event
-   objects, authentication/authorization reviews, kubelet node and pod status
+   objects, token and subject access reviews (self-reviews such as
+   `kubectl auth can-i` still log), kubelet node and pod status
    updates, goldilocks' VPA rewrites, the flux substitution webhook's
    Kustomization patches, and service-account `update`/`patch` writes to
    the `/status` subresource of the listed controller-owned kinds (VPA,
@@ -49,17 +50,26 @@ Rules are first-match. In order:
    list keeps logging its status writes until it is added.
 2. **Secrets, every verb, `Metadata`:** who read or changed which secret,
    never its value.
-3. **Dropped:** all other reads (`get`, `list`, `watch`).
-4. **`RequestResponse`:** pod create/update, RBAC, CRD and namespace
+3. **Interactive access, `Metadata`:** `pods/exec`, `pods/attach`,
+   `pods/portforward` and `nodes/proxy`. kubectl opens exec, attach and
+   port-forward as a websocket GET, so without this rule step 4 drops them
+   (it did until 2026-12-13: only the POST-based SPDY exec was logged).
+4. **Dropped:** all other reads (`get`, `list`, `watch`).
+5. **`RequestResponse`:** pod create/update, RBAC, CRD and namespace
    lifecycle, `NetworkPolicy` / `CiliumNetworkPolicy` /
    `CiliumClusterwideNetworkPolicy` changes.
-5. **Everything else, `Metadata`:** every remaining mutation, including
+6. **Everything else, `Metadata`:** every remaining mutation, including
    workload scale/patch/delete.
 
 The first version logged every read and ran at ~127 MB/h per master
-(~3 GB/day). Replaying its last log through the current policy kept 7.6% of
-the bytes, roughly 10 MB/h on the busiest master. At that rate a 200 MB file
-rotates in about 20 hours, so a node keeps ~3 days locally; Loki keeps 30.
+(~3 GB/day). Dropping reads and the noisiest writers brought it to ~66 MB/h
+across all three masters. Dropping service-account status writes (2026-12-13)
+brought it to ~23 MB/h cluster-wide (Loki,
+`sum(bytes_over_time({app="kube-apiserver-audit"}[1h]))`), most of it on the
+VIP holder, which serves almost every request. At that rate a 200 MB file
+rotates in roughly 9 to 10 hours on the VIP holder and much more slowly on
+the others, so the live file plus 3 backups hold under 2 days on the busiest
+master; Loki keeps 30.
 
 ## Querying
 

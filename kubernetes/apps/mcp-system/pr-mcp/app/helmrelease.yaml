@@ -30,18 +30,30 @@ spec:
           app:
             image:
               repository: ghcr.io/rwlove/pr-mcp
-              tag: v0.2.0@sha256:f0595f64a561c1dec3d0c95412f651811e158fa8ac94c9a1dc54d13a3473b0c4
+              tag: v0.3.0
             env:
               PORT: "8090"
               HOST: "0.0.0.0"
               REPO: rwlove/home-ops
               BASE_BRANCH: main
+              # Restricted-name pre-post filter. Optional: unset => the
+              # filter is off and clean writes are untouched. Needs an image with
+              # the filter (pr-mcp >= the release carrying it); older images
+              # ignore the var. Flip to "true" only after verifying the list
+              # loaded (the pod logs "restricted-name filter: ACTIVE").
+              RESTRICTED_FILTER_REQUIRED: "false"
             envFrom:
               # GITHUB_PR_TOKEN — the doers' scoped Contents+PullRequests-write
               # token (rwlove/home-ops only, NO merge). The agent never sees it;
               # only this service holds it.
               - secretRef:
                   name: pr-mcp-secret
+              # DATACLASS_APP_NAMES (the Secret's only key). envFrom rather than
+              # env.valueFrom because app-template's secretKeyRef schema has no
+              # `optional`; a missing Secret must not block pod start.
+              - secretRef:
+                  name: pr-mcp-restricted-names
+                  optional: true
             resources:
               requests:
                 cpu: 10m

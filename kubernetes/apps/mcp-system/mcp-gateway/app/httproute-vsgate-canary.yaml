@@ -1,0 +1,72 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
+# CANARY for the edge virtual-server allowlist (docs/src/mcp_gateway_access_design.md,
+# "Edge virtual-server allowlist"). The broker FAILS OPEN on a virtual server it
+# doesn't know: an absent, unknown or malformed `X-Mcp-Virtualserver` returns the
+# whole federated catalog. This route proves, off the production path, that the
+# edge can refuse those requests before they reach the broker: `/vsgate/mcp` is
+# accepted ONLY when the header exactly equals one of the four known virtual
+# servers; every other request matches no rule and gets 404. The path is
+# rewritten to the broker's `/mcp`, so a client behaves exactly as on the real
+# route. Nothing consumes this path; the cutover PR applies the same match set to
+# `mcp-gateway-internal` and deletes this route. The match list must stay
+# identical to that route's.
+#
+# `/vsgate/mcp` is outside the general route's `/mcp` prefix, so the routes never
+# overlap. securitypolicy-vsgate-canary.yaml gives it the same JWT validation
+# as the real route; without its own policy it would not be login-gated the same way.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: mcp-gateway-vsgate-canary
+spec:
+  parentRefs:
+    - name: internal
+      namespace: network
+      sectionName: https
+  hostnames:
+    - mcp.${SECRET_DOMAIN}
+  rules:
+    - backendRefs:
+        - name: mcp-gateway-istio
+          port: 8080
+      matches:
+        - path:
+            type: PathPrefix
+            value: /vsgate/mcp
+          headers:
+            - type: Exact
+              name: X-Mcp-Virtualserver
+              value: mcp-system/kagent
+        - path:
+            type: PathPrefix
+            value: /vsgate/mcp
+          headers:
+            - type: Exact
+              name: X-Mcp-Virtualserver
+              value: mcp-system/laptop
+        - path:
+            type: PathPrefix
+            value: /vsgate/mcp
+          headers:
+            - type: Exact
+              name: X-Mcp-Virtualserver
+              value: mcp-system/openwebui
+        - path:
+            type: PathPrefix
+            value: /vsgate/mcp
+          headers:
+            - type: Exact
+              name: X-Mcp-Virtualserver
+              value: mcp-system/concierge
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /mcp
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            add:
+              - name: strict-transport-security
+                value: max-age=31536000

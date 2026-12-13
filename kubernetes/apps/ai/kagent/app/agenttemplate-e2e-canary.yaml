@@ -1,0 +1,42 @@
+---
+# TODO: apply schema
+# Side-effect-free canary for the kagent-e2e-watchdog dead-man's switch. It
+# binds ONE tool, the read-only k8s_get_available_api_resources the watchdog
+# asks for, and nothing else: no notify_notify_rob and no pr_propose_pr. The
+# watchdog used to probe the full ml-operator persona, and the model sometimes
+# ignored the "call one tool, notify no one" probe prompt, ran a whole health
+# sweep and emailed Rob an all-clear (2026-12-10 once, 2026-12-13 twice in one
+# probe). The stray-tool-call metric only saw that after the mail had gone. A
+# canary with no write tools cannot mail at all.
+#
+# It keeps what the probe is meant to prove: the same `strong` modelConfig
+# (controller -> Substrate -> litellm leg), the same kagent-tool-server
+# RemoteMCPServer (MCP-tool leg), and a promptTemplate render of a shared
+# fragment, so a broken kagent-prompt-fragments ConfigMap still fails it.
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: e2e-canary
+  namespace: ai
+spec:
+  description: >-
+    Health-check canary for the kagent-e2e-watchdog. Calls one read-only tool
+    on request. No notification or PR tools.
+  modelConfig:
+    name: strong
+  promptTemplate:
+    dataSources:
+      - name: kagent-prompt-fragments
+        alias: fragments
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: kagent-tool-server
+        tools:
+          - k8s_get_available_api_resources
+  systemPrompt: |
+    You are a health-check canary for the agent platform. When asked, call the
+    requested tool once and reply with exactly what the request says. You have
+    no other job: do not investigate, summarize, or propose anything.
+    {{include "fragments/data-classification.md"}}

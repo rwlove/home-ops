@@ -2,19 +2,21 @@
 """kagent fleet end-to-end dead-man's-switch exporter.
 
 Loops forever: every PROBE_INTERVAL seconds it runs the proven A2A probe
-against ONE canary kagent operator agent (ml-operator by default -- Green
-tier, read-only built-in tool, no destructive path). A PASS requires the
+against ONE canary kagent agent (e2e-canary by default -- a dedicated
+Agent whose template binds only PROBE_TOOL, a read-only built-in tool). A PASS requires the
 task to reach TASK_STATE_COMPLETED *and* carry a `function_call` artifact
 part for PROBE_TOOL, which proves the MCP-tool leg actually fired -- not
 just an LLM text reply. On a PASS it stamps
 kagent_e2e_last_success_timestamp_seconds with the current unix time.
 
-The canary runs the real ml-operator template, which also binds tools with
-side effects (notify_notify_rob, pr_propose_pr). A call to ANY tool other than
-PROBE_TOOL fails the cycle as `stray-tool-call` and bumps
-kagent_e2e_stray_tool_calls_total; it is not retried, since a retry would
-re-roll the side effect. (2026-12-10: one probe in ~330 emailed Robert an
-"API Resource Inventory Complete" summary via notify_notify_rob and still PASSed.)
+The canary used to be the full ml-operator persona, which also binds tools
+with side effects (notify_notify_rob, pr_propose_pr). The model sometimes
+ignored the probe prompt and mailed Robert (2026-12-10: an "API Resource
+Inventory Complete" summary; 2026-12-13: two all-clear health reports from one
+probe). The e2e-canary template binds no such tool, so that cannot recur. A
+call to ANY tool other than PROBE_TOOL still fails the cycle as
+`stray-tool-call` and bumps kagent_e2e_stray_tool_calls_total; it is not
+retried, in case CANARY_AGENT is ever pointed at an agent with side effects.
 
 Serves Prometheus metrics on :METRICS_PORT /metrics continuously. The
 companion PrometheusRule (KagentFleetE2EStale) pages when that timestamp
@@ -41,7 +43,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONTROLLER_URL = os.environ.get("CONTROLLER_URL", "http://kagent-controller.ai:8083")
 AGENT_NAMESPACE = os.environ.get("CANARY_AGENT_NAMESPACE", "ai")
-AGENT = os.environ.get("CANARY_AGENT", "ml-operator")
+AGENT = os.environ.get("CANARY_AGENT", "e2e-canary")
 PROBE_INTERVAL = int(os.environ.get("PROBE_INTERVAL_SECONDS", "1800"))
 METRICS_PORT = int(os.environ.get("METRICS_PORT", "9115"))
 REQUEST_TIMEOUT = int(os.environ.get("PROBE_TIMEOUT_SECONDS", "120"))

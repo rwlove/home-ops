@@ -17,9 +17,10 @@ Kuadrant mcp-gateway: `docs/src/kagent_mcp_gateway_migration.md`.
 | `app/ocirepository-crds.yaml` + `helmrelease-crds.yaml` | `kagent-crds` chart (CRDs) — installed first |
 | `app/ocirepository.yaml` + `helmrelease.yaml` | `kagent` controller chart (dependsOn crds) |
 | `app/values.yaml` | local-model config + guardrails (fed via `configMapGenerator`) |
-| `app/agent-*.yaml` (21) | the operator + concierge `Agent` CRDs |
+| `app/agent-*.yaml` (22) | the operator + concierge `Agent` CRDs, plus `agent-e2e-canary.yaml` (the watchdog's probe target) |
 | `app/agenttemplate-<op>-operator.yaml` (5) | full `AgentTemplate` per operator persona (ml, network, smart-home, storage, infra) — the one source of truth its standalone `Agent` references via `template.ref` |
 | `app/agenttemplate-<op>-operator-consult.yaml` (5) | read-only consult variant of each operator (same method text, no notify/PR tools) — the observability-operator's sub-agents |
+| `app/agenttemplate-e2e-canary.yaml` | the watchdog canary's template: one read-only tool, no notify/PR tools |
 | `app/resources/*.md` | prompt fragments, built into the `kagent-prompt-fragments` ConfigMap and pulled into prompts with `{{include}}` |
 | `app/modelconfig-litellm.yaml` / `modelconfig-vllm-spark.yaml` | `ModelConfig`s pointing at the local model router / Spark |
 | `app/remotemcpserver-mcp-gateway.yaml` | the **single** `RemoteMCPServer` every agent uses (tools federated through the gateway) |
@@ -107,10 +108,12 @@ fetch at runtime via tools. The canonical persona source is
 - **Dead-man's switches** (`prometheusrule.yaml`): `KagentFleetTaskActivityStale`
   (operator tool path), `KagentConciergeCronStale` (concierge-agent driver
   CronJobs, two consecutive misses), and `KagentFleetE2EStale` (watchdog).
-  The watchdog fails any probe in which the canary calls a tool besides
-  `k8s_get_available_api_resources` (`stray-tool-call`, counted in
-  `kagent_e2e_stray_tool_calls_total`), because the canary template also binds
-  `notify_notify_rob` and `pr_propose_pr`.
+  The watchdog probes the dedicated `e2e-canary` Agent, whose template binds
+  only `k8s_get_available_api_resources`: no notify or PR tool, so a probe
+  cannot email Rob (the old ml-operator canary did, 2026-12-10 and
+  2026-12-13). Its prompt includes a shared fragment, so it also proves the
+  fragment render. Any other tool call still fails the probe
+  (`stray-tool-call`, counted in `kagent_e2e_stray_tool_calls_total`).
 
 ## Verify before merge
 

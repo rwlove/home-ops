@@ -44,9 +44,9 @@ must demonstrably have touched **both**:
    non-zero in the raw response, or just trust a sensible reply).
 2. **The MCP-tool leg** — a real tool call and tool response (ask the
    agent to call a cheap, harmless tool it already has, e.g.
-   `k8s_get_available_api_resources` on ml-operator, homeops,
-   observability or network operator (it is the watchdog's canary tool,
-   so ml-operator must keep it), and
+   `k8s_get_available_api_resources` on e2e-canary, ml-operator, homeops,
+   observability or network operator (it is the watchdog's canary tool),
+   and
    confirm the response contains real tool output, not just the LLM's
    own text).
 
@@ -58,8 +58,11 @@ spot-check at least two independent Agents.
 
 ## Recipe
 
-Pick a cheap, read-only canary agent (`ml-operator` is a good
-default: Green tier, two built-in tools, no destructive path). Run
+Pick a cheap, read-only canary agent. `e2e-canary` is the default: it
+binds only `k8s_get_available_api_resources`, so a model that ignores
+the prompt cannot notify Rob or open a PR. Operator personas such as
+`ml-operator` also bind `notify_notify_rob`; probe them only when the
+change is specific to that persona. Run
 from a disposable, non-GitOps debug pod in the `ai` namespace —
 nothing here is itself a GitOps artifact, it's purely a live probe.
 
@@ -91,7 +94,7 @@ kubectl -n ai wait --for=condition=Ready pod/kagent-e2e-probe --timeout=60s
 kubectl -n ai exec kagent-e2e-probe -- python3 -c '
 import json, urllib.request
 
-AGENT = "ml-operator"
+AGENT = "e2e-canary"
 
 def invoke(msg_id):
     payload = {

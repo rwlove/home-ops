@@ -156,11 +156,12 @@ jobs:
       # as a use), so those stay warm. Only this job prunes: the `diff` job is
       # changed-only, often saves first, and would drop every chart it didn't
       # render. A failed or timed-out gc empties the store (next run is cold)
-      # rather than saving a half-pruned one.
+      # rather than saving a half-pruned one. gc ignores SIGTERM (it ran 17m
+      # past a plain `timeout 15m` on 2026-12-13), hence --kill-after.
       - name: Prune flate cache
         if: ${{ always() }}
         run: |
-          timeout 15m flate cache gc --max-age 1h --no-progress || {
+          timeout --kill-after=30s 10m flate cache gc --max-age 1h --no-progress || {
             echo "::warning::flate cache gc failed; dropping the store so a half-pruned cache isn't saved"
             rm -rf "${FLATE_CACHE_DIR:?}"
           }

@@ -23,21 +23,24 @@ waiting:
      named alert read broad logs and overflowed the model's context
      (2026-12-06), so the deterministic path comes first.
   5. Only STILL PRESENT items are mailed. CLEARED and unanswered ones are
-     recorded and stay silent; the next sweep covers a real problem.
-     PROBLEM items are re-checked the same way (problem_items, 2026-12-11:
-     "every issue raised should have been confirmed"). Those the agent already
-     judged persistent fail open: an unanswered one is still mailed, marked as
-     not re-confirmed. The mail is one flat list, with no section headers.
+     recorded and stay silent; the next sweep covers a real problem (fail
+     CLOSED, 2026-12-13: "don't force mails"). PROBLEM items are re-checked
+     the same way (problem_items, 2026-12-11), and an unanswered one is no
+     longer mailed as "not re-confirmed". The mail is one flat list, with no
+     section headers.
   6. Recurrence: an item flagged RECURRENCE_THRESHOLD times (default 3) without
-     being mailed, within RECURRENCE_DAYS (default 7), is mailed as a recurring
-     transient without waiting. A flap is a real problem
-     (feedback_alert_only_on_sustained_not_transient). Mailing resets the count.
+     being mailed, within RECURRENCE_DAYS (default 7), is a recurring item. It
+     is NOT a mail trigger by itself: it takes the same wait and re-check, and
+     only a STILL PRESENT verdict mails it, with an inline recurring marker. A
+     recurring item that cleared or was inconclusive is not mailed; the
+     recurrence is recorded (a `recurrence` event) and the count keeps
+     growing. Only a mailed outcome resets it.
 
 A PROBLEM bullet naming the same alert as a RECHECK item is dropped
 (drop_rechecked): the recheck decides whether that alert is mailed.
 
-Everything here fails toward the old behaviour: if memory-mcp is unreachable the
-recurrence count is unknown (treated as zero) and the recheck still runs.
+If memory-mcp is unreachable the recurrence count is unknown (treated as zero)
+and the recheck still runs.
 
 Keys: the agent's `[key]` when it matches _KEY_RE, otherwise a hash of the
 description with digits and punctuation removed (so "3 restarts" and
@@ -296,8 +299,10 @@ def prior_flags(history, key, run, days, now=None):
             continue
         if ev.get("key") != key or at < cutoff:
             continue
-        # Every mailed outcome resets the count: "present", "recurring", and
-        # "mailed" (a PROBLEM finding mailed unconfirmed, 2026-12-11).
+        # Every mailed outcome resets the count: "present", plus the legacy
+        # "recurring" (a pre-2026-12-13 recurring mail) and "mailed" (a PROBLEM
+        # finding mailed unconfirmed, retired 2026-12-13) in old history. The
+        # new "recurrence" event only records recurrence and does not reset.
         if ev.get("event") in ("present", "recurring", "mailed"):
             runs.clear()
         elif ev.get("event") == "flagged" and ev.get("run") != run:

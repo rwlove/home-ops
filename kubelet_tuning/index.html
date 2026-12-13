@@ -3031,7 +3031,7 @@ rebuild silently drops the tuning.</p>
 </tr>
 <tr>
 <td><code>seccompDefault</code></td>
-<td>true (git + ConfigMap; worker4 only so far)</td>
+<td>true (all nodes since 2026-12-13)</td>
 <td>Containers with no <code>seccompProfile</code> run under the runtime's default profile instead of unconfined (see <a href="#seccompdefault">seccompDefault</a>)</td>
 </tr>
 </tbody>
@@ -3137,8 +3137,9 @@ profile instead of unconfined. It is a GA kubelet setting, with no feature
 gate. It is in <code>init/clusterconfiguration.yaml</code> and in the live
 <code>kube-system/kubelet-config</code> ConfigMap (added 2026-12-13), so any node whose
 kubelet config is re-synced or upgraded (<code>kubelet-resync</code>,
-<code>kubeadm upgrade node</code>) picks it up. Rollout status: worker4 (canary,
-2026-12-13); every other node still runs without it.</p>
+<code>kubeadm upgrade node</code>) picks it up. Rolled out to every node on 2026-12-13
+(worker4 canary, then the rest with drains); <code>configz</code> reports <code>true</code> on all
+of them.</p>
 <p>What it does and does not change:</p>
 <ul>
 <li>Only containers <strong>created after</strong> the kubelet restarts get the profile. A
@@ -3301,9 +3302,39 @@ and the drain moves pods):</p>
 <li>Watch for 30 minutes: <code>kubectl get pods -A --field-selector spec.nodeName=&lt;node&gt;</code>
    for restarts, and <code>Operation not permitted</code> / <code>Function not implemented</code>
    in the container logs of the pods that landed there.</li>
-<li>Next: the remaining workers, one at a time, 15 minutes apart. Mon-hosting
-   and Longhorn-replica workers last, after the storage-operator signs off.
-   Masters last of all, one at a time.</li>
+<li>Next, the rest, one node at a time, each a drain, <code>kubelet-resync</code>,
+   uncordon. The 2026-12-13 rollout used this order (least to most
+   storage-bearing, the mon nodes last among the workers, masters last):
+   spark, worker4, worker7, worker6, worker5, worker1, worker2, worker3,
+   master3, master2, master1. Per node:</li>
+<li><strong>Promote CNPG primaries off the node first</strong>
+     (<code>kubectl cnpg promote &lt;cluster&gt; &lt;replica&gt; -n databases</code>, a ready
+     replica on another node). Every <code>-primary</code> PDB allows 0 disruptions,
+     so the drain otherwise hangs. Each switchover is a ~20s write pause
+     for that app. Never <code>--force</code> or <code>--disable-eviction</code>.</li>
+<li>Drain with <code>--ignore-daemonsets --delete-emptydir-data</code>. The Longhorn
+     instance-manager PDB holds the drain for a minute or two until the
+     node no longer has any volume's last replica (<code>node-drain-policy:
+     block-if-contains-last-replica</code>); that is expected. Rook sets <code>noout</code>
+     for the drained OSD's failure domain itself.</li>
+<li>Keep each node out under 10 minutes: Longhorn starts rebuilding
+     replicas after <code>replica-replenishment-wait-interval</code> (600s) and Rook
+     fails a mon over after 600s. Nodes were out 10s to 200s.</li>
+<li>Gate before the next node, not a timer: Ceph <code>HEALTH_OK</code>, all PGs
+     <code>active+clean</code>, 8/8 OSDs, mon quorum 3, no <code>noout</code>; every attached
+     Longhorn volume <code>healthy</code>; every CNPG cluster at its full instance
+     count; no cordoned nodes; nothing <code>Pending</code> for over 2 minutes; etcd
+     3/3. Gates went green 0 to 7 minutes after uncordon.</li>
+<li>Device-bound pods (Frigate's Coral, the Z-Wave and Zigbee sticks, the
+     SDR) are down while their node is out.</li>
+<li>Expect two transient side effects. On a GPU node, a pod scheduled in
+     the second after the kubelet restart can be rejected with
+     <code>UnexpectedAdmissionError</code> (the device plugin has not re-registered);
+     its controller replaces it, so delete the leftover. And after a drain,
+     a freshly uncordoned node can take a large share of the evicted pods
+     at once; on 2026-12-13 its image pulls stalled for ~5 minutes and
+     then recovered on their own. The Pending gate holds the next node
+     until it clears.</li>
 <li>Rollback: remove the line from the ConfigMap, <code>kubelet-resync</code> the node,
    and drain it again. Containers created while it was on keep the filter
    until restarted.</li>

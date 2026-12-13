@@ -132,10 +132,16 @@ class Recurrence(unittest.TestCase):
                 ev("k", "recurring", "r2", 20), ev("k", "flagged", "r3", 10)]
         self.assertEqual(recheck.prior_flags(hist, "k", "now", 7, NOW), 1)
 
-    def test_unconfirmed_mail_resets_count(self):
+    def test_legacy_mailed_event_resets_count(self):
         hist = [ev("k", "flagged", "r1", 30), ev("k", "flagged", "r2", 20),
                 ev("k", "mailed", "r2", 20), ev("k", "flagged", "r3", 10)]
         self.assertEqual(recheck.prior_flags(hist, "k", "now", 7, NOW), 1)
+
+    def test_recurrence_event_does_not_reset_count(self):
+        hist = [ev("k", "flagged", "r1", 30), ev("k", "flagged", "r2", 20),
+                ev("k", "recurrence", "r2", 20), ev("k", "cleared", "r2", 20),
+                ev("k", "flagged", "r3", 10)]
+        self.assertEqual(recheck.prior_flags(hist, "k", "now", 7, NOW), 3)
 
     def test_unknown_history_and_junk(self):
         self.assertIsNone(recheck.prior_flags(None, "k", "now", 7, NOW))
@@ -247,13 +253,26 @@ class Main(unittest.TestCase):
         self.assertEqual(len(events(store, "cleared")), 1)
         self.assertIn("TRIAGE_RESULT=cleared agent=test", logs)
 
-    def test_unanswered_problem_item_fails_open_with_marker(self):
+    def test_unanswered_problem_item_is_not_mailed(self):
+        # Fail closed (2026-12-13): a PROBLEM item the re-check could not
+        # answer waits for the next sweep; it is neither mailed nor recorded
+        # as mailed, so the recurrence history stays honest.
+        pkey = recheck.problem_items("PROBLEM:\n" + PROBLEM_ITEM)[0]["key"]
         _, mail, _, logs, _, store = run_main(["PROBLEM:\n" + PROBLEM_ITEM, "Let me look."])
-        body = mail.call_args[0][1]
-        self.assertIn("PVC 95% full", body)
-        self.assertIn("_(not re-confirmed after the 15-minute re-check)_", body)
-        self.assertEqual(len(events(store, "mailed")), 1)
-        self.assertIn("TRIAGE_RESULT=sent agent=test", logs)
+        mail.assert_not_called()
+        self.assertEqual(events(store, "mailed"), [])
+        self.assertEqual(events(store, "present"), [])
+        self.assertEqual([e["key"] for e in events(store, "inconclusive")], [pkey])
+        self.assertIn("recheck: 1 inconclusive item(s) not mailed — the next "
+                      "sweep covers a real problem", logs)
+        self.assertIn("TRIAGE_RESULT=cleared agent=test", logs)
+
+    def test_ungrounded_problem_recheck_reply_is_not_mailed(self):
+        with mock.patch.object(triage_run, "is_ungrounded", side_effect=[False, True]):
+            _, mail, _, _, _, store = run_main(
+                ["PROBLEM:\n" + PROBLEM_ITEM, "[x] STILL PRESENT"])
+        mail.assert_not_called()
+        self.assertEqual(len(events(store, "inconclusive")), 1)
 
     def test_problem_tag_stripped_when_recheck_off(self):
         one = ("PROBLEM: demo/app-a backups failed three runs in a row. Proposed "
@@ -263,9 +282,10 @@ class Main(unittest.TestCase):
         self.assertEqual(mail.call_args[0][1], one[len("PROBLEM: "):])
 
     def test_problem_still_sent_when_transient_clears(self):
+        pkey = recheck.problem_items("PROBLEM:\n" + PROBLEM_ITEM)[0]["key"]
         _, mail, _, _, slp, _ = run_main(
             ["PROBLEM:\n" + PROBLEM_ITEM + "\nRECHECK:\n" + TRANSIENT,
-             "[demo/deploy/app-b/rollout] CLEARED"])
+             "[%s] STILL PRESENT\n[demo/deploy/app-b/rollout] CLEARED" % pkey])
         slp.assert_called_once()
         body = mail.call_args[0][1]
         self.assertIn("PVC 95% full", body)
@@ -284,21 +304,90 @@ class Main(unittest.TestCase):
         mail.assert_not_called()
         self.assertEqual(len(events(store, "inconclusive")), 1)
 
-    def test_third_flag_mails_as_recurring_without_waiting(self):
-        k = "demo/deploy/app-b/rollout"
+    def _recurring_history(self, k):
         now = datetime.datetime.now(datetime.timezone.utc)
-        hist = [recheck.event(k, "flagged", "r1", now - datetime.timedelta(hours=12)),
-                recheck.event(k, "cleared", "r1", now - datetime.timedelta(hours=12)),
-                recheck.event(k, "flagged", "r2", now - datetime.timedelta(hours=6)),
-                recheck.event(k, "cleared", "r2", now - datetime.timedelta(hours=6))]
-        _, mail, calls, _, slp, store = run_main(["RECHECK:\n" + TRANSIENT],
-                                                 store=Store(hist))
-        slp.assert_not_called()
-        self.assertEqual(len(calls), 1)
+        return Store([
+            recheck.event(k, "flagged", "r1", now - datetime.timedelta(hours=12)),
+            recheck.event(k, "cleared", "r1", now - datetime.timedelta(hours=12)),
+            recheck.event(k, "flagged", "r2", now - datetime.timedelta(hours=6)),
+            recheck.event(k, "cleared", "r2", now - datetime.timedelta(hours=6))])
+
+    def test_recurring_present_is_rechecked_then_mailed_with_marker(self):
+        k = "demo/deploy/app-b/rollout"
+        _, mail, calls, _, slp, store = run_main(
+            ["RECHECK:\n" + TRANSIENT, "[%s] STILL PRESENT" % k],
+            store=self._recurring_history(k))
+        slp.assert_called_once_with(900)           # no bypass of the re-check
+        self.assertEqual(len(calls), 2)
         self.assertIn("_(recurring: flagged 3+ times in 7 days)_",
                       mail.call_args[0][1])
         self.assertNotIn("Recurring (", mail.call_args[0][1])
-        self.assertEqual(len(events(store, "recurring")), 1)
+        self.assertEqual(len(events(store, "recurrence")), 1)
+        self.assertEqual(len(events(store, "present")), 1)
+
+    def test_recurring_that_clears_is_not_mailed_but_recorded(self):
+        k = "demo/deploy/app-b/rollout"
+        _, mail, calls, logs, slp, store = run_main(
+            ["RECHECK:\n" + TRANSIENT, "[%s] CLEARED" % k],
+            store=self._recurring_history(k))
+        mail.assert_not_called()
+        slp.assert_called_once_with(900)
+        self.assertEqual(len(events(store, "recurrence")), 1)
+        # two seeded history events plus this run's
+        self.assertEqual(len(events(store, "cleared")), 3)
+        self.assertTrue(any("recurring=1" in m for m in logs))
+        # The count is not reset, so it keeps counting toward the next sweep.
+        hist = list(store.obs)
+        self.assertEqual(recheck.prior_flags(hist, k, "next-run", 7), 3)
+
+    def test_recurring_inconclusive_is_not_mailed(self):
+        k = "demo/deploy/app-b/rollout"
+        _, mail, _, logs, _, store = run_main(
+            ["RECHECK:\n" + TRANSIENT, "Let me look."],
+            store=self._recurring_history(k))
+        mail.assert_not_called()
+        self.assertEqual(len(events(store, "recurrence")), 1)
+        self.assertEqual(len(events(store, "inconclusive")), 1)
+        self.assertIn("recheck: 1 inconclusive item(s) not mailed — the next "
+                      "sweep covers a real problem", logs)
+
+    def test_recurring_problem_item_that_clears_is_not_mailed(self):
+        pkey = recheck.problem_items("PROBLEM:\n" + PROBLEM_ITEM)[0]["key"]
+        _, mail, _, _, slp, _ = run_main(
+            ["PROBLEM:\n" + PROBLEM_ITEM, "[%s] CLEARED" % pkey],
+            store=self._recurring_history(pkey))
+        mail.assert_not_called()
+        slp.assert_called_once()
+
+    def test_recurring_present_marks_only_the_recurring_line(self):
+        pkey = recheck.problem_items("PROBLEM:\n" + PROBLEM_ITEM)[0]["key"]
+        _, mail, _, _, _, _ = run_main(
+            ["PROBLEM:\n" + PROBLEM_ITEM + "\nRECHECK:\n" + TRANSIENT,
+             "[%s] STILL PRESENT\n[demo/deploy/app-b/rollout] STILL PRESENT" % pkey],
+            store=self._recurring_history(pkey))
+        lines = mail.call_args[0][1].splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn("_(recurring:", lines[0])
+        self.assertNotIn("recurring", lines[1])
+
+    def test_empty_after_gate_run_sends_nothing(self):
+        # A bare tag, no items: nothing attention-worthy, no mail, no recheck.
+        _, mail, calls, logs, slp, _ = run_main(["PROBLEM:"])
+        mail.assert_not_called()
+        slp.assert_not_called()
+        self.assertEqual(len(calls), 1)
+        self.assertIn("PROBLEM body empty after strip — nothing actionable; "
+                      "not notifying", logs)
+        self.assertIn("TRIAGE_RESULT=allclear agent=test", logs)
+
+    def test_empty_problem_body_with_items_log_is_accurate(self):
+        _, mail, _, logs, _, _ = run_main(
+            ["PROBLEM:\nRECHECK:\n" + TRANSIENT,
+             "[demo/deploy/app-b/rollout] CLEARED"])
+        mail.assert_not_called()
+        self.assertIn("PROBLEM body empty after strip; 1 RECHECK item(s) still "
+                      "go to re-check", logs)
+        self.assertFalse(any("roster-only" in m for m in logs))
 
     def test_store_down_still_rechecks(self):
         _, mail, calls, logs, _, _ = run_main(
@@ -377,8 +466,11 @@ class RecheckGatedBeforeWait(unittest.TestCase):
         self.assertIn("TRIAGE_RESULT=allclear agent=test", logs)
 
     def test_real_zero_routes_still_rechecked_and_mailed(self):
+        pkey = recheck.problem_items(
+            "PROBLEM:\n- worker7 BGP peer received 0 routes from the gateway.")[0]["key"]
         _, mail, calls, _, slp, _ = run_net(
-            "[bgp/worker7/routes] STILL PRESENT", worker7_routes=0.0)
+            "[bgp/worker7/routes] STILL PRESENT\n[%s] STILL PRESENT" % pkey,
+            worker7_routes=0.0)
         slp.assert_called_once_with(900)
         self.assertIn("[bgp/worker7/routes]", calls[1][0])
         self.assertNotIn("[cilium/flow-table]", calls[1][0])

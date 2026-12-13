@@ -48,9 +48,10 @@ Recheck (opt-in, resources/recheck.py): with RECHECK_DELAY_SECONDS set, the
 agent may put a possibly-transient item under RECHECK: instead of PROBLEM:.
 The runner records every item, PROBLEM findings included, in memory-mcp,
 waits, re-checks them (live HA state, live ALERTS, then the agent), and mails
-only the ones still present (or recurring) as one flat list. A PROBLEM finding
-nothing could re-check is still mailed, marked as not re-confirmed. The
-leading protocol tag never reaches the mail. RECHECK items the cilium
+only the ones still present as one flat list. Fail closed: an item nothing could
+re-check (inconclusive), PROBLEM-origin or not, is never mailed; the next sweep
+covers a real problem. Recurrence is marked on a mailed line, never a trigger.
+The leading protocol tag never reaches the mail. RECHECK items the cilium
 verifiers already disprove are dropped before the wait (gate_recheck_items),
 neither re-asked nor mailed.
 
@@ -597,12 +598,15 @@ def run_recheck(items, delay, per_call, since=None):
     """Record, wait, re-check, and return (mail, counts).
 
     mail is [(item, status)] for the items to mail, in input order: "present"
-    (still there after the wait), "recurring", or "unconfirmed" (a PROBLEM-origin
-    item nothing could re-check; it fails open). Cleared items, and unanswered
-    RECHECK-origin items, are not returned. Each item is answered by the first
-    deterministic source that knows (live HA state when HA_VERIFY is on, then
-    live ALERTS), and only the rest are re-asked. `since` is when the sweep
-    ran."""
+    (still there after the wait) or "recurring" (present, and flagged
+    RECHECK_RECUR_THRESHOLD+ times in RECHECK_RECUR_DAYS). Only a "present"
+    verdict is ever mailed: cleared items and items nothing could re-check
+    (inconclusive, either origin) are not returned, they fail CLOSED and the
+    next sweep covers a real problem (2026-12-13, Rob: no forced mail).
+    Recurrence alone never mails; a recurring item takes the same re-check as
+    any other. Each item is answered by the first deterministic source that
+    knows (live HA state when HA_VERIFY is on, then live ALERTS), and only the
+    rest are re-asked. `since` is when the sweep ran."""
     entity = recheck.entity_name(AGENT_NAME)
     run = recheck.run_id()
     threshold = int(os.environ.get("RECHECK_RECUR_THRESHOLD", "3"))
@@ -616,30 +620,30 @@ def run_recheck(items, delay, per_call, since=None):
         log("recheck: history unavailable — recurrence not counted this run")
 
     counts = {"cleared": 0, "present": 0, "recurring": 0, "inconclusive": 0}
-    recurring, pending = [], []
+    recurring_keys = set()
     for it in items:
         n = recheck.prior_flags(history, it["key"], run, days) or 0
         _record(entity, it["key"], "flagged", run)
         if n + 1 >= threshold:
-            recurring.append(it)
-        else:
-            pending.append(it)
-    for it in recurring:
-        _record(entity, it["key"], "recurring", run)
-    counts["recurring"] = len(recurring)
+            # Recorded, but not a mail trigger and not a count reset: only a
+            # mailed outcome resets, so a recurring item that clears keeps
+            # counting and is simply re-checked again next sweep.
+            recurring_keys.add(it["key"])
+            _record(entity, it["key"], "recurrence", run)
+    counts["recurring"] = len(recurring_keys)
 
     present = []
-    if pending:
+    if items:
         minutes = max(1, delay // 60)
         log("recheck: %d item(s) flagged possibly transient — re-checking in %ds"
-            % (len(pending), delay))
+            % (len(items), delay))
         time.sleep(delay)
         # HA entities are answered from live HA state, named alerts from live
         # ALERTS; only the rest are re-asked.
         verdicts, ask = {}, []
         query = _prom_query()
         n_ha = 0
-        for it in pending:
+        for it in items:
             v = _ha_verdict(it, since)
             if v:
                 n_ha += 1
@@ -667,48 +671,38 @@ def run_recheck(items, delay, per_call, since=None):
                     or is_ungrounded(turn)):
                 verdicts.update({it["key"]: None for it in ask})
                 log("recheck: no usable re-check reply (state=%s) — treating %d "
-                    "item(s) as inconclusive; the next sweep covers a real problem"
-                    % (state, len(ask)))
+                    "item(s) as inconclusive" % (state, len(ask)))
             else:
                 verdicts.update(recheck.parse_verdicts(text, ask))
-        for it in pending:
+        for it in items:
             v = verdicts.get(it["key"])
             kind = v or "inconclusive"
             counts[kind] += 1
             _record(entity, it["key"], kind, run)
             if v == "present":
                 present.append(it)
-            elif v is None and it.get("origin") == "problem":
-                # Fail open: the agent judged this persistent and nothing could
-                # contradict it. "mailed" resets the recurrence count.
-                present.append(dict(it, unconfirmed=True))
-                _record(entity, it["key"], "mailed", run)
+        if counts["inconclusive"]:
+            log("recheck: %d inconclusive item(s) not mailed — the next sweep "
+                "covers a real problem" % counts["inconclusive"])
 
-    status = {id(it): "recurring" for it in recurring}
-    status.update({it["key"]: ("unconfirmed" if it.get("unconfirmed") else "present")
-                   for it in present})
-    mail = []
-    for it in items:
-        st = status.get(id(it)) or status.get(it["key"])
-        if st:
-            mail.append((it, st))
+    mail = [(it, "recurring" if it["key"] in recurring_keys else "present")
+            for it in present]
     log("RECHECK_RESULT cleared=%(cleared)d present=%(present)d "
         "recurring=%(recurring)d inconclusive=%(inconclusive)d agent=" % counts
         + AGENT_NAME)
     return mail, counts
 
 
-def recheck_mail(mail, delay):
+def recheck_mail(mail):
     """The one flat mail list for run_recheck's output. PROBLEM-origin items
     were gated before the wait and keep their text; RECHECK-origin items are
-    gated now. Recurring and unconfirmed items carry an inline marker; there are
-    no section headers (2026-12-11, Rob)."""
+    gated now. A recurring item carries an inline marker; there are no
+    section headers (2026-12-11, Rob). Every item here was confirmed present
+    by the re-check: nothing is mailed unconfirmed (2026-12-13)."""
     threshold = int(os.environ.get("RECHECK_RECUR_THRESHOLD", "3"))
     days = int(os.environ.get("RECHECK_RECUR_DAYS", "7"))
     marker = {
         "recurring": "_(recurring: flagged %d+ times in %d days)_" % (threshold, days),
-        "unconfirmed": "_(not re-confirmed after the %d-minute re-check)_"
-                       % max(1, delay // 60),
     }
     out, transient = [], []
     for it, st in mail:
@@ -903,8 +897,12 @@ def main():
                 if is_empty_finding(body):
                     # Nothing but a roster under a bare tag → nothing actionable.
                     result = "allclear"
-                    log("roster-only under PROBLEM tag — nothing actionable after "
-                        "strip; not notifying")
+                    if items:
+                        log("PROBLEM body empty after strip; %d RECHECK item(s) "
+                            "still go to re-check" % len(items))
+                    else:
+                        log("PROBLEM body empty after strip — nothing "
+                            "actionable; not notifying")
                 else:
                     result = "sent"
                     if body != text:
@@ -937,7 +935,7 @@ def main():
     if rc_items:
         mail, counts = run_recheck(rc_items, recheck_delay, per_call,
                                    since=sweep_at)
-        mail_body = recheck_mail(mail, recheck_delay) if mail else None
+        mail_body = recheck_mail(mail) if mail else None
         if mail_body:
             result = "sent"
         elif counts["cleared"] or result == "sent":

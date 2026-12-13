@@ -245,21 +245,32 @@ is present; a recovered outage is cleared.
 Every `PROBLEM:` finding is re-checked too, not only `RECHECK:` items
 (2026-12-11: every mailed item must have been confirmed). The gated `PROBLEM:`
 body is split into one item per finding, and those go through the same wait,
-verdicts and recurrence. A cleared one is not mailed. One nothing could answer
-fails open: it is still mailed, marked `(not re-confirmed after the 15-minute
-re-check)`, because the agent judged it persistent. A `RECHECK:` item nothing
-answered stays silent, as before.
+verdicts and recurrence. A cleared one is not mailed. **Fail closed
+(2026-12-13, Rob: "don't force mails"):** one nothing could answer
+(`inconclusive`) is not mailed either, and is recorded as `inconclusive`, never
+`mailed`, so its recurrence history stays honest. The tradeoff: a real problem
+the re-check could not confirm now waits for the next sweep (6h at most)
+instead of mailing unconfirmed; Alertmanager remains the real-time path. The
+log says `recheck: N inconclusive item(s) not mailed`. The old
+`(not re-confirmed ...)` marker is gone. The same holds for `RECHECK:` items.
 
 The mail is one flat bullet list with no section headers and no protocol tag
 (`PROBLEM:` is for the gate, not the reader; it is stripped on every cron,
 recheck or not). A recurring item carries `(recurring: flagged N+ times in D
-days)`. Cleared items, and `RECHECK:` items the re-check did not answer
-(a task that did not complete, or a reply with zero tool calls), are recorded
-and stay silent; the next sweep covers a real problem. An item flagged
-`RECHECK_RECUR_THRESHOLD` times (default 3) within `RECHECK_RECUR_DAYS`
-(default 7) without being mailed is mailed as recurring, without waiting, and
-mailing resets its count. If memory-mcp is unreachable the recurrence count is
-skipped and the re-check still runs. The log carries
+days)`. Cleared and inconclusive items (a task that did not complete, or a
+reply with zero tool calls) are recorded and stay silent; the next sweep covers
+a real problem. Only a `STILL PRESENT` verdict mails. **Recurrence is not a mail
+trigger.** An item flagged `RECHECK_RECUR_THRESHOLD` times (default 3) within
+`RECHECK_RECUR_DAYS` (default 7) without being mailed takes the same wait and
+re-check as any other item. It is mailed only if the verdict is present, with
+the recurring marker. If it cleared or was inconclusive it is not mailed, a
+`recurrence` event is recorded, and the count keeps growing. Only a mailed
+outcome resets the count. A run with nothing attention-worthy (all clear, an
+empty PROBLEM body, every item cleared or inconclusive, a model/transport
+error, an overflow, a malformed or ungrounded reply) sends nothing: errors
+surface through `TRIAGE_RESULT=` and the `CronJobLastRunFailed` /
+`KagentTriage*` alerts, never mail. If memory-mcp is unreachable the
+recurrence count is skipped and the re-check still runs. The log carries
 `RECHECK_RESULT cleared= present= recurring= inconclusive=`, and a run that
 found items but mailed none ends `TRIAGE_RESULT=cleared`. A cron that turns this on
 needs `activeDeadlineSeconds` raised by the delay plus one re-check call

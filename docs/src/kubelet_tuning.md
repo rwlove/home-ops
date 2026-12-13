@@ -34,7 +34,7 @@ rebuild silently drops the tuning.
 | `systemReserved` / `kubeReserved` | 1Gi + 100m each | Keeps pod requests from claiming the OS's and kubelet's memory; allocatable is 2.4Gi lower per node |
 | `evictionHard.memory.available` | 500Mi (was 100Mi) | The kubelet evicts pods before the kernel OOM killer has to step in. Every signal is listed, because setting the map replaces the defaults |
 | `serverTLSBootstrap` | true | The :10250 serving certificate comes from the cluster CA and rotates (see [Serving certificates](#serving-certificates)) |
-| `seccompDefault` | true (in git; **not yet rolled out**) | Containers with no `seccompProfile` run under the runtime's default profile instead of unconfined (see [seccompDefault](#seccompdefault)) |
+| `seccompDefault` | true (git + ConfigMap; worker4 only so far) | Containers with no `seccompProfile` run under the runtime's default profile instead of unconfined (see [seccompDefault](#seccompdefault)) |
 
 master3 overrides the memory reservations (see
 [Control-plane override](#control-plane-override)).
@@ -154,8 +154,11 @@ openssl s_client -connect <node-ip>:10250 </dev/null 2>/dev/null \
 `seccompDefault: true` makes the kubelet give every container that has no
 `seccompProfile` (neither pod nor container level) the runtime's default
 profile instead of unconfined. It is a GA kubelet setting, with no feature
-gate. It is in `init/clusterconfiguration.yaml` and **has not been rolled out
-to the running cluster**.
+gate. It is in `init/clusterconfiguration.yaml` and in the live
+`kube-system/kubelet-config` ConfigMap (added 2026-12-13), so any node whose
+kubelet config is re-synced or upgraded (`kubelet-resync`,
+`kubeadm upgrade node`) picks it up. Rollout status: worker4 (canary,
+2026-12-13); every other node still runs without it.
 
 What it does and does not change:
 
@@ -166,9 +169,10 @@ What it does and does not change:
   `Unconfined`) are untouched.
 - Privileged containers: the kubelet still hands them the default profile,
   but CRI-O is expected to skip seccomp for a privileged container when
-  `privileged_seccomp_profile` is unset (it is unset on the nodes). This is
-  the documented CRI-O behavior but is **not yet confirmed here**; the canary
-  below checks it before the rest of the fleet.
+  `privileged_seccomp_profile` is unset (it is unset on the nodes).
+  Confirmed on the worker4 canary (2026-12-13): a recreated privileged
+  container (node-tuning) reads `Seccomp: 0`, a recreated ordinary one
+  (node-feature-discovery worker) reads `Seccomp: 2`.
 
 Audit of running pods on 2026-12-10 (1572 containers, init containers
 included):
@@ -228,9 +232,12 @@ and the drain moves pods):
 3. Confirm the kubelet took it:
    `kubectl get --raw /api/v1/nodes/<node>/proxy/configz | jq .kubeletconfig.seccompDefault`
    returns `true`.
-4. Force new containers on the canary: drain it (respecting PDBs), uncordon,
-   and let the pods come back. Do not touch storage daemons without the
-   storage-operator.
+4. Force new containers on the canary. Every worker runs a Ceph OSD, so a
+   drain evicts storage daemons and needs the storage-operator. The checks
+   in step 5 only need one new container of each kind, so deleting one
+   ordinary and one privileged DaemonSet pod on the node is enough (the
+   worker4 canary did this, no drain). The rest of the node's containers
+   pick the profile up as they restart.
 5. Canary checks, on the node, for one pod of each kind:
    - an ordinary unset-profile pod: `grep Seccomp: /proc/<pid>/status`
      reads `2` (filter);

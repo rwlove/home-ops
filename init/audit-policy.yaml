@@ -21,8 +21,9 @@
 # ~127 MB/h per master (~3 GB/day). Reads were 57% of the bytes; goldilocks'
 # VPA updates (20%), the flux substitution webhook's kustomization patches
 # (7%) and lease heartbeats (8%) were most of the rest. The None rules below
-# drop those, which takes it to roughly 10 MB/h per master. Rules are
-# first-match, so the None rules and the secrets rule come before the rest.
+# drop those, which takes it to roughly 10 MB/h per master. Service-account
+# status-subresource writes (controller reconcile noise) are dropped too. Rules
+# are first-match, so the None rules and the secrets rule come before the rest.
 
 apiVersion: audit.k8s.io/v1
 kind: Policy
@@ -84,6 +85,61 @@ rules:
     resources:
       - group: "kustomize.toolkit.fluxcd.io"
         resources: ["kustomizations"]
+
+  # Controller and operator status-subresource writes. Every reconcile loop
+  # rewrites .status on its own objects, and these were ~65% of the bytes in a
+  # 6h sample (vpa-recommender 29%, kustomize-controller 13%, longhorn 16%,
+  # helm-controller 3%). Limited to service accounts and to update/patch, so
+  # a human's `kubectl --subresource=status` edit and every spec or metadata
+  # write (which is a different request, not the /status subresource) still
+  # log. Resources are listed per group, not `*/status`, so a new CRD's status
+  # writes stay logged until someone adds it here. Core nodes/pods status are
+  # not listed: kubelets are dropped above and the SA writers are tiny.
+  - level: None
+    userGroups: ["system:serviceaccounts"]
+    verbs: ["update", "patch"]
+    resources:
+      - group: "apps"
+        resources: ["deployments/status", "replicasets/status"]
+      - group: "autoscaling"
+        resources: ["horizontalpodautoscalers/status"]
+      - group: "autoscaling.k8s.io"
+        resources: ["verticalpodautoscalers/status"]
+      - group: "batch"
+        resources: ["cronjobs/status", "jobs/status"]
+      - group: "policy"
+        resources: ["poddisruptionbudgets/status"]
+      - group: "kustomize.toolkit.fluxcd.io"
+        resources: ["kustomizations/status"]
+      - group: "helm.toolkit.fluxcd.io"
+        resources: ["helmreleases/status"]
+      - group: "source.toolkit.fluxcd.io"
+        resources: ["gitrepositories/status"]
+      - group: "fluxcd.controlplane.io"
+        resources: ["fluxinstances/status", "fluxreports/status"]
+      - group: "longhorn.io"
+        resources:
+          - "backuptargets/status"
+          - "backupvolumes/status"
+          - "engineimages/status"
+          - "engines/status"
+          - "instancemanagers/status"
+          - "nodes/status"
+          - "replicas/status"
+          - "volumeattachments/status"
+          - "volumes/status"
+      - group: "ceph.rook.io"
+        resources: ["cephclusters/status", "cephfilesystemsubvolumegroups/status"]
+      - group: "postgresql.cnpg.io"
+        resources: ["clusters/status"]
+      - group: "barmancloud.cnpg.io"
+        resources: ["objectstores/status"]
+      - group: "external-secrets.io"
+        resources: ["externalsecrets/status", "clustersecretstores/status"]
+      - group: "keda.sh"
+        resources: ["scaledobjects/status"]
+      - group: "actions.github.com"
+        resources: ["ephemeralrunners/status", "ephemeralrunnersets/status"]
 
   # ---- Secrets: every verb, Metadata only ----
 

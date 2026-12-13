@@ -42,7 +42,11 @@ Rules are first-match. In order:
 1. **Dropped (`None`):** health/version/metrics/OpenAPI URLs, leases, event
    objects, authentication/authorization reviews, kubelet node and pod status
    updates, goldilocks' VPA rewrites, the flux substitution webhook's
-   Kustomization patches.
+   Kustomization patches, and service-account `update`/`patch` writes to
+   the `/status` subresource of the listed controller-owned kinds (VPA,
+   Flux, Longhorn, Rook, CNPG, ExternalSecrets, KEDA, jobs, deployments).
+   A human's status edit and every spec write still log; a kind not in the
+   list keeps logging its status writes until it is added.
 2. **Secrets, every verb, `Metadata`:** who read or changed which secret,
    never its value.
 3. **Dropped:** all other reads (`get`, `list`, `watch`).

@@ -27,7 +27,9 @@ owned email send), not the generic triage harness.
 Gate (tags must lead a line, optionally behind light markdown):
   ALL CLEAR                                -> silent, nothing sent
   FYI: (and not ALL CLEAR)                 -> one themed HTML email of the
-                                              findings AFTER the tag only
+                                              findings AFTER the tag only,
+                                              minus no-action bullets
+  FYI: whose bullets ALL say no change     -> silent (allclear)
   anything else (untagged / malformed /
   a bare FYI: with no findings)            -> silent, logged, never emailed
 
@@ -90,6 +92,55 @@ def extract_digest(text):
         return ""
     body = _NARRATION.sub("", text[m.end():])
     return re.sub(r"\n{3,}", "\n\n", body).strip()
+
+
+# A finding bullet the agent itself says needs no change -- what the whole
+# 2026-12-14 digest was ("workaround X not yet retireable -> wait"). The prompt
+# forbids these too; this is the backstop. Narrow on purpose: only phrases that
+# negate the item, so a real finding is never dropped.
+_NO_ACTION = re.compile(
+    r"(?i)\bnot (?:yet )?retir(?:e|ea)?able\b"
+    r"|\bcondition (?:is )?not (?:yet )?met\b"
+    r"|\bno action (?:is )?(?:needed|required)\b"
+    r"|\bnothing to (?:do|change)\b"
+)
+_ITEM = re.compile(r"^[ \t]*[-*+][ \t]+")
+_HEADING = re.compile(r"^[ \t]*#")
+
+
+def drop_no_action(digest):
+    """Remove finding bullets (with their continuation lines) that state they
+    need no change, then any heading left with no bullets under it.
+    Returns (text, dropped_count, kept_count)."""
+    blocks = []  # [kind, [lines]]
+    for ln in digest.splitlines():
+        if _ITEM.match(ln):
+            blocks.append(["item", [ln]])
+        elif _HEADING.match(ln):
+            blocks.append(["head", [ln]])
+        elif ln.strip() and blocks and blocks[-1][0] == "item":
+            blocks[-1][1].append(ln)
+        else:
+            blocks.append(["text", [ln]])
+
+    dropped = 0
+    kept = []
+    for kind, lines in blocks:
+        if kind == "item" and _NO_ACTION.search(" ".join(lines)):
+            dropped += 1
+            continue
+        kept.append((kind, lines))
+
+    out = []
+    for i, (kind, lines) in enumerate(kept):
+        if kind == "head" and dropped:
+            rest = [k for k, _ in kept[i + 1:]]
+            nxt = rest.index("head") if "head" in rest else len(rest)
+            if "item" not in rest[:nxt]:
+                continue
+        out.extend(lines)
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+    return text, dropped, sum(1 for k, _ in kept if k == "item")
 
 
 def cap(text, limit=MAX_BODY):
@@ -157,6 +208,16 @@ def main():
         return 0
     log("digest %s (dropped %d chars of pre-tag/narration text)"
         % (a2a_client.fingerprint(digest), len(t) - len(digest)))
+
+    # Backstop for the prompt's "no non-findings" rule: drop bullets the agent
+    # itself says need no change. If that empties the digest, it was all clear.
+    digest, dropped, kept = drop_no_action(digest)
+    if dropped:
+        log("dropped %d no-action item(s), %d kept" % (dropped, kept))
+        if not kept:
+            log("only no-action items -- nothing sent")
+            log("HYGIENE_RESULT=allclear agent=%s" % AGENT_NAME)
+            return 0
 
     # English-only send-gate (shared english_gate; home-ops#15899). A mixed-language reply
     # can carry a valid FYI: tag yet a CJK body; that must never reach the mail sink. Treat

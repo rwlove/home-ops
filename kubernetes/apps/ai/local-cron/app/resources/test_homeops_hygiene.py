@@ -56,6 +56,30 @@ class ExtractDigest(unittest.TestCase):
         self.assertIn("x.yaml", d)
 
 
+class DropNoAction(unittest.TestCase):
+    def test_1214_all_items_are_no_action(self):
+        d = homeops_hygiene.extract_digest(REPLY_1214)
+        text, dropped, kept = homeops_hygiene.drop_no_action(d)
+        self.assertEqual((dropped, kept, text), (2, 0, ""))
+
+    def test_real_finding_kept_with_heading(self):
+        d = ("## Workarounds\n"
+             "- **a.yaml** -- workaround foo#1 not yet retireable -> wait\n"
+             "  still open upstream\n"
+             "## Schemas\n"
+             "- **b.yaml** -- dead schema URL -> point at the kubernetes-json-schema mirror\n")
+        text, dropped, kept = homeops_hygiene.drop_no_action(d)
+        self.assertEqual((dropped, kept), (1, 1))
+        self.assertNotIn("Workarounds", text)
+        self.assertNotIn("still open", text)
+        self.assertIn("## Schemas", text)
+        self.assertIn("b.yaml", text)
+
+    def test_retirable_candidate_kept(self):
+        d = "- **c.yaml** -- workaround bar#2 retirable: fix in v1.2, we pin v1.3 -> remove it"
+        self.assertEqual(homeops_hygiene.drop_no_action(d), (d, 0, 1))
+
+
 class Cap(unittest.TestCase):
     def test_cuts_on_line_boundary(self):
         body = "\n".join("- **f%02d.yaml** -- %s" % (i, "x" * 60) for i in range(80))
@@ -77,11 +101,13 @@ class Gate(unittest.TestCase):
         self.assertEqual(rc, 0)
         return notify
 
-    def test_1214_mails_findings_only(self):
-        notify = self._run(REPLY_1214)
+    def test_1214_all_no_action_is_silent(self):
+        self._run(REPLY_1214).assert_not_called()
+
+    def test_mails_findings_only(self):
+        notify = self._run(REPLY_1214 + "- **kubernetes/apps/x/app/helmrelease.yaml** -- dead schema URL -> fix it\n")
         body = notify.call_args[0][1]
-        self.assertTrue(body.startswith("- **kubernetes/apps/media/immich/"))
-        self.assertNotIn("Let me", body)
+        self.assertEqual(body, "- **kubernetes/apps/x/app/helmrelease.yaml** -- dead schema URL -> fix it")
 
     def test_allclear_silent(self):
         self._run("Let me check.\nALL CLEAR").assert_not_called()

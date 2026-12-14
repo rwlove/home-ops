@@ -1,0 +1,48 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
+# Per-consumer route for the kagent fleet (RemoteMCPServer mcp-gateway in ai)
+# (docs/src/mcp_gateway_access_design.md, "Per-consumer identities").
+# The client dials https://mcp.${SECRET_DOMAIN}/kagent/mcp/stateful. The
+# rewrite maps /kagent/mcp to the broker's /mcp and keeps the rest of the path,
+# so /stateful still reaches the broker's stateful endpoint. The route SETS
+# X-Mcp-Virtualserver: mcp-system/kagent, overwriting every value the client
+# sent (one or several lines), so the broker only ever sees this virtual
+# server. securitypolicy-kagent.yaml admits only the mcp-kagent Authelia client (and
+# mcp-conformance, the probe). /kagent/mcp is outside the general route's /mcp
+# prefix, so the two never overlap. ReplacePrefixMatch needs exactly one
+# PathPrefix match on the rule (API-server CEL rule, not caught offline).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: mcp-gateway-kagent
+spec:
+  parentRefs:
+    - name: internal
+      namespace: network
+      sectionName: https
+  hostnames:
+    - mcp.${SECRET_DOMAIN}
+  rules:
+    - backendRefs:
+        - name: mcp-gateway-istio
+          port: 8080
+      matches:
+        - path:
+            type: PathPrefix
+            value: /kagent/mcp
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /mcp
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: X-Mcp-Virtualserver
+                value: mcp-system/kagent
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            add:
+              - name: strict-transport-security
+                value: max-age=31536000

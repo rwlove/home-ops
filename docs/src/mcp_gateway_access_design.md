@@ -38,9 +38,14 @@ its hard constraints carry forward here unchanged.
 > [Edge virtual-server allowlist](#edge-virtual-server-allowlist)), and the
 > mcp-conformance canary flags any scoped profile that lists more tools than its
 > virtual server declares.
+>
+> **2026-12-14: per-consumer identities in progress.** The kagent fleet, the
+> laptop and mcp-conformance are getting their own Authelia clients and, for
+> the two consumers, their own routes that pin their virtual server, the same
+> shape as Open WebUI. See [Per-consumer identities](#per-consumer-identities).
 
 Owner: home-ops
-Last updated: 2026-12-13
+Last updated: 2026-12-14
 
 ## Edge virtual-server allowlist
 
@@ -120,6 +125,136 @@ longer caught by (b).
 
 **Rollback.** Revert the cutover PR: the old match-everything `/mcp` rule and
 the previous conformance checks come back together.
+
+## Per-consumer identities
+
+**Why.** Until this lands, the laptop, the kagent fleet and mcp-conformance all
+mint tokens from one Authelia client, `mcp-gateway`, so every token has
+`sub=mcp-gateway`. The general route admits that identity and lets the
+`X-Mcp-Virtualserver` header pick the virtual server. Anyone holding one
+consumer's token can send another consumer's header value and list that
+consumer's tools. Open WebUI already has its own client and route (see the
+banner above). This section gives the other consumers the same shape: the
+token decides the route, and the route decides the virtual server. The client
+has no header to choose.
+
+**What.** Each consumer gets its own Authelia client, HTTPRoute and
+SecurityPolicy:
+
+| Consumer | Authelia client (`sub`) | Dials | Route sets virtual server | Admitted `sub` |
+|---|---|---|---|---|
+| Open WebUI (live) | `mcp-openwebui` | `/openwebui/mcp` | `mcp-system/openwebui` | `mcp-openwebui`, `mcp-conformance` |
+| kagent fleet | `mcp-kagent` | `/kagent/mcp/stateful` | `mcp-system/kagent` | `mcp-kagent`, `mcp-conformance` |
+| Laptop Claude Code | `mcp-laptop` | `/laptop/mcp/stateful` | `mcp-system/laptop` | `mcp-laptop`, `mcp-conformance` |
+| mcp-conformance | `mcp-conformance` | each consumer route | (the route's) | n/a |
+
+Each route rewrites its prefix to the broker's `/mcp` and keeps the rest of the
+path, so `/kagent/mcp/stateful` reaches `/mcp/stateful`. Each route **sets**
+the header, which overwrites a spoofed value and every extra line. Each
+SecurityPolicy validates the same Authelia JWT as `mcp-gateway-jwt`
+(`aud=mcp-gateway`) and has `defaultAction: Deny` with one allow rule on `sub`.
+For a `client_credentials` token Authelia sets `sub` to the client ID
+(`Session.GetSubject` in Authelia 4.39 falls back to the client ID when there
+is no end user), so the client ID is the identity.
+
+**mcp-conformance is admitted on every consumer route.** The probe checks each
+consumer's catalog (Check A) and canary calls (Check B) through the path that
+consumer really dials. A conformance identity confined to its own virtual
+server would lose those per-consumer checks, and the probe is the standing
+proof that each virtual server still resolves its tools. This does not widen
+exposure: today conformance mints `sub=mcp-gateway` tokens from the shared
+client secret, and the general route lets that identity reach every virtual
+server, so admitting `mcp-conformance` on every route is the same union, not
+a wider one. The broker does not filter `tools/call` by virtual server anyway
+(see the limit below). Conformance holds a client secret, which can mint
+tokens at will, so a leaked `mcp-conformance-authelia` secret is equivalent to
+a leaked `mcp-gateway-authelia` secret today. Give the 1Password item the same
+access policy.
+
+This admission is a stage 2 measure only. Once stage 3 enforces `tools/call`
+per identity, `mcp-conformance` on every route would be the union of every
+consumer's tool set and would defeat that enforcement. Stage 3 must either key
+enforcement on the pair (`sub`, route or virtual server), or restrict
+conformance to `tools/list` plus its named canary calls. Re-evaluate the
+admission when enforcement lands.
+
+**A dedicated conformance virtual server is stage 3, not stage 2.** A canary
+virtual server with an out-of-set negative control proves something only once
+`tools/call` is enforced per identity. Today the broker would list the control
+as absent and still let the probe call it. Build it with the per-tool
+enforcement work, where the negative control becomes the regression test.
+
+**Limit, unchanged.** This binds an identity to a virtual server for
+`tools/list`. It does not stop a token from calling a tool outside its virtual
+server by name: the broker does not check the virtual server on `tools/call`.
+What stage 2 buys: one consumer's token no longer lists another consumer's
+catalog, each consumer can be revoked alone (delete its client) without
+touching the others, edge logs attribute requests by route, and per-tool
+enforcement later has distinct identities to key on.
+
+The listing isolation is not live when the new routes merge. Until a consumer
+flips, its new token still works on the general route, where it can send any
+allowlisted header value. Isolation takes effect per consumer, when that
+consumer's flip PR adds its `sub` to the general route's deny rule (step 5),
+and is complete at step 7.
+
+**Token lifespan.** The new clients reference the existing `mcp-gateway`
+custom lifespan (`access_token: 7d`) in
+`kubernetes/apps/auth/authelia/app/configmap.yaml`, so no Authelia config
+change in Git is needed. Authelia refuses to start when a client names a
+lifespan that does not exist, so a per-consumer lifespan must merge (and
+Authelia must roll out) **before** any client in 1Password references it.
+Editing that ConfigMap restarts Authelia through Reloader.
+
+**Rollout (make before break).** Each step is its own change and is verified
+before the next.
+
+1. Rob adds the three clients to the `authelia` 1Password item
+   (`OIDC_CLIENTS_YAML`) and creates 1Password items `mcp-kagent-authelia`,
+   `mcp-laptop-authelia` and `mcp-conformance-authelia` (fields `client_id`,
+   `client_secret`). The ExternalSecret refresh restarts Authelia once (two
+   replicas, rolling). Every OIDC login in the cluster depends on Authelia, so
+   do it off-peak and clear of the rotators at 23:30, 23:45 and 00:00 EST
+   (04:30, 04:45 and 05:00 UTC).
+2. This PR: the kagent and laptop routes and SecurityPolicies, and
+   `mcp-conformance` admitted on the Open WebUI route. Nothing dials the new
+   paths yet, and no token carries the new `sub` values, so nothing changes for
+   any consumer.
+3. Follow-up PR: the ExternalSecrets read the new 1Password items, so each
+   rotator mints from its own client. The secret names the consumers read stay
+   the same (`mcp-gateway-jwt-current` for the laptop, `kagent-mcp-gateway-jwt`
+   for kagent). This cannot land before step 1: the kagent Kustomization has
+   `wait: true`, so an ExternalSecret pointing at a missing item would hold it
+   NotReady.
+4. Fire each rotator once. Until the first flip, the general route still
+   admits every identity except `mcp-openwebui`, so a consumer on a new token
+   keeps working on its old URL. That is why `mcp-gateway-jwt` does not deny the new clients yet:
+   denying them there would cut kagent off between the token swap and the URL
+   change.
+5. Flip one consumer at a time to its own route: kagent's RemoteMCPServer URL,
+   then the laptop's `lovenet-gateway` URL, then mcp-conformance's profiles
+   and edge cases. Each flip PR also adds that consumer's `sub` to the
+   `deny-openwebui-client` rule in `securitypolicy.yaml`, and the proof
+   includes a 403 for that token on the general route. A flipped consumer has
+   already left `/mcp`, so the deny breaks nothing, and it closes the
+   cross-consumer window per consumer instead of all at once at step 7.
+   The conformance flip ports the edge-gate cases (two-line header overwrite,
+   foreign `sub` 403, wrong path 404) to the per-consumer routes. They must be
+   in place before step 7, because the general-route cases go away with it.
+6. After each flip, prove federation: the consumer's route returns its virtual
+   server's tool count, a foreign token gets 403 there, and kagent's
+   RemoteMCPServer and Agents report discovery and resolved refs.
+7. Remove the general route `mcp-gateway-internal` and `mcp-gateway-jwt`.
+   `/mcp` then matches no route on the edge and returns 404.
+8. Retire the `mcp-gateway` client and its 1Password item
+   `mcp-gateway-authelia` last.
+
+**Status (2026-12-14).** Step 2 in review. Steps 1 and 3 to 8 not started.
+
+**Rollback.** Before step 5, revert this PR: nothing uses the new routes. After
+a flip, revert that consumer's flip PR: its token still works on the general
+route until step 7. After step 7, revert the removal PR to restore the general
+route.
 
 ## TL;DR
 

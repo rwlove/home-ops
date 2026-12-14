@@ -1,0 +1,48 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
+# Per-consumer route for the laptop's Claude Code (lovenet-gateway entry)
+# (docs/src/mcp_gateway_access_design.md, "Per-consumer identities").
+# The client dials https://mcp.${SECRET_DOMAIN}/laptop/mcp/stateful. The
+# rewrite maps /laptop/mcp to the broker's /mcp and keeps the rest of the path,
+# so /stateful still reaches the broker's stateful endpoint. The route SETS
+# X-Mcp-Virtualserver: mcp-system/laptop, overwriting every value the client
+# sent (one or several lines), so the broker only ever sees this virtual
+# server. securitypolicy-laptop.yaml admits only the mcp-laptop Authelia client (and
+# mcp-conformance, the probe). /laptop/mcp is outside the general route's /mcp
+# prefix, so the two never overlap. ReplacePrefixMatch needs exactly one
+# PathPrefix match on the rule (API-server CEL rule, not caught offline).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: mcp-gateway-laptop
+spec:
+  parentRefs:
+    - name: internal
+      namespace: network
+      sectionName: https
+  hostnames:
+    - mcp.${SECRET_DOMAIN}
+  rules:
+    - backendRefs:
+        - name: mcp-gateway-istio
+          port: 8080
+      matches:
+        - path:
+            type: PathPrefix
+            value: /laptop/mcp
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /mcp
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: X-Mcp-Virtualserver
+                value: mcp-system/laptop
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            add:
+              - name: strict-transport-security
+                value: max-age=31536000

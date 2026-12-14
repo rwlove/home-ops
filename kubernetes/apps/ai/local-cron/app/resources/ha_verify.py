@@ -23,6 +23,13 @@ and the 2026-11-27 production email of the smart-home triage):
    down-claim chunk whose first-named entity is still unavailable/unknown,
    the model's own "since ..." and "(~Nh)" figures are removed and replaced
    with the duration computed from the entity's last_changed.
+   An HA restart resets last_changed on every entity, so a lamp dark for 36h
+   was "verified" as down 4h 52m on 2026-12-13 (HA restarted at 13:26 ET). The
+   outage start is now read from the recorder (GET /api/history/period, last
+   HISTORY_DAYS): the first bad-state row after the last normal state. Down
+   for the whole window reads "since before <window start>". If history can't
+   be read, last_changed is used as before. The model's figures are cut
+   cleanly: a "(since ...)" left empty goes too, never a stray "()".
 
 4. CONFABULATED DISMISSALS (2026-11-27). A real 03:13-07:39 ET Z-Wave outage
    on the foyer Christmas tree was written off as "seasonal device being taken
@@ -87,6 +94,7 @@ import datetime
 import json
 import os
 import re
+import urllib.parse
 import urllib.request
 from zoneinfo import ZoneInfo
 
@@ -97,6 +105,8 @@ BAD_STATES = ("unavailable", "unknown")
 # An entity down this long on a device that still reports is a leftover
 # (a removed NIC/disk, a retired child entity), not an outage.
 STALE_SECONDS = 86400
+# How far back the recorder is read for an outage's real start.
+HISTORY_DAYS = 7
 # A battery level at or above this is not "replace the battery".
 BATTERY_OK_PCT = 50
 _DEVICE_UP = "[verified: device still reporting"
@@ -183,6 +193,8 @@ _PAREN_DUR = re.compile(
     r"(?i)\s*\((?:~|about |approx\.? |roughly )?\s*\d+(?:\.\d+)?\+?\s*"
     r"(?:h|hrs?|hours?|d|days?|m|mins?|minutes?)\)"
 )
+# What _SINCE / _PAREN_DUR leave behind: "for ~29 hours (since <date>)" -> "()".
+_EMPTY_PAREN = re.compile(r"[ \t]*\([\s,;:]*\)")
 
 # One render returns facts for every entity the body names.
 _TEMPLATE = r"""
@@ -250,6 +262,43 @@ def _render(ids, timeout=15):
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
+def _fetch_history(ids, start, end, timeout=15):
+    """Recorder rows for `ids` between start and end, one list per entity
+    (oldest first), from GET /api/history/period."""
+    url = os.environ.get("HA_URL", "http://home-assistant.home:8123").rstrip("/")
+    query = urllib.parse.urlencode({
+        "filter_entity_id": ",".join(ids), "end_time": end.isoformat(),
+        "minimal_response": "", "no_attributes": "",
+        "significant_changes_only": ""})
+    req = urllib.request.Request(
+        url + "/api/history/period/" + urllib.parse.quote(start.isoformat())
+        + "?" + query,
+        headers={"Authorization": "Bearer " + os.environ["HA_TOKEN"]})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def _down_starts(history, window_start):
+    """{entity_id: (iso start, bounded)} for each entity's current bad-state
+    run: the first bad row after its last normal row. bounded=True when every
+    row in the window is bad, so the outage began before window_start."""
+    out = {}
+    for rows in history or []:
+        if not rows or not rows[0].get("entity_id"):
+            continue
+        start = None
+        for r in reversed(rows):
+            if r.get("state") not in BAD_STATES:
+                break
+            start = r.get("last_changed")
+        else:
+            out[rows[0]["entity_id"]] = (window_start.isoformat(), True)
+            continue
+        if start:
+            out[rows[0]["entity_id"]] = (start, False)
+    return out
+
+
 def _fmt_duration(seconds):
     seconds = max(0, int(seconds))
     days, rem = divmod(seconds, 86400)
@@ -262,16 +311,24 @@ def _fmt_duration(seconds):
     return "%dm" % mins
 
 
+def _down_start(fact):
+    """When the outage began: the recorder's answer when verify() could read
+    it, else last_changed (which an HA restart resets)."""
+    return datetime.datetime.fromisoformat(
+        fact.get("down_since") or fact["last_changed"])
+
+
 def _down_seconds(fact, now):
-    changed = datetime.datetime.fromisoformat(fact["last_changed"])
-    return (now - changed).total_seconds()
+    return (now - _down_start(fact)).total_seconds()
 
 
 def _verified_since(fact, now):
-    changed = datetime.datetime.fromisoformat(fact["last_changed"])
+    changed = _down_start(fact)
     local = changed.astimezone(TZ)
-    return "%s since %s ET (%s)" % (
-        fact["state"], local.strftime("%Y-%m-%d %H:%M"),
+    before = fact.get("down_bounded")
+    return "%s since %s%s ET (%s%s)" % (
+        fact["state"], "before " if before else "",
+        local.strftime("%Y-%m-%d %H:%M"), ">" if before else "",
         _fmt_duration((now - changed).total_seconds()))
 
 
@@ -360,7 +417,8 @@ def _check_chunk(chunk, facts, now):
                               "leftover (>=24h) on a device that still reports")
             first = known[0]
             if first["state"] in BAD_STATES:
-                stripped = _PAREN_DUR.sub("", _SINCE.sub("", work))
+                stripped = _EMPTY_PAREN.sub(
+                    "", _PAREN_DUR.sub("", _SINCE.sub("", work)))
                 tag = "[verified: %s %s]" % (first["id"],
                                              _verified_since(first, now))
                 lines = stripped.split("\n")
@@ -423,8 +481,10 @@ def recheck_verdict(text, since, render=None):
         return None
 
 
-def verify(body, log=None, render=None, now=None):
-    """Apply the HA backstops. On ANY failure the body is returned UNCHANGED."""
+def verify(body, log=None, render=None, now=None, history=None):
+    """Apply the HA backstops. On ANY failure the body is returned UNCHANGED.
+    `history(ids, start, end)` reads the recorder; it defaults to the live API
+    only when `render` does too."""
     try:
         ids = _lookup_ids(body)
         if ids:
@@ -432,11 +492,27 @@ def verify(body, log=None, render=None, now=None):
                 if not os.environ.get("HA_TOKEN"):
                     return body
                 render = _render
+                history = history or _fetch_history
             rows = render(ids)
         else:
             rows = []  # no entity to look up; the dismissal check is still local
         facts = {r["id"]: r for r in rows}
         now = now or datetime.datetime.now(datetime.timezone.utc)
+        down = sorted(e for e, f in facts.items()
+                      if f.get("exists") and f.get("state") in BAD_STATES)
+        if down and history:
+            window = now - datetime.timedelta(days=HISTORY_DAYS)
+            try:
+                starts = _down_starts(history(down, window, now), window)
+            except Exception as e:  # noqa: BLE001 -- fall back to last_changed
+                starts = {}
+                if log:
+                    log("ha-verify: recorder history unavailable (%s); "
+                        "durations from last_changed" % e)
+            for eid, (start, bounded) in starts.items():
+                if eid in facts:
+                    facts[eid]["down_since"] = start
+                    facts[eid]["down_bounded"] = bounded
         kept, changed = [], False
         for chunk in longhorn_verify._split_chunks(body):
             new, reason = _check_chunk(chunk, facts, now)

@@ -141,8 +141,10 @@ persona):
   each finding that names an entity_id against live HA state (one
   `POST /api/template`): it drops a battery claim when no device behind the
   entities has a working battery sensor, drops a "down" claim when every named
-  entity is up, and replaces the model's outage duration with one computed
-  from `last_changed`. It also strips dismissal reasoning ("seasonal",
+  entity is up, and replaces the model's outage duration with the real outage
+  start read from the recorder (`GET /api/history/period`, last 7 days;
+  `last_changed` only if history can't be read, since an HA restart resets
+  it). It also strips dismissal reasoning ("seasonal",
   "post-holiday", "taken down", "not a fault", "no action needed", "expected
   unavailable", "by design") from any finding that names an entity not on its
   known-noise allowlist (`_KNOWN_NOISE_*` in `ha_verify.py`, mirroring the

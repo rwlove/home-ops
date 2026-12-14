@@ -249,10 +249,12 @@ before the next.
 8. Retire the `mcp-gateway` client and its 1Password item
    `mcp-gateway-authelia` last.
 
-**Status (2026-12-14).** Step 1 done: the three clients exist and each mints
-a token with `sub` = its client ID. Step 2 merged (#17204). Step 3 in review:
-the ExternalSecrets read the new items, and mcp-conformance gets its own
-ExternalSecret (`mcp-conformance-authelia-client`). Steps 4 to 8 not started.
+**Status (2026-12-14).** Steps 1 to 4 done: the three clients exist, the new
+routes are live (#17204), each rotator mints from its own client (#17206), and
+both rotators were fired, so the laptop token has `sub=mcp-laptop` and the
+kagent token `sub=mcp-kagent`. Step 5 in progress: kagent's RemoteMCPServer
+dials `/kagent/mcp/stateful`; its general-route deny follows in a separate PR
+once kagent is verified on the new route. Steps 6 to 8 not started.
 
 **Rollback.** Before step 5, revert the step 2 PR: nothing uses the new routes.
 Step 3 reverts on its own: the old shared client still works everywhere. After

@@ -4,10 +4,12 @@
 # (mcp.${SECRET_DOMAIN}) exactly like every other gateway client (open-webui,
 # the laptop) — in-cluster direct-to-broker is closed by the access-design doc
 # (Decision 1b). Auth is an Authelia bearer (aud=mcp-gateway) minted by the
-# sibling rotator CronJob into the `kagent-mcp-gateway-jwt` secret; the gateway's
-# Envoy SecurityPolicy validates it. The X-Mcp-Virtualserver header scopes the
-# federated ~940-tool catalog down to the `kagent` MCPVirtualServer
-# (mcp-system/kagent) so controller discovery stays small.
+# sibling rotator CronJob into the `kagent-mcp-gateway-jwt` secret from kagent's
+# own Authelia client (sub=mcp-kagent). It dials kagent's own edge route,
+# /kagent/mcp (stage 2 of docs/src/mcp_gateway_access_design.md): that route's
+# SecurityPolicy admits only sub=mcp-kagent (plus mcp-conformance), and the route
+# itself SETS X-Mcp-Virtualserver: mcp-system/kagent, so the fleet sees only the
+# kagent MCPVirtualServer and has no header to choose.
 #
 # Every Agent in this app references this RemoteMCPServer; the per-backend
 # direct RemoteMCPServers were retired in the gateway migration.
@@ -28,12 +30,10 @@ spec:
     Kuadrant mcp-gateway broker (federated MCP catalog), scoped to the kagent
     MCPVirtualServer. Authelia-bearer auth via the enforced hostname.
   protocol: STREAMABLE_HTTP
-  url: https://mcp.${SECRET_DOMAIN}/mcp/stateful
+  url: https://mcp.${SECRET_DOMAIN}/kagent/mcp/stateful
   timeout: 30s
   headersFrom:
-    # Scope the federated catalog to the kagent virtual server (namespace/name).
-    - name: X-Mcp-Virtualserver
-      value: mcp-system/kagent
+    # No X-Mcp-Virtualserver here: the /kagent/mcp route sets it server-side.
     # Authelia bearer (already "Bearer <jwt>" in the secret value). Injected by
     # the egress gateway; the controller also injects it for tool discovery.
     - name: Authorization

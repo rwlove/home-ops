@@ -72,8 +72,9 @@ spec:
     # from git/upstream → ceph-block per the storage-class decision tree
     # (rule 2). Single-instance RWO; chart enforces strategy: Recreate.
     # 10Gi (was 5Gi, 92% full 2026-12-06): konflate 0.7.0 never pruned the
-    # flate source cache (~0.55 GiB/day); 0.7.1+ bounds it again (see
-    # ocirepository.yaml). PVCs can't shrink, so 10Gi stays.
+    # flate source cache (~0.55 GiB/day; 0.7.2 ~1.7), so the chart is held at 0.6.6,
+    # whose cacheTtl sweep works (~0.2 GiB steady state). See
+    # ocirepository.yaml. PVCs can't shrink, so 10Gi stays.
     persistence:
       enabled: true
       storageClass: ceph-block
@@ -133,6 +134,8 @@ spec:
     # Cost: a sweeping render gets slower. On 0.7.2 the worst 30-minute mean
     # render was ~2m, well inside the 10m `diffTimeout`. If renders start
     # failing with `outcome: timeout`, raise the cap before the timeout.
+    # Kept on the 0.6.6 re-pin (2026-12-14): harmless headroom there, and
+    # ready for the next 0.7.x attempt.
     #
     # workaround: https://github.com/home-operations/konflate/issues/434 — remove when a konflate release renders a sweeping PR within the chart's 1Gi default
     resources:

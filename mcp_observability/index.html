@@ -2407,6 +2407,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Silencing alerts during planned maintenance">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#deliberate-broker-restart-silence-first-unsilence-when-done" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deliberate broker restart: silence first, unsilence when done
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2869,6 +2886,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Silencing alerts during planned maintenance">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#deliberate-broker-restart-silence-first-unsilence-when-done" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deliberate broker restart: silence first, unsilence when done
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3164,6 +3198,46 @@ window:</p>
 <p>Apply, do the work, delete the Silence (or let it expire).</p>
 <p>For the broader fleet you can match <code>namespace=mcp-system</code> instead of
 <code>alertname</code> — that catches <code>MCPGatewayDown</code> too.</p>
+<h3 id="deliberate-broker-restart-silence-first-unsilence-when-done">Deliberate broker restart: silence first, unsilence when done<a class="headerlink" href="#deliberate-broker-restart-silence-first-unsilence-when-done" title="Permanent link">&para;</a></h3>
+<p>Recreating the broker pod (1 replica) cuts every open ext_proc stream
+from the Gateway's Envoy pods at once. On 2026-12-14 a 13-second recreate
+counted 72 failed streams in one burst, and then none.
+<code>MCPGatewayExtProcStreamFailures</code> (<code>increase(...[15m]) &gt;= 5 for: 5m</code>)
+fires about 5 minutes later. It clears on its own when the burst leaves
+the 15-minute window, about 15 minutes after the restart. Nothing is
+failing by then, so the page is noise.</p>
+<ol>
+<li><strong>Silence first.</strong> Apply this before you touch the pod:</li>
+</ol>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nt">apiVersion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">observability.giantswarm.io/v1alpha2</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Silence</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="nt">metadata</span><span class="p">:</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">  </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mcp-maintenance-broker-restart</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">  </span><span class="nt">namespace</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">observability</span>
+</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="nt">spec</span><span class="p">:</span>
+</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="w">  </span><span class="nt">matchers</span><span class="p">:</span>
+</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">alertname</span>
+</span><span id="__span-5-9"><a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="w">      </span><span class="nt">value</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">MCPGatewayExtProcStreamFailures</span>
+</span><span id="__span-5-10"><a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="w">      </span><span class="nt">isRegex</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+</span><span id="__span-5-11"><a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="w">  </span><span class="nt">comment</span><span class="p">:</span><span class="w"> </span><span class="s">"Planned</span><span class="nv"> </span><span class="s">mcp-gateway</span><span class="nv"> </span><span class="s">broker</span><span class="nv"> </span><span class="s">pod</span><span class="nv"> </span><span class="s">recreate"</span>
+</span><span id="__span-5-12"><a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a><span class="w">  </span><span class="nt">duration</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">30m</span>
+</span></code></pre></div>
+<ol>
+<li>Recreate the pod and run the federation checks for the change you are
+   rolling out.</li>
+<li><strong>Unsilence when done.</strong> Wait until
+   <code>ALERTS{alertname="MCPGatewayExtProcStreamFailures"}</code> returns nothing
+   and <code>increase(envoy_http_ext_proc_streams_failed{namespace="mcp-system"}[15m])</code>
+   is below 5. Then delete the Silence:
+   <code>kubectl -n observability delete silence mcp-maintenance-broker-restart</code>.
+   Deleting it while the alert is still pending or firing lets the page
+   through. <code>duration: 30m</code> is only a backstop for a forgotten delete.</li>
+</ol>
+<p>If failures keep climbing after the new pod is Ready, the restart did not
+recover. Delete the Silence at once and treat the alert as real.</p>
+<p><code>MCPBrokerNotReady</code> has <code>for: 10m</code>, so a restart that lasts seconds does
+not reach it. Leave it unsilenced so it still catches a pod that fails
+to come back.</p>
 <h2 id="cardinality-budget">Cardinality budget<a class="headerlink" href="#cardinality-budget" title="Permanent link">&para;</a></h2>
 <p>Per Class A backend (assuming ~10 tools, 11 latency buckets):</p>
 <ul>

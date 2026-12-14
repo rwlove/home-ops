@@ -408,6 +408,30 @@ class RecorderOutageStart(unittest.TestCase):
         out = self._verify(broken)
         self.assertIn("unavailable since 2026-11-27 05:00 ET (1h 16m)]", out)
 
+    def test_log_names_the_duration_source(self):
+        logs = []
+        ha_verify.verify(
+            self.BODY, log=logs.append,
+            render=_renderer(_row(self.LAMP, changed=self.RESTART)), now=NOW,
+            history=self._history(
+                {"state": "unavailable", "last_changed": self.RESTART}))
+        self.assertTrue(any("from %s recorder history" % self.LAMP in l
+                            for l in logs), logs)
+
+    def test_empty_history_is_logged(self):
+        # 2026-12-14: an empty reply fell back to last_changed silently, so the
+        # log could not tell a working lookup from a quiet failure.
+        logs = []
+        out = ha_verify.verify(
+            self.BODY, log=logs.append,
+            render=_renderer(_row(self.LAMP, changed=self.RESTART)), now=NOW,
+            history=lambda ids, start, end: [])
+        self.assertIn("unavailable since 2026-11-27 05:00 ET (1h 16m)]", out)
+        self.assertTrue(any("history has no rows for %s" % self.LAMP in l
+                            for l in logs), logs)
+        self.assertTrue(any("from %s last_changed" % self.LAMP in l
+                            for l in logs), logs)
+
     def test_no_empty_parens_left(self):
         out = self._verify(None)
         self.assertNotIn("()", out)

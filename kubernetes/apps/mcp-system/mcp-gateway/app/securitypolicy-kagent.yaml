@@ -1,0 +1,39 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.envoyproxy.io/securitypolicy_v1alpha1.json
+# Same Authelia JWT validation as mcp-gateway-jwt, plus a client check. Only a
+# token whose `sub` is the mcp-kagent client may use the kagent route. For a
+# client_credentials token Authelia sets `sub` to the client_id (Session.GetSubject
+# falls back to ClientID when there is no end user). mcp-conformance is also
+# admitted so the probe can read this route's catalog through the same path the
+# consumer dials. Every other identity, including the shared mcp-gateway client
+# and the other consumers' clients, is refused with 403.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: mcp-gateway-kagent-jwt
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: mcp-gateway-kagent
+  jwt:
+    providers:
+      - name: authelia
+        issuer: "https://auth.${SECRET_DOMAIN}"
+        audiences:
+          - mcp-gateway
+        remoteJWKS:
+          uri: "https://auth.${SECRET_DOMAIN}/jwks.json"
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: allow-kagent-client
+        action: Allow
+        principal:
+          jwt:
+            provider: authelia
+            claims:
+              - name: sub
+                values:
+                  - mcp-kagent
+                  - mcp-conformance

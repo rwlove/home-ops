@@ -21,8 +21,9 @@ import mcp_conformance as m  # noqa: E402
 
 SCHEMA = {"type": "object", "properties": {"login": {"type": "string"}}, "required": ["login"]}
 PROFILES = [
-    {"name": "kagent", "path": "/mcp/stateful", "virtualserver": "mcp-system/kagent"},
-    {"name": "laptop", "path": "/mcp/stateful", "virtualserver": "mcp-system/laptop"},
+    {"name": "kagent", "path": "/kagent/mcp/stateful", "virtualserver": "mcp-system/kagent", "vs_header": None},
+    {"name": "laptop", "path": "/laptop/mcp/stateful", "virtualserver": "mcp-system/laptop",
+     "vs_header": "mcp-system/laptop"},
 ]
 BACKENDS = [
     {"registration": "github-tools", "prefix": "github_", "canary": {"tool": "github_get_me", "args": {}}},
@@ -342,9 +343,9 @@ class EdgeGate(unittest.TestCase):
             self.assertEqual(m.edge_probe_tools("tok", "/mcp", ["x"]), (404, None, None))
 
     def test_manifest_cases_are_well_formed(self):
-        path = os.path.join(os.path.dirname(__file__), "canary-tools.yaml")
-        with open(path) as f:
-            gate = json.load(f)["edge_gate"]
+        """The general route's gate, kept until that route is deleted (stage 2 step 7)."""
+        gates = load_manifest()["edge_gates"]
+        gate = next(g for g in gates if g["route"] == "mcp-gateway-internal")
         self.assertEqual(gate["expect_status"], 404)
         self.assertEqual(gate["path"], "/mcp")
         self.assertIn([], [c["values"] for c in gate["cases"]])
@@ -360,6 +361,146 @@ class EdgeGate(unittest.TestCase):
         for c in refused:
             self.assertFalse(len(c["values"]) == 1 and c["values"][0] in known,
                              "a single known value would be ACCEPTED, not refused")
+
+    def test_every_consumer_route_has_a_complete_gate(self):
+        """Each per-consumer route: a spoofed header and two header lines that must
+        list exactly the route's own set, a path outside its prefix that must 404,
+        and a request without a token that must 401."""
+        manifest = load_manifest()
+        gates = {g["path"]: g for g in manifest["edge_gates"]}
+        for profile in manifest["consumer_profiles"]:
+            gate = gates.get(profile["path"])
+            self.assertIsNotNone(gate, "no edge gate for %s's route" % profile["name"])
+            own = profile["virtualserver"]
+            spoofs = [c for c in gate["cases"] if c.get("expect_vs")]
+            self.assertTrue(spoofs)
+            for c in spoofs:
+                self.assertEqual(c["expect_vs"], own, c["name"])
+                self.assertNotIn("auth", c)
+                self.assertTrue(any(v and v != own for v in c["values"]),
+                                "%s: a spoof case must send some other value" % c["name"])
+            self.assertTrue(any(len(c["values"]) == 2 for c in spoofs), "no two-line case")
+            wrong = [c for c in gate["cases"] if c.get("path") and c.get("expect_status") == 404]
+            self.assertTrue(wrong, "no wrong-path case")
+            prefix = profile["path"].rsplit("/mcp", 1)[0] + "/mcp"
+            for c in wrong:
+                self.assertFalse(c["path"] == prefix or c["path"].startswith(prefix + "/"),
+                                 "%s is inside the route's prefix" % c["path"])
+            self.assertIn(("none", 401), [(c.get("auth"), c.get("expect_status")) for c in gate["cases"]])
+
+    def test_profiles_dial_their_own_routes(self):
+        profiles = {p["name"]: p for p in load_manifest()["consumer_profiles"]}
+        self.assertEqual(profiles["kagent"]["path"], "/kagent/mcp/stateful")
+        self.assertEqual(profiles["laptop"]["path"], "/laptop/mcp/stateful")
+        self.assertEqual(profiles["open-webui"]["path"], "/openwebui/mcp")
+        for p in profiles.values():
+            self.assertNotEqual(p["path"].split("/")[1], "mcp", "%s still uses the general route" % p["name"])
+            self.assertIn("vs_header", p)
+
+
+def load_manifest():
+    path = os.path.join(os.path.dirname(__file__), "canary-tools.yaml")
+    with open(path) as f:
+        return json.load(f)
+
+
+class PerRouteGate(unittest.TestCase):
+    GATE = {
+        "route": "mcp-gateway-kagent", "path": "/kagent/mcp/stateful",
+        "cases": [
+            {"name": "spoof", "values": ["mcp-system/laptop"], "expect_vs": "mcp-system/kagent"},
+            {"name": "wrong path", "path": "/kagent/mcpx", "values": [], "expect_status": 404},
+            {"name": "no token", "auth": "none", "values": [], "expect_status": 401},
+            {"name": "invalid token", "auth": "invalid", "values": [], "expect_status": 401},
+        ],
+    }
+    COUNTS = {"mcp-system/kagent": 206, "mcp-system/laptop": 600}
+
+    def setUp(self):
+        p = mock.patch("mcp_conformance.log")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def answers(self, spoof_count=206):
+        seen = []
+
+        def probe(tok, path, values):
+            seen.append((tok, path))
+            if path == "/kagent/mcpx":
+                return 404, None
+            return (401, None) if tok in (None, m.INVALID_TOKEN) else (200, None)
+
+        def tools(tok, path, values):
+            seen.append((tok, path))
+            return 200, spoof_count, None
+        return seen, probe, tools
+
+    def test_holding_route_is_silent(self):
+        seen, probe, tools = self.answers()
+        f = m.edge_gate_findings("tok", self.GATE, probe, sleep=lambda s: None,
+                                 vs_counts=self.COUNTS, floor=650, tools_probe=tools)
+        self.assertEqual(f, [])
+        self.assertEqual(seen, [("tok", "/kagent/mcp/stateful"), ("tok", "/kagent/mcpx"),
+                                (None, "/kagent/mcp/stateful"), (m.INVALID_TOKEN, "/kagent/mcp/stateful")])
+
+    def test_spoofed_header_honoured_is_reported_with_the_route(self):
+        _, probe, tools = self.answers(spoof_count=600)
+        f = m.edge_gate_findings("tok", self.GATE, probe, sleep=lambda s: None,
+                                 vs_counts=self.COUNTS, floor=650, tools_probe=tools)
+        self.assertEqual(len(f), 1)
+        self.assertIn("(mcp-gateway-kagent)", f[0])
+        self.assertIn("spoof: 600 tools, expected mcp-system/kagent's 206", f[0])
+
+    def test_detached_security_policy_is_reported(self):
+        def probe(tok, path, values):
+            return (404, None) if path == "/kagent/mcpx" else (200, None)
+        f = m.edge_gate_findings("tok", self.GATE, probe, sleep=lambda s: None,
+                                 vs_counts=self.COUNTS, tools_probe=lambda *a: (200, 206, None))
+        self.assertEqual(len(f), 1)
+        self.assertIn("no token: HTTP 200", f[0])
+        self.assertIn("invalid token: HTTP 200", f[0])
+
+    def test_floor_does_not_apply_when_the_route_count_is_known(self):
+        """The laptop set can equal the union of the probed catalogs; an exact
+        match to Check A's count is the bound that matters then."""
+        gate = {"path": "/laptop/mcp/stateful",
+                "cases": [{"name": "spoof", "values": ["mcp-system/kagent"], "expect_vs": "mcp-system/laptop"}]}
+        self.assertEqual(m.edge_gate_failures("tok", gate, vs_counts={"mcp-system/laptop": 600}, floor=600,
+                                              tools_probe=lambda *a: (200, 600, None)), [])
+
+    def test_probe_without_token_sends_no_authorization(self):
+        lines = []
+
+        class FakeResp:
+            status = 401
+            def read(self, n=None): return b""
+
+        class FakeConn:
+            def __init__(self, *a, **k): pass
+            def putrequest(self, *a, **k): pass
+            def putheader(self, k, v): lines.append(k)
+            def endheaders(self, body): pass
+            def getresponse(self): return FakeResp()
+            def close(self): pass
+
+        with mock.patch.object(m.http.client, "HTTPSConnection", FakeConn):
+            self.assertEqual(m.edge_probe(None, "/kagent/mcp/stateful", []), (401, None))
+        self.assertNotIn("Authorization", lines)
+
+
+class SentHeader(unittest.TestCase):
+    def test_profile_sends_only_its_client_header(self):
+        self.assertIsNone(m.sent_header(PROFILES[0]))
+        self.assertEqual(m.sent_header(PROFILES[1]), "mcp-system/laptop")
+
+    def test_confirm_retry_sends_the_client_header_not_the_expected_set(self):
+        opened = []
+        with mock.patch.object(m, "mcp_session", side_effect=lambda t, p, vs: opened.append((p, vs)) or ("s", [], None)), \
+                mock.patch.object(m, "call_tool", return_value=(True, 0.1, None)), \
+                mock.patch.object(m, "close_session"), mock.patch.object(m, "log"), \
+                mock.patch.object(m.time, "sleep"), mock.patch.object(m, "_confirm_budget", [1]):
+            m.confirm_retry("tok", PROFILES[0], "x", {}, "first")
+        self.assertEqual(opened, [("/kagent/mcp/stateful", None)])
 
 
 class K8sGetRetry(unittest.TestCase):

@@ -5,7 +5,10 @@ kind: CronJob
 metadata:
   name: mcp-gateway-jwt-rotator
 spec:
-  # Daily rotation. Token lifespan is 7d (set on the Authelia 'mcp-gateway'
+  # Mints the laptop's token from its own Authelia client, `mcp-laptop`
+  # (sub=mcp-laptop). The output Secret name is unchanged, so the laptop's
+  # headersHelper needs no edit.
+  # Daily rotation. Token lifespan is 7d (set on the Authelia 'mcp-laptop'
   # client via the 'mcp-gateway' custom lifespan policy); a daily refresh
   # gives ~6d of overlap so a laptop shell that captured the previous
   # token at startup keeps working until its next shell init.
@@ -63,10 +66,10 @@ spec:
                     --from-literal=token="$${TOKEN}" \
                     --from-literal=expires_at="$${EXPIRES_AT}" \
                     --dry-run=client -o yaml | kubectl apply -f -
-                  echo "Rotated mcp-gateway JWT; expires_at=$${EXPIRES_AT} (in $${EXPIRES_IN}s)"
+                  echo "Rotated laptop mcp-gateway JWT; expires_at=$${EXPIRES_AT} (in $${EXPIRES_IN}s)"
               envFrom:
                 - secretRef:
-                    name: mcp-gateway-authelia-client
+                    name: mcp-laptop-authelia-client
               env:
                 - name: OIDC_TOKEN_ENDPOINT
                   value: "https://auth.${SECRET_DOMAIN}/api/oidc/token"

@@ -422,9 +422,13 @@ call.
    outage trigger was a missing CNP egress for the gateway pod's OCI pull to
    `quay.io:443`. A preloaded, digest-pinned image removes the runtime fetch
    dependency entirely.
-4. **Multiple identities.** Today the rotator mints **one** token from one
-   Authelia client (`mcp-gateway`), shared by every consumer — you cannot
-   differentiate clients that are all the same identity. Give each consumer
+4. **Multiple identities.** Done for minting (2026-12-14): Open WebUI
+   (`mcp-openwebui`), the laptop rotator (`mcp-laptop`), the kagent rotator
+   (`mcp-kagent`) and mcp-conformance (`mcp-conformance`) each mint from their
+   own Authelia client. Until a consumer moves to its own route, the general
+   route still admits its new identity, so the split is not yet enforced
+   there. Previously one Authelia client (`mcp-gateway`) was shared by every
+   consumer, and clients that are all the same identity can't be told apart. Give each consumer
    class its own Authelia OIDC client (`mcp-openwebui`, `mcp-claude-laptop`,
    …) so tokens carry a distinct `azp`. Clone the proven
    `mcp-gateway-jwt-rotator` CronJob per client.

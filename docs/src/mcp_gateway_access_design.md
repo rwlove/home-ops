@@ -109,8 +109,10 @@ off:
    kagent uses), the canary route and policy were deleted, and mcp-conformance
    changed as below.
 
-**Conformance.** There is no unscoped session any more, since the edge refuses
-it. mcp-conformance now (a) sends eight cases to `/mcp` with a valid token (one
+**Conformance.** (Since stage 2, step 5, the probe dials each consumer's own
+route. See [Per-consumer identities](#per-consumer-identities). The general-route
+cases below stay until that route is removed.) There is no unscoped session any
+more, since the edge refuses it. mcp-conformance now (a) sends eight cases to `/mcp` with a valid token (one
 confirm retry before it reports). Five must return 404: no header, an unknown
 value, two values comma-joined, the wrong case, and the removed `concierge`
 value. Three two-line cases (valid then unknown, valid then empty, unknown then
@@ -239,14 +241,21 @@ before the next.
    includes a 403 for that token on the general route. A flipped consumer has
    already left `/mcp`, so the deny breaks nothing, and it closes the
    cross-consumer window per consumer instead of all at once at step 7.
-   The conformance flip ports the edge-gate cases (two-line header overwrite,
-   foreign `sub` 403, wrong path 404) to the per-consumer routes. They must be
-   in place before step 7, because the general-route cases go away with it.
+   The conformance flip ports the edge-gate cases to the per-consumer routes
+   (see "Conformance on the per-consumer routes" below). They must be in place
+   before step 7, because the general-route cases go away with it. The
+   conformance flip is the one that does **not** add its `sub` to the deny
+   rule: `mcp-conformance` is admitted on every consumer route, so denying it
+   on `/mcp` removes no reach, and the probe still needs `/mcp` to check the
+   general route's allowlist while that route exists.
 6. After each flip, prove federation: the consumer's route returns its virtual
    server's tool count, a foreign token gets 403 there, and kagent's
    RemoteMCPServer and Agents report discovery and resolved refs.
 7. Remove the general route `mcp-gateway-internal` and `mcp-gateway-jwt`.
-   `/mcp` then matches no route on the edge and returns 404.
+   `/mcp` then matches no route on the edge and returns 404. The same PR
+   deletes the general route's gate (`route: mcp-gateway-internal`) from
+   mcp-conformance's `canary-tools.yaml`: its two-line cases expect 200 and
+   would then get 404.
 8. Retire the `mcp-gateway` client and its 1Password item
    `mcp-gateway-authelia` last.
 
@@ -255,8 +264,36 @@ routes are live (#17204), each rotator mints from its own client (#17206), and
 both rotators were fired, so the laptop token has `sub=mcp-laptop` and the
 kagent token `sub=mcp-kagent`. Step 5 in progress: kagent's RemoteMCPServer
 dials `/kagent/mcp/stateful` (#17207), and the general route refuses
-`sub=mcp-kagent`. Laptop and mcp-conformance flips next. Steps 6 to 8 not
-started.
+`sub=mcp-kagent`. The laptop config dials `/laptop/mcp/stateful`; its deny
+waits for a confirmed new session. mcp-conformance probes the per-consumer
+routes and their edge gates (this change). Steps 6 to 8 not started.
+
+**Conformance on the per-consumer routes.** mcp-conformance's profiles dial
+each consumer's own route: `/kagent/mcp/stateful`, `/laptop/mcp/stateful` and
+`/openwebui/mcp`. A profile's `virtualserver` is the set its route must serve.
+Its `vs_header` mirrors what the real client sends: the laptop's headersHelper
+still sends `mcp-system/laptop`, while kagent and Open WebUI send nothing.
+`canary-tools.yaml` holds one edge gate per route (`edge_gates`):
+
+| Route | Cases | Must get |
+|---|---|---|
+| `mcp-gateway-kagent`, `-laptop`, `-openwebui` | a spoofed header naming another (or an unknown) virtual server; two header lines | 200 with exactly that route's own tool count from Check A |
+| same | a path just outside the route's prefix (`/kagent/mcpx`, …) | 404 |
+| same | no token; `kagent` also sends an unsigned token | 401 |
+| `mcp-gateway-internal` (until step 7) | the original eight allowlist cases | 404, or the first valid value's count |
+
+A failing case is confirmed once before it is reported, and the report names
+the route. One thing is not probed: the 403 a *foreign* client gets on a
+route. `mcp-conformance` is admitted everywhere, and the probe never reads
+another consumer's credential (its RBAC has no `secrets` verb). That 403 is
+proven by hand at each flip (step 6). An automated version would need a
+probe-only Authelia client that every route refuses. That means one more
+client and one more Authelia restart, so it is left for stage 3, where
+`(sub, route)` keying is reworked anyway.
+
+The probe's code and manifest ship in the `mcp-conformance-scripts`
+ConfigMap, which the CronJob mounts. A change takes effect on the next run
+(every 15 minutes) and restarts nothing.
 
 **Rollback.** Before step 5, revert the step 2 PR: nothing uses the new routes.
 Step 3 reverts on its own: the old shared client still works everywhere. After

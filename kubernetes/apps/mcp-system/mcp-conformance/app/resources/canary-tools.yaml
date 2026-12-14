@@ -1,29 +1,34 @@
 {
-  "_readme": "Phase 1 MCP federation conformance manifest (mcp-platform). Valid JSON, kept as *.yaml for human skimmability (parsed with Python's stdlib json module — no PyYAML dependency). consumer_profiles are the real, live wiring of the three probed consumers (kagent RemoteMCPServer url+header, the lovenet-gateway laptop entry, the Open WebUI virtual server) and the edge_gate cases (refused with 404, or overwritten to one allowlisted set) — keep them in lockstep with those resources, not the other way around. Each backends[] entry mirrors one live MCPServerRegistration (38 total). HARD RULE: every canary.tool MUST be read-only/idempotent — verified against each tool's real inputSchema (required args) and description before being added here; a backend with no safe canary carries canary:null and a canary_exclude_reason instead of a guess. Check A (catalog) runs for every registration read from the k8s API, regardless of canary; Check B (tools/call) runs only where canary is non-null, and only against a consumer profile whose live tools/list (from that same run's Check A) actually contains the canary tool — scoping is read live, never assumed from this file.",
+  "_readme": "Phase 1 MCP federation conformance manifest (mcp-platform). Valid JSON, kept as *.yaml for human skimmability (parsed with Python's stdlib json module — no PyYAML dependency). consumer_profiles are the real, live wiring of the three probed consumers (each consumer's own route, and the header its client sends, if any) and the edge_gates (one per route: the general route's allowlist, and each per-consumer route's header overwrite, path match and token check) — keep them in lockstep with those resources, not the other way around. Each backends[] entry mirrors one live MCPServerRegistration (38 total). HARD RULE: every canary.tool MUST be read-only/idempotent — verified against each tool's real inputSchema (required args) and description before being added here; a backend with no safe canary carries canary:null and a canary_exclude_reason instead of a guess. Check A (catalog) runs for every registration read from the k8s API, regardless of canary; Check B (tools/call) runs only where canary is non-null, and only against a consumer profile whose live tools/list (from that same run's Check A) actually contains the canary tool — scoping is read live, never assumed from this file.",
   "consumer_profiles": [
     {
       "name": "kagent",
-      "path": "/mcp/stateful",
+      "path": "/kagent/mcp/stateful",
       "virtualserver": "mcp-system/kagent",
-      "_mirrors": "kubernetes/apps/ai/kagent/app/remotemcpserver-mcp-gateway.yaml"
+      "vs_header": null,
+      "_mirrors": "kubernetes/apps/ai/kagent/app/remotemcpserver-mcp-gateway.yaml (dials /kagent/mcp/stateful, sends no header; route mcp-gateway-kagent sets it)"
     },
     {
       "name": "laptop",
-      "path": "/mcp/stateful",
+      "path": "/laptop/mcp/stateful",
       "virtualserver": "mcp-system/laptop",
-      "_mirrors": "~/.local/bin/mcp-gateway-header (lovenet-gateway client entry)"
+      "vs_header": "mcp-system/laptop",
+      "_mirrors": "the laptop lovenet-gateway entry (dials /laptop/mcp/stateful; its headersHelper still sends this header, which route mcp-gateway-laptop overwrites with the same value)"
     },
     {
       "name": "open-webui",
-      "path": "/mcp",
+      "path": "/openwebui/mcp",
       "virtualserver": "mcp-system/openwebui",
-      "_mirrors": "kubernetes/apps/mcp-system/mcp-gateway/app/httproute-openwebui.yaml (Open WebUI dials /openwebui/mcp; that route sets this virtual server server-side and admits only the mcp-openwebui client, so this probe, holding its own mcp-conformance token, reaches the same virtual server via the general /mcp route and header)"
+      "vs_header": null,
+      "_mirrors": "kubernetes/apps/collab/open-webui/app/rotator-cronjob.yaml GATEWAY_URL (dials /openwebui/mcp; route mcp-gateway-openwebui sets the header)"
     }
   ],
-  "edge_gate": {
-    "_mirrors": "kubernetes/apps/mcp-system/mcp-gateway/app/httproute.yaml: the mcp-gateway-internal route accepts /mcp only when X-Mcp-Virtualserver exactly equals a live virtual server (kagent, laptop, openwebui; one rule per value, each overwriting the header with its own value); the broker itself fails open on an absent/unknown value, and on a second header line it reads the LAST one, so the edge refuses the first and overwrites the second. A case with expect_vs must return 200 with exactly that virtual server's tool count (kagent, the narrowest, so the count is provably below the full catalog).",
-    "path": "/mcp",
-    "expect_status": 404,
+  "edge_gates": [
+    {
+      "_mirrors": "kubernetes/apps/mcp-system/mcp-gateway/app/httproute.yaml: the mcp-gateway-internal route accepts /mcp only when X-Mcp-Virtualserver exactly equals a live virtual server (kagent, laptop, openwebui; one rule per value, each overwriting the header with its own value); the broker itself fails open on an absent/unknown value, and on a second header line it reads the LAST one, so the edge refuses the first and overwrites the second. A case with expect_vs must return 200 with exactly that virtual server's tool count (kagent, the narrowest, so the count is provably below the full catalog). RETIRE this gate in the same PR that deletes the general route (stage 2 step 7): its expect_vs cases would then get 404.",
+      "route": "mcp-gateway-internal",
+      "path": "/mcp",
+      "expect_status": 404,
     "cases": [
       {"name": "no header", "values": []},
       {"name": "unknown virtual server", "values": ["mcp-system/does-not-exist"]},
@@ -34,7 +39,44 @@
       {"name": "valid then empty", "values": ["mcp-system/kagent", ""], "expect_vs": "mcp-system/kagent"},
       {"name": "unknown then valid", "values": ["mcp-system/does-not-exist", "mcp-system/kagent"], "expect_vs": "mcp-system/kagent"}
     ]
-  },
+    },
+    {
+      "_mirrors": "kubernetes/apps/mcp-system/mcp-gateway/app/httproute-kagent.yaml + securitypolicy-kagent.yaml: /kagent/mcp is rewritten to /mcp and X-Mcp-Virtualserver is SET to mcp-system/kagent, so a spoofed or repeated header must still list exactly the kagent set; any path outside the /kagent/mcp prefix matches no route; no or an invalid token is refused by the JWT check.",
+      "route": "mcp-gateway-kagent",
+      "path": "/kagent/mcp/stateful",
+      "cases": [
+        {"name": "spoofed laptop header", "values": ["mcp-system/laptop"], "expect_vs": "mcp-system/kagent"},
+        {"name": "spoofed unknown header", "values": ["mcp-system/does-not-exist"], "expect_vs": "mcp-system/kagent"},
+        {"name": "two lines, laptop then empty", "values": ["mcp-system/laptop", ""], "expect_vs": "mcp-system/kagent"},
+        {"name": "two lines, unknown then laptop", "values": ["mcp-system/does-not-exist", "mcp-system/laptop"], "expect_vs": "mcp-system/kagent"},
+        {"name": "wrong path /kagent/mcpx", "path": "/kagent/mcpx", "values": [], "expect_status": 404},
+        {"name": "no token", "auth": "none", "values": [], "expect_status": 401},
+        {"name": "invalid token", "auth": "invalid", "values": [], "expect_status": 401}
+      ]
+    },
+    {
+      "_mirrors": "kubernetes/apps/mcp-system/mcp-gateway/app/httproute-laptop.yaml + securitypolicy-laptop.yaml: same shape as the kagent gate, pinned to mcp-system/laptop.",
+      "route": "mcp-gateway-laptop",
+      "path": "/laptop/mcp/stateful",
+      "cases": [
+        {"name": "spoofed kagent header", "values": ["mcp-system/kagent"], "expect_vs": "mcp-system/laptop"},
+        {"name": "two lines, kagent then unknown", "values": ["mcp-system/kagent", "mcp-system/does-not-exist"], "expect_vs": "mcp-system/laptop"},
+        {"name": "wrong path /laptop/mcpx", "path": "/laptop/mcpx", "values": [], "expect_status": 404},
+        {"name": "no token", "auth": "none", "values": [], "expect_status": 401}
+      ]
+    },
+    {
+      "_mirrors": "kubernetes/apps/mcp-system/mcp-gateway/app/httproute-openwebui.yaml + securitypolicy-openwebui.yaml: same shape, pinned to the read-only mcp-system/openwebui set. A spoofed wider header here would break Open WebUI's read-only boundary.",
+      "route": "mcp-gateway-openwebui",
+      "path": "/openwebui/mcp",
+      "cases": [
+        {"name": "spoofed laptop header", "values": ["mcp-system/laptop"], "expect_vs": "mcp-system/openwebui"},
+        {"name": "two lines, laptop then empty", "values": ["mcp-system/laptop", ""], "expect_vs": "mcp-system/openwebui"},
+        {"name": "wrong path /openwebui/mcpx", "path": "/openwebui/mcpx", "values": [], "expect_status": 404},
+        {"name": "no token", "auth": "none", "values": [], "expect_status": 401}
+      ]
+    }
+  ],
   "backends": [
     {"registration": "arr-tools", "prefix": "arr_", "canary": {"tool": "arr_arr_status", "args": {}}, "_canary_note": "local system/status only, per-service errors embedded not isError; arr_search proxied to an external metadata service whose outages false-positived as federation failures"},
     {"registration": "calendar-tools", "prefix": "calendar_", "canary": {"tool": "calendar_list_events", "args": {}}},

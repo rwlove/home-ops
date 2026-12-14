@@ -17,22 +17,27 @@ Four check types:
     supportedProtocolVersions regression class, home-ops#15975/#16001) reads
     the MCPServerRegistrations and MCPVirtualServers from the k8s API and
     flags a registration that a probed virtual server declares tools for but
-    that serves none of them in ANY probed catalog. There is no unscoped
-    session any more: the edge refuses a request without a known
-    X-Mcp-Virtualserver (see the edge gate below), so the full aggregate is
-    not reachable to probe. The fail-open sub-check flags a scoped profile
+    that serves none of them in ANY probed catalog. Each profile dials its
+    consumer's own route, so a profile's `virtualserver` is the set that route
+    must serve and `vs_header` only mirrors what the real client sends. There
+    is no unscoped session: no route serves the full aggregate. The fail-open sub-check flags a scoped profile
     that lists more tools than its virtual server declares. (A former
     schema-dialect sub-check -- flag any pre-2020-12 `$schema` because
     Claude Code dropped such tools, anthropics/claude-code#88882 -- was
     removed 2026-11-21: Claude Code 2.1.296 registers and calls draft-07
     tools, and the broker no longer strips the label.)
 
-  Edge gate -- the broker FAILS OPEN on a virtual server it does not know, so
-    the general route (mcp-gateway-internal) accepts /mcp only when
-    X-Mcp-Virtualserver exactly equals a live virtual server. This check sends
-    the cases in canary-tools.yaml (no header, unknown, comma-joined, two header
-    lines) with a valid token and requires HTTP 404 for each; anything else
-    means the gate is open or the route is down.
+  Edge gates -- the broker FAILS OPEN on a virtual server it does not know.
+    Each consumer dials its own route (/kagent/mcp, /laptop/mcp,
+    /openwebui/mcp), which SETS X-Mcp-Virtualserver server-side; its gate sends
+    a spoofed header and two header lines and requires exactly that route's own
+    tool count, a wrong path and requires 404, and no or an invalid token and
+    requires 401. The general route (mcp-gateway-internal) accepts /mcp only
+    when the header exactly equals a live virtual server; its gate sends no
+    header, unknown, comma-joined and two-line cases and requires 404 or the
+    first valid value's count. That gate goes with the route (stage 2 step 7).
+    A foreign client's 403 is not probed: this probe's own client is admitted
+    on every route, and it never reads another consumer's credential.
 
   Check B -- a real tools/call, one canary tool per backend (from
     canary-tools.yaml), against every consumer profile whose OWN live
@@ -176,6 +181,15 @@ CONSUMER_LABELS = {
 
 def consumer_label(profile_name):
     return CONSUMER_LABELS.get(profile_name, profile_name)
+
+
+def sent_header(profile):
+    """The X-Mcp-Virtualserver value this consumer's real client sends, or None.
+    Each consumer now dials its own route, which SETS the header server-side, so
+    a profile's `virtualserver` is the set that route must serve and
+    `vs_header` only mirrors what the real client happens to send (the laptop's
+    headersHelper still sends one; kagent and Open WebUI send none)."""
+    return profile.get("vs_header")
 
 
 def join_and(items):
@@ -470,12 +484,16 @@ def virtualserver_fail_open_findings(tool_counts, profiles, declared):
 
 
 # --------------------------------------------------------------------------
-# Edge gate -- the general route must refuse every request whose
-# X-Mcp-Virtualserver is not exactly a known virtual server.
+# Edge gates -- one per route in canary-tools.yaml `edge_gates`. The general
+# route must refuse every request whose X-Mcp-Virtualserver is not exactly a
+# known virtual server; each per-consumer route must serve only its own virtual
+# server whatever header the client sends, refuse a wrong path, and refuse a
+# request without a valid token.
 # --------------------------------------------------------------------------
 def edge_probe(token, path, values):
     """POST an MCP initialize to the edge with one X-Mcp-Virtualserver header LINE
-    per value (urllib can't repeat a header). Returns (status, error)."""
+    per value (urllib can't repeat a header). A None token sends no
+    Authorization header. Returns (status, error)."""
     body = json.dumps({
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
@@ -485,7 +503,8 @@ def edge_probe(token, path, values):
                                        context=ssl.create_default_context())
     try:
         conn.putrequest("POST", path, skip_accept_encoding=True)
-        conn.putheader("Authorization", "Bearer %s" % token)
+        if token is not None:
+            conn.putheader("Authorization", "Bearer %s" % token)
         conn.putheader("Content-Type", "application/json")
         conn.putheader("Accept", "application/json, text/event-stream")
         conn.putheader("Content-Length", str(len(body)))
@@ -513,7 +532,8 @@ def edge_probe_tools(token, path, values):
         conn = http.client.HTTPSConnection(BROKER_HOST, timeout=INIT_TIMEOUT, context=ctx)
         try:
             conn.putrequest(method, path, skip_accept_encoding=True)
-            conn.putheader("Authorization", "Bearer %s" % token)
+            if token is not None:
+                conn.putheader("Authorization", "Bearer %s" % token)
             conn.putheader("Content-Type", "application/json")
             conn.putheader("Accept", "application/json, text/event-stream")
             conn.putheader("Content-Length", str(len(body)))
@@ -554,20 +574,38 @@ def edge_probe_tools(token, path, values):
                 log("WARN: edge probe session DELETE failed: %r" % e)
 
 
+INVALID_TOKEN = "invalid.invalid.invalid"  # well-formed-looking JWT that no issuer signed
+
+
+def case_token(token, case):
+    """The bearer a gate case sends: the probe's own token by default, none for
+    `"auth": "none"`, a token no issuer signed for `"auth": "invalid"`."""
+    auth = case.get("auth", "bearer")
+    if auth == "none":
+        return None
+    if auth == "invalid":
+        return INVALID_TOKEN
+    return token
+
+
 def edge_gate_failures(token, gate, probe=edge_probe, vs_counts=None, floor=0,
                        tools_probe=edge_probe_tools):
     """Cases the edge did not handle as required, as (case, got). A case with
     `expect_vs` must return 200 with exactly that virtual server's tool count
-    (from Check A, `vs_counts`) and fewer tools than the full catalog (`floor`,
-    the union of every probed catalog; 0 skips that bound); any other case must
-    return the gate's expect_status (404)."""
+    (from Check A, `vs_counts`); when Check A has no count for it, it must at
+    least list fewer tools than the full catalog (`floor`, the union of every
+    probed catalog; 0 skips that bound). Any other case must return its own
+    `expect_status`, else the gate's (default 404). A case may override the
+    gate's `path` and send no or an invalid token (`auth`)."""
     want = gate.get("expect_status", 404)
     vs_counts = vs_counts or {}
     failed = []
     for case in gate.get("cases", []):
         vs = case.get("expect_vs")
+        path = case.get("path", gate["path"])
+        tok = case_token(token, case)
         if vs:
-            status, count, err = tools_probe(token, gate["path"], case["values"])
+            status, count, err = tools_probe(tok, path, case["values"])
             if err is not None:
                 failed.append((case, "no response (%s)" % err))
             elif status != 200:
@@ -576,11 +614,11 @@ def edge_gate_failures(token, gate, probe=edge_probe, vs_counts=None, floor=0,
                 failed.append((case, "HTTP 200 but no tool list"))
             elif vs in vs_counts and count != vs_counts[vs]:
                 failed.append((case, "%d tools, expected %s's %d" % (count, vs, vs_counts[vs])))
-            elif floor and count >= floor:
+            elif vs not in vs_counts and floor and count >= floor:
                 failed.append((case, "%d tools, not fewer than the %d-tool catalog" % (count, floor)))
             continue
-        status, err = probe(token, gate["path"], case["values"])
-        if status != want:
+        status, err = probe(tok, path, case["values"])
+        if status != case.get("expect_status", want):
             failed.append((case, "HTTP %s" % status if err is None else "no response (%s)" % err))
     return failed
 
@@ -601,16 +639,20 @@ def edge_gate_findings(token, gate, probe=edge_probe, sleep=time.sleep, vs_count
         log("Edge gate [%s]: %s" % (case["name"], got))
     if not failed:
         return []
+    route = gate.get("route", "mcp-gateway-internal")
     return [
-        "THE GATEWAY'S VIRTUAL-SERVER GATE IS NOT HOLDING\n"
-        "  What's broken: %d request(s) were not handled as required (%s). Unrefused, a client "
-        "that drops, mistypes or repeats its virtual-server header would get the whole tool catalog.\n"
-        "  Likely cause: the allowlist rules (or their header overwrite) were removed from the "
-        "mcp-gateway-internal HTTPRoute, another route now matches /mcp, or the edge gateway is unhealthy.\n"
-        "  Where to look: kubectl -n mcp-system get httproute mcp-gateway-internal -o yaml; "
+        "THE GATEWAY'S VIRTUAL-SERVER GATE IS NOT HOLDING (%s)\n"
+        "  What's broken: %d request(s) to %s were not handled as required (%s). A client that "
+        "drops, spoofs or repeats its virtual-server header could get another consumer's tools or "
+        "the whole catalog, or a request without a valid token got in.\n"
+        "  Likely cause: the route's rules, header overwrite or path rewrite changed, its "
+        "SecurityPolicy is detached, another route now matches this path, or the edge gateway is "
+        "unhealthy.\n"
+        "  Where to look: kubectl -n mcp-system get httproute %s -o yaml; "
+        "kubectl -n mcp-system get securitypolicy; "
         "kubectl -n network get pods -l app.kubernetes.io/name=envoy"
-        % (len(failed),
-           "; ".join("%s: %s" % (c["name"], got) for c, got in failed))
+        % (route, len(failed), gate["path"],
+           "; ".join("%s: %s" % (c["name"], got) for c, got in failed), route)
     ]
 
 
@@ -652,14 +694,14 @@ def confirm_retry(token, profile, tool, args, first_err):
     log("Check B [%s] %s first attempt failed (%s) -- confirming in %ds on a fresh session"
         % (profile["name"], tool, first_err, CONFIRM_DELAY_S))
     time.sleep(CONFIRM_DELAY_S)
-    session_id, _, serr = mcp_session(token, profile["path"], profile.get("virtualserver"))
+    session_id, _, serr = mcp_session(token, profile["path"], sent_header(profile))
     if not session_id:
         return False, None, "%s; confirm retry could not open a session: %s" % (first_err, serr)
     # (tools/list errors on this fresh session don't matter -- we only need it to call one tool)
     ok, elapsed, err = call_tool(
-        token, profile["path"], profile.get("virtualserver"), session_id, tool, args,
+        token, profile["path"], sent_header(profile), session_id, tool, args,
     )
-    close_session(token, profile["path"], profile.get("virtualserver"), session_id)
+    close_session(token, profile["path"], sent_header(profile), session_id)
     if ok:
         log("Check B [%s] %s recovered on confirm retry -- transient, not reported" % (profile["name"], tool))
         return True, elapsed, None
@@ -676,7 +718,7 @@ def canary_call_findings(token, profile, tools, backends, call_failures):
         if tool not in live_names:
             continue  # not scoped into this profile -- nothing to test here
         ok, elapsed, err = call_tool(
-            token, profile["path"], profile.get("virtualserver"),
+            token, profile["path"], sent_header(profile),
             profile["_session_id"], tool, canary.get("args", {}),
         )
         if not ok and b["registration"] not in call_failures:
@@ -739,7 +781,7 @@ def structured_output_problem(tool_def, result):
 
 def _strict_call(token, profile, tool, args):
     """One canary call on a fresh 2025 session. Returns (result, err)."""
-    vs = profile.get("virtualserver")
+    vs = sent_header(profile)
     session_id, _, err, _ = open_session(token, profile["path"], vs, STRICT_PROTOCOL_VERSION)
     if not session_id:
         return None, err
@@ -753,7 +795,7 @@ def check_d_strict_client(token, profiles, backends):
     profile = next((p for p in profiles if p["name"] == STRICT_PROFILE), None)
     if not profile:
         return ["Check D: consumer profile %r is missing from canary-tools.yaml" % STRICT_PROFILE]
-    vs = profile.get("virtualserver")
+    vs = sent_header(profile)
     label = "%s @%s" % (STRICT_PROFILE, STRICT_PROTOCOL_VERSION)
     session_id, tools, err, negotiated = open_session(token, profile["path"], vs, STRICT_PROTOCOL_VERSION)
     if err or not tools:
@@ -1109,7 +1151,7 @@ def main():
     live_names = set()  # every tool name seen in any probed catalog (Check A)
 
     for profile in profiles:
-        session_id, tools, err = mcp_session(token, profile["path"], profile.get("virtualserver"))
+        session_id, tools, err = mcp_session(token, profile["path"], sent_header(profile))
         if err or tools is None:
             findings.append(
                 "%s CAN'T REACH THE TOOL GATEWAY\n"
@@ -1122,7 +1164,7 @@ def main():
                    profile["path"], profile.get("virtualserver"))
             )
             log("Check A [%s] SESSION FAILED: %s" % (profile["name"], err))
-            close_session(token, profile["path"], profile.get("virtualserver"), session_id)
+            close_session(token, profile["path"], sent_header(profile), session_id)
             continue
 
         log("Check A [%s]: session established, %d tools live" % (profile["name"], len(tools)))
@@ -1131,7 +1173,7 @@ def main():
 
         profile["_session_id"] = session_id
         canary_call_findings(token, profile, tools, backends, call_failures)
-        close_session(token, profile["path"], profile.get("virtualserver"), session_id)
+        close_session(token, profile["path"], sent_header(profile), session_id)
 
     registrations, declared, registry_err = read_registry()
     if registry_err:
@@ -1148,8 +1190,8 @@ def main():
     findings += virtualserver_fail_open_findings(tool_counts, profiles, declared)
     vs_counts = {p["virtualserver"]: tool_counts[p["name"]] for p in profiles
                  if p.get("virtualserver") and p["name"] in tool_counts}
-    findings += edge_gate_findings(token, manifest.get("edge_gate"), vs_counts=vs_counts,
-                                   floor=len(live_names))
+    for gate in manifest.get("edge_gates") or []:
+        findings += edge_gate_findings(token, gate, vs_counts=vs_counts, floor=len(live_names))
     findings += render_call_failures(call_failures)
     findings += check_c_kagent_discovery_staleness(vanished)
     findings += check_d_strict_client(token, profiles, backends)

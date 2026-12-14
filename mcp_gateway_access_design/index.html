@@ -3412,8 +3412,12 @@ before the next.</p>
 <li>Retire the <code>mcp-gateway</code> client and its 1Password item
    <code>mcp-gateway-authelia</code> last.</li>
 </ol>
-<p><strong>Status (2026-12-14).</strong> Step 2 in review. Steps 1 and 3 to 8 not started.</p>
-<p><strong>Rollback.</strong> Before step 5, revert this PR: nothing uses the new routes. After
+<p><strong>Status (2026-12-14).</strong> Step 1 done: the three clients exist and each mints
+a token with <code>sub</code> = its client ID. Step 2 merged (#17204). Step 3 in review:
+the ExternalSecrets read the new items, and mcp-conformance gets its own
+ExternalSecret (<code>mcp-conformance-authelia-client</code>). Steps 4 to 8 not started.</p>
+<p><strong>Rollback.</strong> Before step 5, revert the step 2 PR: nothing uses the new routes.
+Step 3 reverts on its own: the old shared client still works everywhere. After
 a flip, revert that consumer's flip PR: its token still works on the general
 route until step 7. After step 7, revert the removal PR to restore the general
 route.</p>
@@ -3613,9 +3617,13 @@ call.</p>
    outage trigger was a missing CNP egress for the gateway pod's OCI pull to
    <code>quay.io:443</code>. A preloaded, digest-pinned image removes the runtime fetch
    dependency entirely.</li>
-<li><strong>Multiple identities.</strong> Today the rotator mints <strong>one</strong> token from one
-   Authelia client (<code>mcp-gateway</code>), shared by every consumer — you cannot
-   differentiate clients that are all the same identity. Give each consumer
+<li><strong>Multiple identities.</strong> Done for minting (2026-12-14): Open WebUI
+   (<code>mcp-openwebui</code>), the laptop rotator (<code>mcp-laptop</code>), the kagent rotator
+   (<code>mcp-kagent</code>) and mcp-conformance (<code>mcp-conformance</code>) each mint from their
+   own Authelia client. Until a consumer moves to its own route, the general
+   route still admits its new identity, so the split is not yet enforced
+   there. Previously one Authelia client (<code>mcp-gateway</code>) was shared by every
+   consumer, and clients that are all the same identity can't be told apart. Give each consumer
    class its own Authelia OIDC client (<code>mcp-openwebui</code>, <code>mcp-claude-laptop</code>,
    …) so tokens carry a distinct <code>azp</code>. Clone the proven
    <code>mcp-gateway-jwt-rotator</code> CronJob per client.</li>

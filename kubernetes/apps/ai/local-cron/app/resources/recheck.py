@@ -182,9 +182,12 @@ def as_bullet(text):
 def problem_items(body):
     """Turn a gated PROBLEM body into re-check items, one per finding chunk:
     {"key", "desc" (one line, for the re-check prompt), "text" (the chunk as
-    gated, for the mail), "origin": "problem"}. Deduplicated by key."""
+    gated, for the mail), "origin": "problem"}. Deduplicated by key.
+    A model that repeats the tag on every finding ("PROBLEM: a\n\nPROBLEM: b")
+    gets it stripped from each chunk, not only the first (2026-12-13 mail)."""
     items, seen = [], set()
     for chunk in longhorn_verify._split_chunks(strip_tag(body)):
+        chunk = strip_tag(_BULLET_LEAD.sub("", chunk, count=1))
         desc = _BULLET_LEAD.sub("", " ".join(chunk.split()), count=1)[:MAX_DESC]
         if not desc:
             continue

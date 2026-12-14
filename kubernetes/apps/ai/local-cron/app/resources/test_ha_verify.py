@@ -364,5 +364,56 @@ class FailSafe(unittest.TestCase):
         self.assertEqual(out.strip(), "")
 
 
+class RecorderOutageStart(unittest.TestCase):
+    # 2026-12-13: an HA restart reset last_changed, so a lamp dark for 36h was
+    # "verified" as down 4h 52m. The recorder knows when the outage began.
+    LAMP = "light.test_lamp"
+    RESTART = "2026-11-27T10:00:00+00:00"   # 1h16m before NOW
+    BODY = ("PROBLEM: %s unavailable for ~30 hours (since 2026-11-26 00:00 ET). "
+            "Proposal: power-cycle the fixture." % LAMP)
+
+    def _history(self, *rows, calls=None):
+        def history(ids, start, end):
+            if calls is not None:
+                calls.append((ids, start, end))
+            return [[dict(rows[0], entity_id=self.LAMP)] + list(rows[1:])]
+        return history
+
+    def _verify(self, history):
+        return ha_verify.verify(
+            self.BODY, render=_renderer(_row(self.LAMP, changed=self.RESTART)),
+            now=NOW, history=history)
+
+    def test_outage_start_read_from_recorder(self):
+        calls = []
+        out = self._verify(self._history(
+            {"state": "on", "last_changed": "2026-11-25T12:00:00+00:00"},
+            {"state": "unknown", "last_changed": "2026-11-26T05:00:00+00:00"},
+            {"state": "unavailable", "last_changed": "2026-11-26T09:00:00+00:00"},
+            {"state": "unavailable", "last_changed": self.RESTART}, calls=calls))
+        self.assertIn("[verified: %s unavailable since 2026-11-26 00:00 ET (1d 6h)]"
+                      % self.LAMP, out)
+        self.assertEqual(calls[0][0], [self.LAMP])
+        self.assertEqual(calls[0][1], NOW - datetime.timedelta(days=7))
+
+    def test_down_for_whole_window(self):
+        out = self._verify(self._history(
+            {"state": "unavailable", "last_changed": "2026-11-20T11:16:00+00:00"},
+            {"state": "unavailable", "last_changed": self.RESTART}))
+        self.assertIn("unavailable since before 2026-11-20 06:16 ET (>7d 0h)]", out)
+
+    def test_history_failure_falls_back_to_last_changed(self):
+        def broken(ids, start, end):
+            raise OSError("recorder down")
+        out = self._verify(broken)
+        self.assertIn("unavailable since 2026-11-27 05:00 ET (1h 16m)]", out)
+
+    def test_no_empty_parens_left(self):
+        out = self._verify(None)
+        self.assertNotIn("()", out)
+        self.assertNotIn("~30 hours (", out)
+        self.assertIn("Proposal: power-cycle the fixture.", out)
+
+
 if __name__ == "__main__":
     unittest.main()

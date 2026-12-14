@@ -28,13 +28,10 @@ spec:
           app:
             image:
               repository: ghcr.io/rwlove/comfyui-mcp
-              # -3 carries the idle-session reaper patch (rwlove/containers#596):
-              # upstream never expires abandoned HTTP sessions and the broker
-              # holds backend sessions for its 24h session length, so probe
-              # sessions leaked ~2.8 MB each and OOM'd the pod every ~6h.
-              # Idle expiry is set explicitly via COMFYUI_MCP_SESSION_IDLE_MS below.
-              # Renovate manages bumps.
-              tag: v0.52.206-3@sha256:f9257d7924c9c28e421d88ba6967b8194475e536e7a0fd835c022f0f14d0cf5a
+              # Upstream idle-session expiry (artokun/comfyui-mcp#3037) shipped in
+              # 0.52.208 and replaced our carry-patch. It is opt-in: it stays off
+              # unless COMFYUI_MCP_SESSION_IDLE_MS (below) is set. Renovate manages bumps.
+              tag: v0.52.208@sha256:3539b05676b39b4d859193e165dae74ec258edcf59a1f904d5292738cdf17056
             env:
               # comfyui-mcp checks npm and self-installs comfyui-mcp@latest at runtime
               # by default (dist/services/self-update.js): telemetry-adjacent egress
@@ -42,9 +39,9 @@ spec:
               COMFYUI_MCP_AUTO_UPDATE_DISABLE: "1"
               COMFYUI_MCP_PANEL_AUTOINSTALL: "0"
               # Expire HTTP sessions idle for 30 min. The broker never sends
-              # DELETE, so without expiry probe sessions leak until OOM. The
-              # carry-patch defaults to 30 min; upstream's fix (artokun/comfyui-mcp#3037)
-              # is opt-in (unset/0 = disabled), so keep this set after the patch retires.
+              # DELETE, so without expiry probe sessions leak until OOM. Upstream's
+              # expiry (artokun/comfyui-mcp#3037) is opt-in (unset/0 = disabled), so
+              # this must stay set.
               COMFYUI_MCP_SESSION_IDLE_MS: "1800000"
               # Streamable-HTTP transport (artokun added 2026-05-21).
               # See: rwlove/containers/comfyui-mcp/README.md

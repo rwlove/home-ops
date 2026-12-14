@@ -48,16 +48,13 @@ spec:
     domainFilters:
       - "${SECRET_DOMAIN}"
     env:
-      - name: &name CF_API_EMAIL
+      # Zone-scoped API token (Zone:DNS:Edit + Zone:Zone:Read, one zone),
+      # not the account-wide Global API Key.
+      - name: &name CF_API_TOKEN
         valueFrom:
           secretKeyRef:
             key: *name
             name: &secret external-dns-cloudflare-secret
-      - name: &name CF_API_KEY
-        valueFrom:
-          secretKeyRef:
-            key: *name
-            name: *secret
 
     extraArgs:
       # external-dns v0.22.0 changed the default annotation prefix to
@@ -89,7 +86,7 @@ spec:
 
     fullnameOverride: &app externaldns-cloudflare
 
-    # Run in its own user namespace: this pod holds the Cloudflare API key, so
+    # Run in its own user namespace: this pod holds the Cloudflare API token, so
     # container root maps to an unprivileged host UID range. Verified on both
     # node kernels (EL9 5.14 / EL10 6.12, CRI-O 1.36) — uid_map remapped,
     # secret + SA-token volumes readable. Chart value added in 1.24.0.

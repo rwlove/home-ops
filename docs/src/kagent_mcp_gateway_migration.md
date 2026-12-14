@@ -45,7 +45,8 @@ endpoint; the pilot starts with a single `kagent` scope (`mcp-system/kagent`) an
 grows it as agents migrate.
 
 **Auth plumbing (ns `ai`, mirrors mcp-system/open-webui):**
-`ExternalSecret kagent-mcp-gateway-authelia-client` (1P `mcp-gateway-authelia`) →
+`ExternalSecret kagent-mcp-gateway-authelia-client` (1P `mcp-kagent-authelia`, kagent's own
+Authelia client `mcp-kagent` since 2026-12-14; it was the shared `mcp-gateway-authelia`) →
 `CronJob kagent-mcp-gateway-jwt-rotator` (client-credentials grant to
 `https://auth.${SECRET_DOMAIN}/api/oidc/token`, `scope=audience=mcp-gateway`) →
 secret `kagent-mcp-gateway-jwt` (`token` raw, `authorization` = `Bearer <jwt>`).

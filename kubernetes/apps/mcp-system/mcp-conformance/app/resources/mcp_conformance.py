@@ -80,10 +80,11 @@ and the kagent cache in turn; the cause of all three was the netbox-mcp pod
 at its memory limit, then OOMKilled. Best-effort: a lookup error leaves the
 generic text in place.
 
-Auth: mints its OWN short-lived bearer each run via the SAME Authelia
-client-credentials flow the mcp-gateway-jwt-rotator CronJob uses (client_id/
-secret from the mcp-gateway-authelia-client secret, scope mcp-gateway) --
-authenticates as itself, never borrows a live consumer's token.
+Auth: mints its OWN short-lived bearer each run from its own Authelia
+client, `mcp-conformance` (client_id/secret from the
+mcp-conformance-authelia-client secret, scope mcp-gateway), the same
+client-credentials flow the consumers' rotators use -- authenticates as
+itself (sub=mcp-conformance), never borrows a live consumer's token.
 
 Confirm-before-report: a failed Check B canary is retried ONCE in-run, after
 CONFIRM_DELAY_S on a FRESH session, and only becomes a finding if the retry
@@ -208,8 +209,9 @@ def explain_call_error(name, err):
 
 
 # --------------------------------------------------------------------------
-# Auth -- mint our own bearer, same client-credentials flow as the broker's
-# own JWT rotator (kubernetes/apps/mcp-system/mcp-gateway/app/rotator-cronjob.yaml).
+# Auth -- mint our own bearer from the mcp-conformance client, same
+# client-credentials flow as the consumers' rotators (e.g.
+# kubernetes/apps/mcp-system/mcp-gateway/app/rotator-cronjob.yaml).
 # --------------------------------------------------------------------------
 def mint_token():
     body = urllib.parse.urlencode({
@@ -1077,12 +1079,12 @@ def main():
     except CredentialRejected as e:
         body = (
             "MCP PROBE CAN'T LOG IN (credential rejected)\n"
-            "  What's broken: Authelia refused the mcp-gateway client credential, so this probe "
-            "can't test anything. The broker's own JWT rotator uses the SAME credential -- if it "
-            "is also failing, every gateway consumer loses its tools when the current JWT expires.\n"
+            "  What's broken: Authelia refused the mcp-conformance client credential, so this probe "
+            "can't test anything. Each consumer's rotator uses its own client, so they are not "
+            "necessarily affected -- check their latest jobs before assuming an outage.\n"
             "  Likely cause: the client secret was rotated or the Authelia OIDC client changed.\n"
-            "  Where to look: kubectl -n mcp-system get externalsecret mcp-gateway-authelia-client; "
-            "kubectl -n mcp-system get jobs | grep jwt-rotator; Authelia logs for client 'mcp-gateway'.\n"
+            "  Where to look: kubectl -n mcp-system get externalsecret mcp-conformance-authelia-client; "
+            "kubectl -n mcp-system get jobs | grep jwt-rotator; Authelia logs for client 'mcp-conformance'.\n"
             "  Raw error: %s" % e)
         log("FATAL: %s" % body)
         report("MCP probe can't log in: Authelia rejected the client credential", body)

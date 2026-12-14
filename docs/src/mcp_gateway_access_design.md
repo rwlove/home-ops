@@ -249,9 +249,13 @@ before the next.
 8. Retire the `mcp-gateway` client and its 1Password item
    `mcp-gateway-authelia` last.
 
-**Status (2026-12-14).** Step 2 in review. Steps 1 and 3 to 8 not started.
+**Status (2026-12-14).** Step 1 done: the three clients exist and each mints
+a token with `sub` = its client ID. Step 2 merged (#17204). Step 3 in review:
+the ExternalSecrets read the new items, and mcp-conformance gets its own
+ExternalSecret (`mcp-conformance-authelia-client`). Steps 4 to 8 not started.
 
-**Rollback.** Before step 5, revert this PR: nothing uses the new routes. After
+**Rollback.** Before step 5, revert the step 2 PR: nothing uses the new routes.
+Step 3 reverts on its own: the old shared client still works everywhere. After
 a flip, revert that consumer's flip PR: its token still works on the general
 route until step 7. After step 7, revert the removal PR to restore the general
 route.
@@ -422,9 +426,13 @@ call.
    outage trigger was a missing CNP egress for the gateway pod's OCI pull to
    `quay.io:443`. A preloaded, digest-pinned image removes the runtime fetch
    dependency entirely.
-4. **Multiple identities.** Today the rotator mints **one** token from one
-   Authelia client (`mcp-gateway`), shared by every consumer — you cannot
-   differentiate clients that are all the same identity. Give each consumer
+4. **Multiple identities.** Done for minting (2026-12-14): Open WebUI
+   (`mcp-openwebui`), the laptop rotator (`mcp-laptop`), the kagent rotator
+   (`mcp-kagent`) and mcp-conformance (`mcp-conformance`) each mint from their
+   own Authelia client. Until a consumer moves to its own route, the general
+   route still admits its new identity, so the split is not yet enforced
+   there. Previously one Authelia client (`mcp-gateway`) was shared by every
+   consumer, and clients that are all the same identity can't be told apart. Give each consumer
    class its own Authelia OIDC client (`mcp-openwebui`, `mcp-claude-laptop`,
    …) so tokens carry a distinct `azp`. Clone the proven
    `mcp-gateway-jwt-rotator` CronJob per client.

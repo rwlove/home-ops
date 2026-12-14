@@ -17,14 +17,17 @@ spec:
           - mcp-gateway
         remoteJWKS:
           uri: "https://auth.${SECRET_DOMAIN}/jwks.json"
-  # Open WebUI's client (sub=mcp-openwebui) is confined to its own route,
-  # /openwebui/mcp, which pins the read-only openwebui virtual server. Refuse
-  # its token here so it can't reach the full catalog by dialing /mcp
-  # without that header. Every other identity is allowed, as before.
+  # Clients with their own route are refused here, so their token can't pick
+  # another virtual server by dialing /mcp with a different header:
+  #   mcp-openwebui -> /openwebui/mcp (read-only openwebui virtual server)
+  #   mcp-kagent    -> /kagent/mcp    (stage 2 flip, 2026-12-14)
+  # A consumer is added here only after it has moved to its own route (see
+  # docs/src/mcp_gateway_access_design.md, rollout step 5). Every other
+  # identity is allowed until the general route is removed (step 7).
   authorization:
     defaultAction: Allow
     rules:
-      - name: deny-openwebui-client
+      - name: deny-per-route-clients
         action: Deny
         principal:
           jwt:
@@ -33,3 +36,4 @@ spec:
               - name: sub
                 values:
                   - mcp-openwebui
+                  - mcp-kagent

@@ -138,6 +138,46 @@ spec:
               SM mislabeled, or /metrics endpoint hung past the 10s
               scrapeTimeout. The guarded upsert_weight write path (Crusher
               weight sync) will fail.
+        - alert: MCPBackendScrapeFailed
+          expr: absent(up{namespace="mcp-system", service="pr-mcp"} == 1)
+          for: 15m
+          labels:
+            severity: warning
+            backend: pr
+          annotations:
+            summary: "MCP backend pr-mcp unscrapable for ≥15m"
+            description: >-
+              scrape target `up{namespace=mcp-system, service=pr-mcp}` has
+              been absent or unhealthy for 15+ minutes. Pod likely down,
+              SM mislabeled, or /metrics endpoint hung past the 10s
+              scrapeTimeout. Agent PR proposals (pr_propose_pr) will fail,
+              and PrMcpRestrictedFilterEmpty below cannot fire.
+
+        # --- pr-mcp restricted-name filter required but empty. With
+        # RESTRICTED_FILTER_REQUIRED=true an empty list rejects every
+        # pr_propose_pr write (fail closed), and the agents only see a
+        # tool error. ExternalSecretNotReady covers a failed sync, but
+        # not a sync that succeeds with an empty or missing property, nor
+        # a deleted Secret (the envFrom is optional, so the pod still
+        # starts). The list is read at pod start; Reloader restarts the
+        # pod when the Secret changes. See
+        # docs/src/pr_mcp_restricted_name_filter.md. ---
+        - alert: PrMcpRestrictedFilterEmpty
+          expr: |
+            prmcp_restricted_filter_required{namespace="mcp-system"} == 1
+              and on (pod) prmcp_restricted_filter_loaded{namespace="mcp-system"} == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "pr-mcp restricted-name list empty — every agent PR is rejected"
+            description: >-
+              pr-mcp is running with RESTRICTED_FILTER_REQUIRED=true but no
+              restricted-name list loaded, so every pr_propose_pr call is
+              rejected. Check the ExternalSecret pr-mcp-restricted-names
+              and its 1Password item; once the Secret has the list again,
+              Reloader restarts the pod and the log should show
+              `restricted-name filter: ACTIVE`.
 
         # --- High-error-rate alert via normalized recording rule.
         # Adding a backend = adding its mcp.recording.<x>.rules group;

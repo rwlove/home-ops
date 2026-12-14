@@ -102,19 +102,20 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   - A row whose values OCR wrapped onto the next line may use that line only
     when the name line is bare (or holds only a footnote code), the next line
     starts with the value (a number or a qualitative word), and the layout is
-    not column-wise (a list of bare names, which may hold digits such as
-    `Vitamin B12` and footnote codes, followed by a list of values). A
-    preceding line is never used.
+    not column-wise (a list of bare name lines followed by a list of
+    values). A bare name line starts with a letter, has no colon, and holds
+    no value, range, date or units token such as `mg/dL`; any other
+    characters count (`Vitamin B12`, `Neutrophils %`, `Iron & TIBC`,
+    `Lymphs [%]`, a trailing footnote code). A preceding line is never used.
   - A test name with no letters, or one that is a units string, fails.
   - **Completeness.** Every result row under a results header must be
     extracted, including a row OCR wrapped onto two lines. A line that is
     the rest of a row with no name (it starts with the value), or a value
     line (a bare number, or a value then a range) in the block right under a
     bare name line, must be the second line of an extracted wrapped row. So
-    when the names of a column dump are bare (letters, digits, punctuation
-    such as `,` `(` `/`, footnote codes), its value lines (bare or full
-    values, `>`/`<` ranges, flags) are not attributed to a name. Names that
-    hold other characters (`%`, `#`) are not detected this way. A dropped row rejects the whole document. A row is a test name (letters, digits
+    when the last name line of a column dump is a bare name line, its value
+    lines (bare or full values, `>`/`<` ranges, flags) are not attributed to
+    a name. A dropped row rejects the whole document. A row is a test name (letters, digits
     allowed: `25-OH Vitamin D`, `eGFR`, `BUN/Creatinine Ratio`, `CA 19-9`;
     a qualitative word followed by more name words stays part of the name,
     as in `Absolute Large Unstained Cells`), then a

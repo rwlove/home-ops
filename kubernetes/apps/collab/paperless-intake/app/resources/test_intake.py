@@ -768,6 +768,31 @@ class FailOpenPathTest(unittest.TestCase):
         self.assertTrue(intake._bare_name_line("Vitamin B12 01"))
         self.assertFalse(intake._bare_name_line("Glucose 95 mg/dL 65-99"))
 
+    def test_column_dump_names_with_symbols_never_attribute_a_value(self):
+        for dump, name, value, units, rr in (
+                ("Neutrophils % 01\nLymphs % 01\n62 % 40-74\n30 % >14", "Lymphs %",
+                 "62", "%", "40-74"),
+                ("Neut % 01\nLymph % 01\n62 % 40-74\n30 % >14\n8", "Lymph %",
+                 "62", "%", "40-74"),
+                ("Iron & TIBC 01\nUIBC & Iron 01\n80 ug/dL 38-169\n12.4 ng/mL >3.0",
+                 "UIBC & Iron", "80", "ug/dL", "38-169"),
+                ("Lymphs [%] 01\nMonos [%] 01\n30 % 14-46\n8 % <12", "Monos [%]",
+                 "30", "%", "14-46"),
+                ("Neutrophils # 01\nLymphs # 01\n4.1 x10E3/uL 1.4-7.0\n2", "Lymphs #",
+                 "4.1", "x10E3/uL", "1.4-7.0")):
+            with self.subTest(dump=dump):
+                self.assertTrue(self.verify(dump, self.r(name, value, units, rr)))
+        self.assertEqual(self.verify("Lymphs % 01\n30 % 14-46",
+                                     self.r("Lymphs %", "30", "%", "14-46")), [])
+        for line in ("Neutrophils % 01", "Lymphs #", "Iron & TIBC 01", "Monos [%]", "Na+ 01",
+                     "BUN/Creatinine Ratio 01", "T4/T3 Ratio 01", "Vitamin B12"):
+            with self.subTest(line=line):
+                self.assertTrue(intake._bare_name_line(line))
+        for line in ("Lymphs % 30", "Lymphs [%] 14-46", "Lymphs % 03/04/2025",
+                     "Lymphs % x10E3/uL", "Lymphs %: see note", "% Lymphs", "62 % 40-74", ""):
+            with self.subTest(line=line):
+                self.assertFalse(intake._bare_name_line(line))
+
     def test_column_wise_check_on_its_own(self):
         # Without the value lines' completeness rule: the name lists alone.
         for names in (["Color, Urine 01", "Appearance, Urine 01"], ["Vitamin B12 01", "Folate 01"],

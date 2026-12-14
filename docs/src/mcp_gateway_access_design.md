@@ -39,10 +39,12 @@ its hard constraints carry forward here unchanged.
 > mcp-conformance canary flags any scoped profile that lists more tools than its
 > virtual server declares.
 >
-> **2026-12-14: per-consumer identities in progress.** The kagent fleet, the
-> laptop and mcp-conformance are getting their own Authelia clients and, for
-> the two consumers, their own routes that pin their virtual server, the same
-> shape as Open WebUI. See [Per-consumer identities](#per-consumer-identities).
+> **2026-12-14: per-consumer identities live; the general route is gone.** The
+> kagent fleet, the laptop and mcp-conformance have their own Authelia clients,
+> and each consumer dials its own route that pins its virtual server, the same
+> shape as Open WebUI. The general `/mcp` route (`mcp-gateway-internal`) and
+> its SecurityPolicy (`mcp-gateway-jwt`) were removed, so `/mcp` on the edge
+> returns 404. See [Per-consumer identities](#per-consumer-identities).
 
 Owner: home-ops
 Last updated: 2026-12-14
@@ -83,6 +85,12 @@ so a trailing space or different case is a 404, not a fall-through.
 was proven first and then removed. The allowlist is enforced at the edge only: a
 client that dials the broker Service inside the cluster does not pass through it.
 
+**Retired (2026-12-14).** The general route, and this allowlist with it, was
+removed in stage 2, step 7 of [Per-consumer identities](#per-consumer-identities).
+Every consumer now dials a route that sets its own virtual server, so no client
+chooses the header any more. The rest of this section is the history of the
+allowlist.
+
 **Rollout.** Two PRs, so the behaviour was proven live before it could cut anyone
 off:
 
@@ -110,8 +118,9 @@ off:
    changed as below.
 
 **Conformance.** (Since stage 2, step 5, the probe dials each consumer's own
-route. See [Per-consumer identities](#per-consumer-identities). The general-route
-cases below stay until that route is removed.) There is no unscoped session any
+route; the general-route cases below were replaced at step 7 by a gate that
+requires `/mcp` to return 404. See
+[Per-consumer identities](#per-consumer-identities).) There is no unscoped session any
 more, since the edge refuses it. mcp-conformance now (a) sends eight cases to `/mcp` with a valid token (one
 confirm retry before it reports). Five must return 404: no header, an unknown
 value, two values comma-joined, the wrong case, and the removed `concierge`
@@ -153,7 +162,7 @@ SecurityPolicy:
 Each route rewrites its prefix to the broker's `/mcp` and keeps the rest of the
 path, so `/kagent/mcp/stateful` reaches `/mcp/stateful`. Each route **sets**
 the header, which overwrites a spoofed value and every extra line. Each
-SecurityPolicy validates the same Authelia JWT as `mcp-gateway-jwt`
+SecurityPolicy validates the Authelia JWT the removed `mcp-gateway-jwt` did
 (`aud=mcp-gateway`) and has `defaultAction: Deny` with one allow rule on `sub`.
 For a `client_credentials` token Authelia sets `sub` to the client ID
 (`Session.GetSubject` in Authelia 4.39 falls back to the client ID when there
@@ -255,19 +264,23 @@ before the next.
    `/mcp` then matches no route on the edge and returns 404. The same PR
    deletes the general route's gate (`route: mcp-gateway-internal`) from
    mcp-conformance's `canary-tools.yaml`: its two-line cases expect 200 and
-   would then get 404.
+   would then get 404. It is replaced by a gate that sends `/mcp` and
+   `/mcp/stateful` with the probe's valid token and a valid header and
+   requires 404, so a route that serves `/mcp` again is caught.
 8. Retire the `mcp-gateway` client and its 1Password item
    `mcp-gateway-authelia` last.
 
-**Status (2026-12-14).** Steps 1 to 4 done: the three clients exist, the new
-routes are live (#17204), each rotator mints from its own client (#17206), and
-both rotators were fired, so the laptop token has `sub=mcp-laptop` and the
-kagent token `sub=mcp-kagent`. Step 5 in progress: kagent's RemoteMCPServer
-dials `/kagent/mcp/stateful` (#17207), and the general route refuses
-`sub=mcp-kagent`. The laptop's Claude Code and opencode entries dial
-`/laptop/mcp`, and the general route refuses `sub=mcp-laptop` (this change).
-mcp-conformance probes the per-consumer routes and their edge gates (#17213).
-Steps 6 to 8 not started.
+**Status (2026-12-14).** Steps 1–7 done. The three clients exist, the new
+routes are live (#17204), and each rotator mints from its own client (#17206):
+the laptop token has `sub=mcp-laptop` and the kagent token `sub=mcp-kagent`.
+kagent's RemoteMCPServer dials `/kagent/mcp/stateful` (#17207). The laptop's
+Claude Code and opencode entries dial `/laptop/mcp`. mcp-conformance probes
+the per-consumer routes and their edge gates (#17213). Before removal the
+general route refused `sub=mcp-kagent` (#17208) and `sub=mcp-laptop` (#17212),
+and the step 6 matrix passed: each token gets 200 with its own count on its own
+route and 403 everywhere else. The general route and `mcp-gateway-jwt` are
+removed (step 7, this change). Step 8, retiring the `mcp-gateway` client, is
+next.
 
 **Conformance on the per-consumer routes.** mcp-conformance's profiles dial
 each consumer's own route: `/kagent/mcp/stateful`, `/laptop/mcp/stateful` and
@@ -281,7 +294,7 @@ still sends `mcp-system/laptop`, while kagent and Open WebUI send nothing.
 | `mcp-gateway-kagent`, `-laptop`, `-openwebui` | a spoofed header naming another (or an unknown) virtual server; two header lines | 200 with exactly that route's own tool count from Check A |
 | same | a path just outside the route's prefix (`/kagent/mcpx`, …) | 404 |
 | same | no token; `kagent` also sends an unsigned token | 401 |
-| `mcp-gateway-internal` (until step 7) | the original eight allowlist cases | 404, or the first valid value's count |
+| none (the general route, removed at step 7) | `/mcp` and `/mcp/stateful` with a valid token and a valid header; `/mcp` with no header | 404 |
 
 A failing case is confirmed once before it is reported, and the report names
 the route. One thing is not probed: the 403 a *foreign* client gets on a
@@ -381,6 +394,10 @@ bypassed by anything in-cluster.** Tool ACLs are theater until this is shut.
 > Open WebUI's scoped `/openwebui/mcp` route, so it can't reach the full
 > catalog by dialing `/mcp` without the virtual-server header. Every other
 > identity is allowed as before.
+>
+> **2026-12-14:** `mcp-gateway-internal` and `mcp-gateway-jwt` were removed.
+> Each consumer route has its own SecurityPolicy that admits only its own client
+> (and `mcp-conformance`). See [Per-consumer identities](#per-consumer-identities).
 
 Options, lowest-risk first:
 

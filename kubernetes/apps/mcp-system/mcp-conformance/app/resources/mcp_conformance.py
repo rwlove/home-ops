@@ -32,10 +32,9 @@ Four check types:
     /openwebui/mcp), which SETS X-Mcp-Virtualserver server-side; its gate sends
     a spoofed header and two header lines and requires exactly that route's own
     tool count, a wrong path and requires 404, and no or an invalid token and
-    requires 401. The general route (mcp-gateway-internal) accepts /mcp only
-    when the header exactly equals a live virtual server; its gate sends no
-    header, unknown, comma-joined and two-line cases and requires 404 or the
-    first valid value's count. That gate goes with the route (stage 2 step 7).
+    requires 401. The general /mcp route was removed (stage 2 step 7); one
+    more gate sends /mcp and /mcp/stateful with a valid token and header and
+    requires 404, so a route that serves /mcp again is caught.
     A foreign client's 403 is not probed: this probe's own client is admitted
     on every route, and it never reads another consumer's credential.
 
@@ -448,9 +447,9 @@ def virtualserver_fail_open_findings(tool_counts, profiles, declared):
     """The broker FAILS OPEN on a virtual server it doesn't know: an unknown
     X-Mcp-Virtualserver value (typo, VS not yet loaded, controller unable to
     write config) returns the full catalog instead of an error
-    (internal/broker/filtered_tools_handler.go applyVirtualServerFilter). The
-    edge allowlist keeps a client from sending an unlisted value, but a listed
-    virtual server the broker has not loaded still fails open. A scoped profile
+    (internal/broker/filtered_tools_handler.go applyVirtualServerFilter). Each
+    consumer route sets its own value, so a client can't send an unlisted one,
+    but a virtual server the broker has not loaded still fails open. A scoped profile
     that lists MORE tools than its virtual server declares (or whose virtual
     server doesn't exist) is that failure. Matters most for open-webui, whose
     scope is its read-only boundary. `declared` is None when the k8s read
@@ -484,11 +483,10 @@ def virtualserver_fail_open_findings(tool_counts, profiles, declared):
 
 
 # --------------------------------------------------------------------------
-# Edge gates -- one per route in canary-tools.yaml `edge_gates`. The general
-# route must refuse every request whose X-Mcp-Virtualserver is not exactly a
-# known virtual server; each per-consumer route must serve only its own virtual
-# server whatever header the client sends, refuse a wrong path, and refuse a
-# request without a valid token.
+# Edge gates -- one per route in canary-tools.yaml `edge_gates`. Each
+# per-consumer route must serve only its own virtual server whatever header the
+# client sends, refuse a wrong path, and refuse a request without a valid
+# token. The removed general /mcp route must stay gone (404).
 # --------------------------------------------------------------------------
 def edge_probe(token, path, values):
     """POST an MCP initialize to the edge with one X-Mcp-Virtualserver header LINE
@@ -639,7 +637,9 @@ def edge_gate_findings(token, gate, probe=edge_probe, sleep=time.sleep, vs_count
         log("Edge gate [%s]: %s" % (case["name"], got))
     if not failed:
         return []
-    route = gate.get("route", "mcp-gateway-internal")
+    route = gate.get("route", "unnamed route")
+    look = gate.get("look") or ("kubectl -n mcp-system get httproute %s -o yaml; "
+                                "kubectl -n mcp-system get securitypolicy" % route)
     return [
         "THE GATEWAY'S VIRTUAL-SERVER GATE IS NOT HOLDING (%s)\n"
         "  What's broken: %d request(s) to %s were not handled as required (%s). A client that "
@@ -648,11 +648,10 @@ def edge_gate_findings(token, gate, probe=edge_probe, sleep=time.sleep, vs_count
         "  Likely cause: the route's rules, header overwrite or path rewrite changed, its "
         "SecurityPolicy is detached, another route now matches this path, or the edge gateway is "
         "unhealthy.\n"
-        "  Where to look: kubectl -n mcp-system get httproute %s -o yaml; "
-        "kubectl -n mcp-system get securitypolicy; "
+        "  Where to look: %s; "
         "kubectl -n network get pods -l app.kubernetes.io/name=envoy"
         % (route, len(failed), gate["path"],
-           "; ".join("%s: %s" % (c["name"], got) for c, got in failed), route)
+           "; ".join("%s: %s" % (c["name"], got) for c, got in failed), look)
     ]
 
 

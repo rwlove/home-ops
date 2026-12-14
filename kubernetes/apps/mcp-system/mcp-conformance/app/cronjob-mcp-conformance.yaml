@@ -46,7 +46,11 @@ spec:
           # the k8s API (read-only, 2 CRD types -- see rbac.yaml). This is
           # the one CronJob in this tier that needs it.
           automountServiceAccountToken: true
-          restartPolicy: OnFailure
+          # Never, to match backoffLimit 0: with OnFailure the kubelet re-ran
+          # a failed container in place (re-sending the findings email), and
+          # the Job was still marked Failed even when that re-run passed.
+          # One attempt per tick; the Job status is that attempt's result.
+          restartPolicy: Never
           containers:
             - name: conformance
               image: docker.io/library/python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d

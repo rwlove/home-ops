@@ -194,6 +194,50 @@ Apply, do the work, delete the Silence (or let it expire).
 For the broader fleet you can match `namespace=mcp-system` instead of
 `alertname` — that catches `MCPGatewayDown` too.
 
+### Deliberate broker restart: silence first, unsilence when done
+
+Recreating the broker pod (1 replica) cuts every open ext_proc stream
+from the Gateway's Envoy pods at once. On 2026-12-14 a 13-second recreate
+counted 72 failed streams in one burst, and then none.
+`MCPGatewayExtProcStreamFailures` (`increase(...[15m]) >= 5 for: 5m`)
+fires about 5 minutes later. It clears on its own when the burst leaves
+the 15-minute window, about 15 minutes after the restart. Nothing is
+failing by then, so the page is noise.
+
+1. **Silence first.** Apply this before you touch the pod:
+
+   ```yaml
+   apiVersion: observability.giantswarm.io/v1alpha2
+   kind: Silence
+   metadata:
+     name: mcp-maintenance-broker-restart
+     namespace: observability
+   spec:
+     matchers:
+       - name: alertname
+         value: MCPGatewayExtProcStreamFailures
+         isRegex: false
+     comment: "Planned mcp-gateway broker pod recreate"
+     duration: 30m
+   ```
+
+2. Recreate the pod and run the federation checks for the change you are
+   rolling out.
+3. **Unsilence when done.** Wait until
+   `ALERTS{alertname="MCPGatewayExtProcStreamFailures"}` returns nothing
+   and `increase(envoy_http_ext_proc_streams_failed{namespace="mcp-system"}[15m])`
+   is below 5. Then delete the Silence:
+   `kubectl -n observability delete silence mcp-maintenance-broker-restart`.
+   Deleting it while the alert is still pending or firing lets the page
+   through. `duration: 30m` is only a backstop for a forgotten delete.
+
+If failures keep climbing after the new pod is Ready, the restart did not
+recover. Delete the Silence at once and treat the alert as real.
+
+`MCPBrokerNotReady` has `for: 10m`, so a restart that lasts seconds does
+not reach it. Leave it unsilenced so it still catches a pod that fails
+to come back.
+
 ## Cardinality budget
 
 Per Class A backend (assuming ~10 tools, 11 latency buckets):

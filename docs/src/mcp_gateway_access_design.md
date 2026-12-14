@@ -234,7 +234,8 @@ before the next.
 5. Flip one consumer at a time to its own route: kagent's RemoteMCPServer URL,
    then the laptop's `lovenet-gateway` URL, then mcp-conformance's profiles
    and edge cases. Each flip PR also adds that consumer's `sub` to the
-   `deny-openwebui-client` rule in `securitypolicy.yaml`, and the proof
+   `deny-per-route-clients` rule (formerly `deny-openwebui-client`) in
+   `securitypolicy.yaml`, and the proof
    includes a 403 for that token on the general route. A flipped consumer has
    already left `/mcp`, so the deny breaks nothing, and it closes the
    cross-consumer window per consumer instead of all at once at step 7.
@@ -253,8 +254,9 @@ before the next.
 routes are live (#17204), each rotator mints from its own client (#17206), and
 both rotators were fired, so the laptop token has `sub=mcp-laptop` and the
 kagent token `sub=mcp-kagent`. Step 5 in progress: kagent's RemoteMCPServer
-dials `/kagent/mcp/stateful`; its general-route deny follows in a separate PR
-once kagent is verified on the new route. Steps 6 to 8 not started.
+dials `/kagent/mcp/stateful` (#17207), and the general route refuses
+`sub=mcp-kagent`. Laptop and mcp-conformance flips next. Steps 6 to 8 not
+started.
 
 **Rollback.** Before step 5, revert the step 2 PR: nothing uses the new routes.
 Step 3 reverts on its own: the old shared client still works everywhere. After

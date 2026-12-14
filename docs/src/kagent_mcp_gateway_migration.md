@@ -34,7 +34,10 @@ hand-maintained per-backend CiliumNetworkPolicy fan-out to a single gateway hop.
 | SSE backends | **Re-front as streamable-http** | MCP spec deprecated HTTP+SSE for Streamable HTTP; every federated backend is already streamable-http; also fixes pump-mcp's discovery failure |
 | Per-tool authz | **Keep per-agent `toolNames` allowlist; defer Authorino** | Authorino `AuthPolicy` on the shared gateway fail-closes cluster-wide (prior outage); real per-tool enforcement needs a dedicated gateway (separate project) |
 
-**Consumption shape:** kagent points `RemoteMCPServer`(s) at the gateway endpoint
+**Consumption shape** (as designed for the pilot; since 2026-12-14 the
+RemoteMCPServer dials kagent's own route `https://mcp.${SECRET_DOMAIN}/kagent/mcp/stateful`,
+which sets `X-Mcp-Virtualserver: mcp-system/kagent` server-side, and the general
+`/mcp` route no longer exists): kagent points `RemoteMCPServer`(s) at the gateway endpoint
 (`https://mcp.${SECRET_DOMAIN}/mcp`) and each agent keeps a `tools[]` allowlist —
 but rewritten to the gateway's **prefixed** names. Each gateway `RemoteMCPServer`
 carries two `headersFrom` entries: `Authorization` (from the rotator secret

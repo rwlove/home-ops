@@ -342,25 +342,32 @@ class EdgeGate(unittest.TestCase):
         with mock.patch.object(m.http.client, "HTTPSConnection", FakeConn):
             self.assertEqual(m.edge_probe_tools("tok", "/mcp", ["x"]), (404, None, None))
 
-    def test_manifest_cases_are_well_formed(self):
-        """The general route's gate, kept until that route is deleted (stage 2 step 7)."""
+    def test_removed_general_route_stays_gone(self):
+        """Stage 2 step 7 removed the general route: /mcp and /mcp/stateful with a
+        valid token and a valid header must 404, and no gate may still expect the
+        general route's allowlist behaviour."""
         gates = load_manifest()["edge_gates"]
-        gate = next(g for g in gates if g["route"] == "mcp-gateway-internal")
+        self.assertNotIn("mcp-gateway-internal", [g.get("route") for g in gates])
+        gone = [g for g in gates if g["path"] == "/mcp"]
+        self.assertEqual(len(gone), 1)
+        gate = gone[0]
         self.assertEqual(gate["expect_status"], 404)
-        self.assertEqual(gate["path"], "/mcp")
-        self.assertIn([], [c["values"] for c in gate["cases"]])
-        cases = {c["name"]: c for c in gate["cases"]}
-        for name in ("valid then unknown", "valid then empty", "unknown then valid"):
-            self.assertEqual(cases[name]["expect_vs"], "mcp-system/kagent")
-            self.assertEqual(len(cases[name]["values"]), 2)
-        refused = [c for c in gate["cases"] if "expect_vs" not in c]
-        self.assertGreaterEqual(len(refused), 5)
-        self.assertIn(["mcp-system/concierge"], [c["values"] for c in refused])
-        self.assertIn(["mcp-system/KAGENT"], [c["values"] for c in refused])
-        known = {"mcp-system/kagent", "mcp-system/laptop", "mcp-system/openwebui"}
-        for c in refused:
-            self.assertFalse(len(c["values"]) == 1 and c["values"][0] in known,
-                             "a single known value would be ACCEPTED, not refused")
+        self.assertTrue(gate.get("look"))
+        paths = {c.get("path", gate["path"]) for c in gate["cases"]}
+        self.assertEqual(paths, {"/mcp", "/mcp/stateful"})
+        for c in gate["cases"]:
+            self.assertNotIn("expect_vs", c)
+            self.assertNotIn("auth", c, "must use the probe's valid token, or a 401 would mask a live route")
+        self.assertTrue(any(c["values"] == ["mcp-system/kagent"] for c in gate["cases"]))
+
+    def test_gate_report_uses_its_own_where_to_look(self):
+        gate = {"route": "(none)", "look": "LOOK-HERE", "path": "/mcp", "expect_status": 404,
+                "cases": [{"name": "c", "values": ["mcp-system/kagent"]}]}
+        with mock.patch("mcp_conformance.log"):
+            f = m.edge_gate_findings("tok", gate, lambda *a: (200, None), sleep=lambda s: None)
+        self.assertEqual(len(f), 1)
+        self.assertIn("LOOK-HERE", f[0])
+        self.assertIn("c: HTTP 200", f[0])
 
     def test_every_consumer_route_has_a_complete_gate(self):
         """Each per-consumer route: a spoofed header and two header lines that must

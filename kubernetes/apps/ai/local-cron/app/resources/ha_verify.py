@@ -426,8 +426,9 @@ def _check_chunk(chunk, facts, now):
                 new = "\n".join(lines)
                 if new != work:
                     work = new
-                    reasons.append("duration replaced from %s last_changed"
-                                   % first["id"])
+                    reasons.append("duration replaced from %s %s" % (
+                        first["id"], "recorder history"
+                        if first.get("down_since") else "last_changed"))
             if device_up and _DEVICE_UP not in work:
                 lines = work.split("\n")
                 lines[0] = lines[0].rstrip() + (
@@ -505,10 +506,15 @@ def verify(body, log=None, render=None, now=None, history=None):
             try:
                 starts = _down_starts(history(down, window, now), window)
             except Exception as e:  # noqa: BLE001 -- fall back to last_changed
-                starts = {}
+                starts = None
                 if log:
                     log("ha-verify: recorder history unavailable (%s); "
                         "durations from last_changed" % e)
+            missing = [e for e in down if starts is not None and e not in starts]
+            if missing and log:
+                log("ha-verify: recorder history has no rows for %s; "
+                    "durations from last_changed" % ", ".join(missing))
+            starts = starts or {}
             for eid, (start, bounded) in starts.items():
                 if eid in facts:
                     facts[eid]["down_since"] = start

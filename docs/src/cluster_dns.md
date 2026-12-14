@@ -71,8 +71,9 @@ Instead:
   `<pod>.<svc>.media` form above, expand exactly as before, so the real-TLD
   namespaces stay safe. It does nothing for 1-2 dot names such as
   `api.github.com`; those need a trailing dot or a lower `ndots`. Set on
-  `memory-mcp`, `home-assistant` and `birdcam-youtube` (the top sources of
-  4-dot search-suffix misses, 2026-12-13); `frigate` runs `ndots:2` for its
+  `memory-mcp`, `home-assistant`, `birdcam-youtube`, `blackbox-exporter`,
+  `vector-aggregator` and `immich-pet-tagger` (the top sources of 4-dot
+  search-suffix misses, 2026-12-13 and 2026-12-14); `frigate` runs `ndots:2` for its
   own reason.
 - **The extra search-suffix lookups for external names** are answered
   inside the cluster or the LAN, never by the internet.

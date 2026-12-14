@@ -13,9 +13,15 @@ spec:
   values:
     # Fail a lost DNS packet over in 1s, not glibc's default 5s (x2). ~1% of
     # cluster DNS UDP is lost between nodes (docs/src/cluster_dns.md); this pod
-    # is one of the heaviest DNS clients. ndots/search are unchanged (merged).
+    # is one of the heaviest DNS clients. Search list unchanged. ndots:3 sends
+    # 4-dot in-cluster probe names (windmill-app.home.svc.cluster.local,
+    # kubernetes.default.svc.cluster.local) straight to CoreDNS instead of
+    # through every search suffix first; names with <3 dots still expand. See
+    # docs/src/cluster_dns.md.
     dnsConfig:
       options:
+        - name: ndots
+          value: "3"
         - name: timeout
           value: "1"
         - name: attempts

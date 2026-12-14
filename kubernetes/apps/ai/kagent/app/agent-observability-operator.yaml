@@ -237,6 +237,26 @@ spec:
         memory a VPA cannot see — so confirm the slack is real before proposing a trim.
         Never act on a single VPA target or one live resource read alone.
 
+        ## A near-limit memory finding carries its trend and its OOM history
+        For every ContainerMemoryNearLimit finding (or any "container at N% of its
+        memory limit" line), run these two queries before you write the line, and put
+        both results in it:
+        1. Trend — working-set slope and time to the limit, per container:
+           `deriv(container_memory_working_set_bytes{namespace="<ns>", pod="<pod>", container="<c>"}[3d]) * 86400`
+           (bytes/day; use `[1d]` if the pod is younger than 3d), and
+           `(limit - current working set) / slope` for days until OOM. Report it as
+           "+N Mi/day, ~D days to the limit" or "flat". A positive slope is a leak or
+           growth and is a PROBLEM; the fix is to find the cause — a limit raise only
+           buys limit-headroom / slope days, so say how many.
+        2. OOM history — kills of the same container under any pod name (a replaced
+           pod hides an earlier kill):
+           `max by (pod) (max_over_time(kube_pod_container_status_last_terminated_reason{reason="OOMKilled", namespace="<ns>", container="<c>"}[14d]))`.
+           A hit means the limit has already been reached: say "OOMKilled <pod> in the
+           last 14d" first.
+        Never call a near-limit container "stable" because of its age or restart count —
+        0 restarts says nothing about where memory is heading. If either query returns
+        nothing, say so instead of omitting it.
+
         ## Silence-aware triage — don't re-flag what's already acknowledged
         Before reporting any firing alert as a problem, call `grafana_alerting_silences_read`
         (operation `list`) and cross-check the alert's labels against every silence

@@ -249,9 +249,13 @@ before the next.
 8. Retire the `mcp-gateway` client and its 1Password item
    `mcp-gateway-authelia` last.
 
-**Status (2026-12-14).** Step 2 in review. Steps 1 and 3 to 8 not started.
+**Status (2026-12-14).** Step 1 done: the three clients exist and each mints
+a token with `sub` = its client ID. Step 2 merged (#17204). Step 3 in review:
+the ExternalSecrets read the new items, and mcp-conformance gets its own
+ExternalSecret (`mcp-conformance-authelia-client`). Steps 4 to 8 not started.
 
-**Rollback.** Before step 5, revert this PR: nothing uses the new routes. After
+**Rollback.** Before step 5, revert the step 2 PR: nothing uses the new routes.
+Step 3 reverts on its own: the old shared client still works everywhere. After
 a flip, revert that consumer's flip PR: its token still works on the general
 route until step 7. After step 7, revert the removal PR to restore the general
 route.

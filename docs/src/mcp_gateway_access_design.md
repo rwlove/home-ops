@@ -264,9 +264,10 @@ routes are live (#17204), each rotator mints from its own client (#17206), and
 both rotators were fired, so the laptop token has `sub=mcp-laptop` and the
 kagent token `sub=mcp-kagent`. Step 5 in progress: kagent's RemoteMCPServer
 dials `/kagent/mcp/stateful` (#17207), and the general route refuses
-`sub=mcp-kagent`. The laptop config dials `/laptop/mcp/stateful`; its deny
-waits for a confirmed new session. mcp-conformance probes the per-consumer
-routes and their edge gates (this change). Steps 6 to 8 not started.
+`sub=mcp-kagent`. The laptop's Claude Code and opencode entries dial
+`/laptop/mcp`, and the general route refuses `sub=mcp-laptop` (this change).
+mcp-conformance probes the per-consumer routes and their edge gates (#17213).
+Steps 6 to 8 not started.
 
 **Conformance on the per-consumer routes.** mcp-conformance's profiles dial
 each consumer's own route: `/kagent/mcp/stateful`, `/laptop/mcp/stateful` and

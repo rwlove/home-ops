@@ -67,7 +67,13 @@ ExternalSecret into the env var `DATACLASS_APP_NAMES` (the name
 - **`RESTRICTED_FILTER_REQUIRED: "true"`** (set since 2026-12-13): an empty
   list rejects every write (fail closed). If the ExternalSecret stops syncing
   or the 1Password item is removed, `pr_propose_pr` returns an error instead of
-  posting unchecked; restore the item to recover.
+  posting unchecked; restore the item to recover (Reloader restarts the pod
+  when the Secret changes).
+- **Alerting:** a failed sync fires the cluster-wide `ExternalSecretNotReady`.
+  A sync that succeeds with an empty list, or a deleted Secret, fires
+  `PrMcpRestrictedFilterEmpty` (required but nothing loaded, 5m), from the
+  pod's `prmcp_restricted_filter_*` gauges. `MCPBackendScrapeFailed`
+  (`backend: pr`) fires if those gauges stop being scraped.
 - A malformed `re:` entry is skipped and counted, never raised.
 
 ## Rollout and end-to-end verification

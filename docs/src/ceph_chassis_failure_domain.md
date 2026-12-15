@@ -18,7 +18,8 @@ two or more copies on that server. Every CNPG cluster lives on
 of them.
 
 With `chassis`, that server is one chassis (`beast`) and each bare-metal
-OSD node is its own chassis. Five chassis, size 3: every PG has at most
+OSD node is its own chassis. Six chassis since master2's OSD joined
+(chassis `ms01`, 2026-12-15), size 3: every PG has at most
 one copy on `beast`, and taking it offline leaves every PG active (two
 copies, degraded).
 
@@ -71,6 +72,8 @@ Simulated from `pg dump` (straw2, approximate; Phase 0 replaces it with
 - About 460 GiB of growth before the small OSDs reach nearfull.
 - Always `ceph osd set noout` before taking `beast` down.
 - A sixth chassis (a new OSD node) fixes the worker3 and growth limits.
+  Added 2026-12-15: master2's 2 TB OSD (chassis `ms01`). The table above
+  is the five-chassis picture.
   Keep nearfull/backfillfull/full at 0.85/0.90/0.95 and size at 3.
 
 ## Procedure

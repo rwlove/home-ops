@@ -8,7 +8,8 @@ step.
 ## Cluster baseline
 
 - Deployment: `kubernetes/apps/rook-ceph/rook-ceph/`
-- ~8 OSDs spread across worker nodes, 3-way replication on the
+- 9 OSDs, one per OSD node (master1, master2, worker1-3 and the beast
+  VMs worker4-7), 3-way replication on the
   `ceph-block` pool (per `storage-class.instructions.md`)
 - Mons live on dedicated control-plane / mon nodes per the
   CephCluster CR
@@ -57,7 +58,7 @@ kubectl -n rook-ceph get pods -l app=rook-ceph-osd | grep -v Running
 4. Verify replication health: `ceph -s` reports `HEALTH_OK` and
    zero `misplaced` or `degraded` PGs.
 
-With 3-way replication and 8 OSDs, losing one OSD is fully
+With 3-way replication and 9 OSDs, losing one OSD is fully
 tolerated. The recovery window is the only at-risk period; don't
 lose a second OSD during it.
 
@@ -190,7 +191,7 @@ Expect Tier 3 recovery to take 4–8 hours total: ~30 min teardown,
   `docs/src/cluster_upgrade.md`. Two options: wait for `ceph -s`
   HEALTH_OK + zero remapped/misplaced PGs, OR `kubectl delete pod
   -n rook-ceph rook-ceph-osd-N-...` directly (bypasses eviction
-  API; safe with 8 OSDs + 3-way replication for the ~10-min
+  API; safe with 9 OSDs + 3-way replication for the ~10-min
   recovery window).
 - **OSD pods stuck on `Init:0/N`.** Usually a `lvm tag`
   mismatch on the disk after a hard power loss. Clear it with

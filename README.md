@@ -93,7 +93,7 @@ Storage tiers are picked deliberately per workload — see [`storage-class.instr
 | Role | Hostname  | Device              | CPU | RAM   | OS         | Storage / Accelerators       | Notes                                 |
 |------|-----------|---------------------|-----|-------|------------|------------------------------|---------------------------------------|
 | 🧠   | master1   | bare-metal          | 4   | 32 GB | CentOS 10  | 990 PRO (OS + etcd LV) · SN570 (Longhorn + Ceph OSD) | Intel iGPU · RTL-SDR · control plane  |
-| 🧠   | master2   | Minisforum MS-01    | 16  | 32 GB | CentOS 10  | NVMe (etcd on PM983)         | bare-metal control plane              |
+| 🧠   | master2   | Minisforum MS-01    | 16  | 32 GB | CentOS 10  | PM983 (etcd) · NM790 (Ceph OSD) · NV3 (Longhorn) | bare-metal control plane              |
 | 🧠   | master3   | VM on **beast**     | 3   | 10.5 GB | CentOS 10  |                              | virtualized control plane             |
 | 💪   | worker1   | ThinkCentre M910x   | 8   | 32 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   | Sonoff Zigbee dongle                  |
 | 💪   | worker2   | ThinkCentre M910x   | 8   | 32 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   | ZWA-2 Z-Wave dongle                   |

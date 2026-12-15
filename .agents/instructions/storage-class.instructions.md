@@ -176,9 +176,11 @@ New Longhorn volumes need:
 
 - `unmapMarkSnapChainRemoved=enabled` set per-Volume to prevent
   snapshot-pinned slack.
-- `dataLocality: disabled` on any volume whose workload can attach to
-  master2: it has no Longhorn disk, so `best-effort` can never place a
-  local replica there (phantom stopped replica + `LocalReplicaSchedulingFailure`).
+- `dataLocality: disabled` on any volume whose workload can attach to a
+  Longhorn node with no disk (today only `spark`): `best-effort` can never
+  place a local replica there (phantom stopped replica +
+  `LocalReplicaSchedulingFailure`). master2 had no Longhorn disk until
+  2026-12-15; the volumes set to `disabled` for it can stay that way.
 - `chmod 755` on `lost+found` if the app runs non-root — fresh ext4
   PVCs ship with `lost+found` at `root:root` mode-700, and non-root
   containers enumerating the root directory crash with `EACCES`.

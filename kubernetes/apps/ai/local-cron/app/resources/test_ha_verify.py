@@ -187,6 +187,39 @@ class EntityIdCheck(unittest.TestCase):
         self.assertNotIn("unverified entity", out)
 
 
+class ModelDurationStripped(unittest.TestCase):
+    # 2026-12-15: "~29h since Dec 13 06:17 ET" survived next to the verified
+    # ">7d" tag; only ISO dates were stripped.
+    LAMP = "light.family_room_tall_lamp"
+
+    def _out(self, body, eid):
+        return ha_verify.verify(body, render=_renderer(_row(eid)), now=NOW)
+
+    def test_month_name_date_and_leading_estimate_removed(self):
+        body = ("- %s (Zigbee2MQTT Philips Hue): real down, unavailable ~29h "
+                "since Dec 13 06:17 ET. zigbee2mqtt pod + EMQX healthy." % self.LAMP)
+        out = self._out(body, self.LAMP)
+        self.assertNotIn("29h", out)
+        self.assertNotIn("Dec 13", out)
+        self.assertIn("unavailable. zigbee2mqtt pod + EMQX healthy.", out)
+        self.assertIn("[verified: %s unavailable since 2026-11-27 03:13 ET"
+                      % self.LAMP, out)
+
+    def test_bare_clock_time_removed(self):
+        body = "- %s: unavailable 11h since 00:00 ET (last value 1.9 gal)." % TREE_SW
+        out = self._out(body, TREE_SW)
+        self.assertNotIn("11h", out)
+        self.assertNotIn("00:00", out)
+        self.assertIn("unavailable (last value 1.9 gal).", out)
+
+    def test_marked_estimate_removed_plain_window_kept(self):
+        body = ("- %s offline for about 3 days; no numeric reading in the "
+                "last 48h." % TREE_SW)
+        out = self._out(body, TREE_SW)
+        self.assertNotIn("about 3 days", out)
+        self.assertIn("in the last 48h", out)
+
+
 class BatteryLevelCheck(unittest.TestCase):
     # 2026-12-11: the kitchen door lock's latched "Replace battery soon"
     # maintenance status was mailed three days after a swap (battery 100%).

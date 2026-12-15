@@ -488,11 +488,18 @@ Tempo's metrics-generator is off, so group the rows by hand (or with
 `grafana_search_tempo_traces`). The aggregate counter is in Prometheus:
 
 ```promql
-sum by (pod) (increase({__name__=~"envoy_http_.*rbac.*shadow_denied", namespace="mcp-system"}[24h]))
+sum by (pod) (increase(envoy_http_rbac{namespace="mcp-system", job="mcp-system/mcp-gateway-istio", authz_dry_run_result="denied"}[24h]))
 ```
 
-About 12 an hour come from the three conformance controls. A
-`shadow_allowed` counter above zero proves the policy is attached at all.
+Envoy's `rbac.istio_dry_run_deny_.shadow_allowed` / `shadow_denied`
+counters reach Prometheus as one metric, `envoy_http_rbac`, with
+`authz_dry_run_result` set to `allowed` or `denied`. Both the gateway's own
+PodMonitor (`job="mcp-system/mcp-gateway-istio"`) and Istio's cluster-wide
+`istio-system/envoy-stats` scrape the same pods, so pin one `job` or every
+sum doubles (checked live 2026-12-15).
+
+About 12 an hour come from the three conformance controls. An `allowed`
+series above zero proves the policy is attached at all.
 
 How to read a row:
 
@@ -507,11 +514,12 @@ How to read a row:
   by no virtual server today; decide whether that consumer needs the server.
 
 **Proposed alerts (not added).** In `mcp-system/observability`:
-`MCPGatewayAuthzPolicyDetached` when the summed `shadow_allowed` and
-`shadow_denied` rate is 0 for 30 minutes while ext_proc traffic is above 0,
-and `MCPGatewayAuthzShadowDenies` when `shadow_denied` grows by more than 18
-an hour (1.5 times the probe's share) for 2 hours. After stage 4 the second
-one moves to `rbac.denied`.
+`MCPGatewayAuthzPolicyDetached` when the `envoy_http_rbac` rate (both
+`authz_dry_run_result` values, one `job`) is 0 for 30 minutes while ext_proc
+traffic is above 0, and `MCPGatewayAuthzShadowDenies` when the `denied`
+series grows by more than 18 an hour (1.5 times the probe's share) for
+2 hours. After stage 4 the second one moves to the enforced `rbac.denied`
+counter.
 
 ### Known gaps
 

@@ -69,7 +69,8 @@ and the 2026-11-27 production email of the smart-home triage):
    disabled OpenPlantbook upload was still mailed once the model filed it as a
    finding. A chunk whose named entities are ALL expected-down
    (_EXPECTED_PREFIXES, plus the OpenPlantbook problem sensor while
-   sensor.openplantbook_upload_status reads `disabled`) is DROPPED. The KNOWN
+   sensor.openplantbook_upload_status reads `disabled`, and the well
+   gallons-per-cycle ratio before the pump's 5th start of the day) is DROPPED. The KNOWN
    FLAKY entities (propane, front-door camera) are not in that set: they are
    reportable under conditions only the agent checks.
 
@@ -131,6 +132,7 @@ _KNOWN_NOISE_PREFIXES = (
     "sensor.propane_percentage",
     "camera.reolink_frontdoor",
     "binary_sensor.openplantbook_upload_problem",
+    "sensor.well_water_per_pump_cycle",
     "light.kitchen_sink",                     # Hue bulb on a dumb wall switch
     "select.0x0017880106758823_",             # ... and its Z2M config entities
     "number.0x0017880106758823_",
@@ -155,17 +157,21 @@ _EXPECTED_PREFIXES = (
     "update.0x0017880106758823",
     "button.kitchen_sink_",
 )
-# Expected-down only while another entity holds a state.
+# Expected-down only while another entity holds a state (a string), or while
+# its state passes a predicate.
 _EXPECTED_WHEN = {
     "binary_sensor.openplantbook_upload_problem":
         ("sensor.openplantbook_upload_status", "disabled"),
+    # Gated until the pump's 5th start of the day (HA well_pressure_tank.yaml).
+    "sensor.well_water_per_pump_cycle":
+        ("sensor.well_pump_cycles_today", lambda s: _num(s) < 5),
 }
 # For a chunk that names no entity_id at all: these name-fragments stand in for
 # the allowlist.
 _KNOWN_NOISE_WORDS = re.compile(
     r"(?i)pool[ _]controller|whisperflo|pool (?:pump|temperature|temp probe|light)|"
     r"propane|pro check|openplantbook|front[- ]?door camera|reolink[_ ]frontdoor|"
-    r"kitchen[ _]sink"
+    r"kitchen[ _]sink|water per (?:well )?pump cycle"
 )
 # Dismissal reasoning. Deliberately narrow: wording the model used to write off a
 # real outage, not general prose.
@@ -336,11 +342,22 @@ def _known_noise(entity_id):
     return entity_id.startswith(_KNOWN_NOISE_PREFIXES)
 
 
+def _num(state):
+    """A numeric state as float; NaN (fails every comparison) when it isn't."""
+    try:
+        return float(state)
+    except (TypeError, ValueError):
+        return float("nan")
+
+
 def _expected_down(entity_id, facts):
     if entity_id.startswith(_EXPECTED_PREFIXES):
         return True
     cond = _EXPECTED_WHEN.get(entity_id)
-    return bool(cond) and facts.get(cond[0], {}).get("state") == cond[1]
+    if not cond:
+        return False
+    state = facts.get(cond[0], {}).get("state")
+    return cond[1](state) if callable(cond[1]) else state == cond[1]
 
 
 def _mark_unverified(chunk, facts):

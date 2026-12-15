@@ -191,7 +191,7 @@ CONSUMER_LABELS = {
 }
 
 
-def consumer_label(profile_name):
+def consumer_label(profile_name: str) -> str:
     return CONSUMER_LABELS.get(profile_name, profile_name)
 
 
@@ -1157,7 +1157,7 @@ def new_traceparent():
 
 def read_all_registrations():
     """Every MCPServerRegistration, unprefixed ones included, as {server, prefix}."""
-    regs = k8s_get("/apis/mcp.kuadrant.io/v1/namespaces/mcp-system/mcpserverregistrations")
+    regs = k8s_get("/apis/mcp.kuadrant.io/v1/namespaces/mcp-system/mcpserverregistrations") or {}
     return [{"server": "%s/%s" % (r["metadata"].get("namespace", "mcp-system"), r["metadata"]["name"]),
              "prefix": (r.get("spec") or {}).get("prefix") or ""} for r in regs.get("items", [])]
 

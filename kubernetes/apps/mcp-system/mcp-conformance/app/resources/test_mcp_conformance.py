@@ -625,7 +625,7 @@ class Verdict(unittest.TestCase):
 
     def test_denied_canary_is_a_problem(self):
         p = m.verdict_problem(self.canary, [{m.DRY_RUN_RESULT_TAG: "allowed"}, DENIED_KAGENT])
-        self.assertIn("mcp-tool-authz-kagent", p)
+        self.assertIn("mcp-tool-authz-kagent", p or "")
 
     def test_control_denied_by_its_own_policy_passes(self):
         self.assertIsNone(m.verdict_problem(self.control, [DENIED_KAGENT]))
@@ -633,15 +633,15 @@ class Verdict(unittest.TestCase):
     def test_control_denied_by_another_policy_is_a_problem(self):
         other = dict(DENIED_KAGENT, **{m.DRY_RUN_POLICY_TAG:
                                        "ns[mcp-system]-policy[mcp-tool-authz-unknown-consumer]-rule[0]"})
-        self.assertIn("instead of", m.verdict_problem(self.control, [other]))
+        self.assertIn("instead of", m.verdict_problem(self.control, [other]) or "")
 
     def test_control_allowed_is_a_problem(self):
         sp = {m.DRY_RUN_RESULT_TAG: "allowed", "mcp.method": "tools/call", "mcp.consumer": "kagent",
               "mcp.server": "mcp-system/beta-tools", "mcp.tool": "read"}
-        self.assertIn("ALLOWED", m.verdict_problem(self.control, [sp]))
+        self.assertIn("ALLOWED", m.verdict_problem(self.control, [sp]) or "")
 
     def test_control_never_evaluated_is_a_problem(self):
-        self.assertIn("NOT EVALUATED", m.verdict_problem(self.control, [{"mcp.method": "tools/call"}]))
+        self.assertIn("NOT EVALUATED", m.verdict_problem(self.control, [{"mcp.method": "tools/call"}]) or "")
 
 
 class TraceReading(unittest.TestCase):
@@ -753,6 +753,35 @@ class NegativeControlManifest(unittest.TestCase):
             self.assertNotEqual(other, c["consumer"])
             self.assertIn(c["tool"], _vs_tools(other),
                           "%s: the spoofed consumer must be allowed the tool" % c["profile"])
+
+
+class UnknownConsumerCoverage(unittest.TestCase):
+    """Why Check E has no negative control for mcp-tool-authz-unknown-consumer.
+
+    That rule fires on an absent or unknown X-Mcp-Consumer. Every edge route on
+    the MCP host sets the header (this test pins that), and the probe can reach
+    the gateway only through those routes, so no probe request can arrive
+    without it. The rule's absent-header behaviour is covered instead by its
+    generated shape (tools/test-gen-mcp-tool-authz.py,
+    test_unknown_consumer_rule_matches_an_absent_header) and a local Envoy run
+    of the rendered RBAC config: tools/call with no, an empty or an unknown
+    consumer -> 403, a known consumer with an allowed pair -> 200
+    (docs/src/mcp_gateway_access_design.md, Check E)."""
+
+    def test_every_edge_route_sets_the_consumer(self):
+        app = os.path.join(os.path.dirname(__file__), "..", "..", "..", "mcp-gateway", "app")
+        edge = []
+        for name in sorted(os.listdir(app)):
+            if not (name.startswith("httproute-") and name.endswith(".yaml")):
+                continue
+            with open(os.path.join(app, name)) as f:
+                text = f.read()
+            if "mcp.${SECRET_DOMAIN}" not in text or "name: internal" not in text:
+                continue  # not an edge route on the MCP host (the broker's own route is behind it)
+            edge.append(name)
+            self.assertIn("name: X-Mcp-Consumer", text, "%s reaches the broker without a consumer" % name)
+        profiles = load_manifest()["consumer_profiles"]
+        self.assertEqual(len(edge), len(profiles), "edge routes %s vs %d consumer profiles" % (edge, len(profiles)))
 
 
 if __name__ == "__main__":

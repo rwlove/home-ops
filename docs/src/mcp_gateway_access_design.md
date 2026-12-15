@@ -447,6 +447,18 @@ Every 15 minutes, in `mcp-conformance`:
   the broker routes them. Any tool the generator would file under a different
   server is a finding.
 
+**No live control for `mcp-tool-authz-unknown-consumer`.** That rule fires on
+an absent or unknown consumer header. Every edge route sets the header, and
+the probe can reach the gateway only through those routes, so no probe
+request can arrive without it. The conformance test
+`test_every_edge_route_sets_the_consumer` pins that. The rule is covered in
+two other ways. The generator test pins its shape (`notValues` on the
+consumer header). A local Envoy 1.40 run of the RBAC config Istio renders for
+it (re-run 2026-12-15) gave 403 for a `tools/call` with no, an empty or an
+unknown `x-mcp-consumer`, 200 for a known consumer with an allowed pair, and
+200 for an `initialize` with no consumer. In production the rule matters for
+traffic that bypasses the edge, the path stage 4 gate 2 closes.
+
 The probe reads its own spans from Tempo by trace ID (`/api/traces/<id>`, no
 search). A failing verdict is confirmed once on a fresh session before it is
 reported. If Tempo is unreachable the check is skipped and logged, not mailed.
@@ -507,7 +519,9 @@ one moves to `rbac.denied`.
   should reach the Istio gateway's port 8080. The `allow-host-probes`
   baseline policy also admits the host and remote-node identities on every
   port, so a process on a node could reach the gateway directly and send any
-  consumer value. Narrow that before stage 4 (network-operator and cypher).
+  consumer value. The gateway Service is also a `LoadBalancer`
+  (`externalTrafficPolicy: Cluster`); LAN traffic to that IP that a node
+  SNATs arrives as remote-node too. Stage 4 gate 2 closes this.
 - **Requests the router does not parse.** A non-JSON or empty body reaches
   the broker with no `x-mcp-*` headers and is not matched. The broker never
   forwards a tool call itself, so this cannot reach a backend. Batch arrays
@@ -518,13 +532,39 @@ one moves to `rbac.denied`.
 
 ### Stage 4: what flips
 
-1. Soak at least 7 days with no unexplained row in the daily query, and
-   Check E green throughout.
-2. Close the header-trust gap above.
-3. Set `DRY_RUN = False` in `tools/gen-mcp-tool-authz.py` and regenerate.
+Stage 4 does not start until all of these gates hold:
+
+1. **Clean soak.** At least 7 days with no unexplained row in the daily
+   query, and Check E green throughout.
+2. **Host and remote-node path closed.** Owners: network-operator and
+   cypher, in their own PR (not part of stage 3). Add a third spec to
+   `mcp-gateway/app/cnp-ingress-deny.yaml` on the Istio gateway pod selector
+   (`gateway.networking.k8s.io/gateway-name: mcp-gateway`,
+   `gateway.istio.io/managed: istio.io-gateway-controller`) with
+   `ingressDeny: fromEntities: [host, remote-node]` and `toPorts` 8080/TCP.
+   The gateway pods' kubelet probes use 15021, so they are unaffected. For
+   the broker, deny 50051/TCP the same way, but **not 8080**: the broker's
+   readiness probe is `GET /readyz` on 8080 from the host, so denying 8080
+   would take the broker NotReady. The broker's 8080 never sees a tool call
+   without passing the gateway, so leaving it open does not weaken the
+   policy. Verify with `cilium-dbg monitor --type drop` or Hubble that a
+   request from a node to the gateway's 8080 and to its LoadBalancer IP is
+   dropped, and that the gateway and broker pods stay Ready.
+3. **Filter order proven live.** A `config_dump` from a running
+   `mcp-gateway-istio` pod shows `envoy.filters.http.rbac` after the ext_proc
+   filter in the 8080 listener's `http_filters`. If RBAC came first it would
+   see no router-set headers and the per-tool rules would never match. Dry-run
+   would then show no denies at all, which looks like a clean soak.
+   Check: `kubectl -n mcp-system exec deploy/mcp-gateway-istio -c istio-proxy
+   -- pilot-agent request GET 'config_dump?resource=dynamic_listeners'` and
+   read the order of the HTTP filter names.
+
+Then:
+
+1. Set `DRY_RUN = False` in `tools/gen-mcp-tool-authz.py` and regenerate.
    That removes the `istio.io/dry-run` annotation, so the same rules deny.
    Check E's controls then expect a 403.
-4. Merge. Rollback is a revert of that PR, which puts the annotation back.
+2. Merge. Rollback is a revert of that PR, which puts the annotation back.
 
 Risks at the flip: a consumer route that stops setting `X-Mcp-Consumer`
 locks that consumer out of every upstream call (the generator refuses such a

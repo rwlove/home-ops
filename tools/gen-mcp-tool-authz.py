@@ -60,6 +60,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -84,21 +85,36 @@ class GenError(Exception):
     pass
 
 
+# A file holding one of the kinds the policy is generated from. Matched on the
+# raw bytes so that a file that does not decode is still recognised.
+_KIND_RE = re.compile(rb"""["']?kind["']?\s*:\s*["']?(MCPServerRegistration|MCPVirtualServer|HTTPRoute)\b""")
+
+
 def load_docs(root: Path):
-    """Yield (path, doc) for every YAML document under root/kubernetes."""
+    """Yield (path, doc) for every YAML document under root/kubernetes in a
+    file that declares an MCPServerRegistration, MCPVirtualServer or HTTPRoute.
+
+    Such a file that cannot be read, decoded or parsed is a GenError, never a
+    skip: silently dropping a virtual server or a consumer route would render a
+    policy that is missing (or wrongly denies) a whole consumer."""
     for path in sorted((root / "kubernetes").rglob("*.yaml")):
         try:
-            text = path.read_text()
-        except (OSError, UnicodeDecodeError):
-            continue
-        if "MCPServerRegistration" not in text and "MCPVirtualServer" not in text and "HTTPRoute" not in text:
+            raw = path.read_bytes()
+        except OSError as e:
+            raise GenError("%s: cannot read: %s" % (path, e)) from e
+        if not _KIND_RE.search(raw):
             continue
         try:
-            for doc in yaml.safe_load_all(text):
-                if isinstance(doc, dict):
-                    yield path, doc
-        except yaml.YAMLError:
-            continue
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise GenError("%s: declares an MCP or HTTPRoute kind but is not UTF-8: %s" % (path, e)) from e
+        try:
+            docs = list(yaml.safe_load_all(text))
+        except yaml.YAMLError as e:
+            raise GenError("%s: declares an MCP or HTTPRoute kind but does not parse: %s" % (path, e)) from e
+        for doc in docs:
+            if isinstance(doc, dict):
+                yield path, doc
 
 
 def namespace_of(root: Path, path: Path, doc: dict) -> str:
@@ -204,7 +220,7 @@ def _when(key, values=None, not_values=None):
     return w
 
 
-def _policy(name, rules, comment_consumer=None):
+def _policy(name, rules):
     meta = {
         "name": name,
         "labels": {"app.kubernetes.io/part-of": "mcp-gateway", "app.kubernetes.io/component": "tool-authz"},
@@ -323,7 +339,7 @@ def live_drift(root: Path) -> list[str]:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
     ap.add_argument("--root", default=".", help="repo root (default: .)")
     ap.add_argument("--check", action="store_true", help="exit 1 if the generated file is stale")
     ap.add_argument("--live", action="store_true", help="also compare repo CRs with the live cluster")

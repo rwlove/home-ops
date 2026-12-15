@@ -164,6 +164,57 @@ class GenTest(unittest.TestCase):
         self.assertEqual(res.returncode, 2)
         self.assertIn("not in the repo", res.stderr)
 
+    def test_unparseable_mcp_file_fails_loudly(self):
+        """A virtual server that does not parse must stop generation, not drop
+        that consumer's tools from the policy."""
+        keep = []
+        self.run_gen(base_tree(), keep=keep)
+        root = keep[0]
+        bad = root / "kubernetes/apps/mcp-system/mcp-gateway/app/mcpvirtualserver-two.yaml"
+        bad.write_text("---\napiVersion: mcp.kuadrant.io/v1\nkind: MCPVirtualServer\nmetadata: {name: two\n")
+        for extra in ([], ["--check"]):
+            res = subprocess.run([sys.executable, str(SCRIPT), "--root", str(root), *extra],
+                                 capture_output=True, text=True, check=False)
+            self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+            self.assertIn("does not parse", res.stderr)
+
+    def test_undecodable_route_file_fails_loudly(self):
+        keep = []
+        self.run_gen(base_tree(), keep=keep)
+        bad = keep[0] / "kubernetes/apps/mcp-system/mcp-gateway/app/httproute-two.yaml"
+        bad.write_bytes(b"---\nkind: HTTPRoute\nmetadata:\n  name: \xff\xfe\n")
+        res = subprocess.run([sys.executable, str(SCRIPT), "--root", str(keep[0])],
+                             capture_output=True, text=True, check=False)
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("not UTF-8", res.stderr)
+
+    def test_unrelated_unparseable_file_is_ignored(self):
+        keep = []
+        res, _ = self.run_gen(base_tree(), keep=keep)
+        self.assertEqual(res.returncode, 0)
+        (keep[0] / "kubernetes/apps/other/app").mkdir(parents=True)
+        (keep[0] / "kubernetes/apps/other/app/values.yaml").write_text("key: [unclosed\n")
+        res = subprocess.run([sys.executable, str(SCRIPT), "--root", str(keep[0]), "--check"],
+                             capture_output=True, text=True, check=False)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_unknown_consumer_rule_matches_an_absent_header(self):
+        """No edge route can produce an absent X-Mcp-Consumer (every consumer route
+        sets it; mcp-conformance's test_every_edge_route_sets_the_consumer pins
+        that), so no live negative control reaches this rule. It is covered by
+        its shape: notValues on the consumer header, which Istio renders as
+        not_id(or_ids(header exact ...)). Envoy 1.40 evaluates that as a match
+        for an absent or empty header (re-verified 2026-12-15 on a local Envoy:
+        tools/call with no, an empty or an unknown x-mcp-consumer -> 403;
+        kagent with an allowed pair -> 200). See the design doc, Check E."""
+        _, pol = self.run_gen(base_tree())
+        rule = pol["mcp-tool-authz-unknown-consumer"]["spec"]["rules"]
+        self.assertEqual(len(rule), 1)
+        w = self.when(rule[0])
+        self.assertEqual(set(w), {"request.headers[x-mcp-method]", "request.headers[x-mcp-consumer]"})
+        self.assertNotIn("values", w["request.headers[x-mcp-consumer]"])
+        self.assertEqual(w["request.headers[x-mcp-consumer]"]["notValues"], ["one", "two"])
+
     def test_output_passes_double_quote_style(self):
         keep = []
         self.run_gen(base_tree(), keep=keep)

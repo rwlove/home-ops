@@ -108,8 +108,8 @@ Storage tiers are picked deliberately per workload — see [`storage-class.instr
 
 | Host    | Role                                                                                          |
 |---------|-----------------------------------------------------------------------------------------------|
-| `beast` | Dell R730xd · iDRAC 8 · CentOS Stream 10 (headless) · RAID6 bulk storage · primary NFS · Longhorn backup target · Garage substrate · VM host (master3, worker5-8) · RPM cache · [maintenance runbook](https://github.com/rwlove/home-ops/blob/main/docs/src/beast_maintenance.md) |
-| `brain` | Router/gateway · RAID6 mass_storage · NFS for downloads & TV · OOB SSH on `:3231`              |
+| `beast` | Dell R730xd · iDRAC 8 · CentOS Stream 10 (headless) · RAID6 bulk storage · primary NFS · Longhorn backup target · Garage substrate · VM host (master3, worker4-7) · RPM cache · [maintenance runbook](https://github.com/rwlove/home-ops/blob/main/docs/src/beast_maintenance.md) |
+| `brain` | Router/gateway · RAID6 mass_storage · secondary NFS · OOB SSH on `:3231`              |
 
 ---
 

@@ -1,0 +1,31 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/role-rbac-v1.json
+#
+# Upstream-rollout hold (2026-12-15): when a canary fails, the checker lists
+# the pods of the app behind that MCP backend (canary-tools.yaml
+# `upstream`) and holds the email while one of them is younger than 20 min
+# or terminating -- a routine rollout, not an outage. paperless and searxng
+# live in `collab`. pods list only: no services, no metrics, no secrets.
+# Cross-namespace subject, same shape as ../config-ai/rbac-ai.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mcp-conformance-read
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/rolebinding-rbac-v1.json
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mcp-conformance-read
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mcp-conformance-read
+subjects:
+  - kind: ServiceAccount
+    name: mcp-conformance
+    namespace: mcp-system

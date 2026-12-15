@@ -120,6 +120,17 @@ failed over and the probe sent three emails (two "token mint" failures, one
 two-backend failure), none actionable. Once nodes have been stable for
 NODE_SETTLE_S, a failure that is still there reports on the next run.
 
+Upstream-rollout hold: a canary-tools.yaml backend may name the app its MCP
+server calls (`upstream`: namespace + pod label selector). A Check B failure
+on such a backend is logged and NOT emailed while that app has a pod younger
+than UPSTREAM_SETTLE_S or terminating -- a rollout in progress. The gate is
+pod age, not Ready state, so an app that crash-loops longer than that still
+reports. 2026-12-15: a Renovate paperless-ngx bump recreated the
+single-replica paperless-0 (unreachable 11:11-11:15 ET); paperless_list_tags
+failed twice 5s apart and emailed although the restart was routine and the
+paperless-mcp pod itself was healthy. Each upstream namespace needs pod list
+RBAC (../config-<namespace>).
+
 Token mint retries: a 5xx/timeout from Authelia is retried
 MINT_RETRY_DELAYS_S before it counts (a CNPG failover under Authelia returns
 500/503 for seconds to minutes). A 4xx is never retried -- that is our
@@ -170,6 +181,9 @@ _confirm_budget = [MAX_CONFIRM_RETRIES]
 # Hold emails while any node is NotReady or changed Ready state this recently;
 # two cron intervals, so one clean run after the event has passed is enough.
 NODE_SETTLE_S = 20 * 60
+# Hold a backend's Check B failure while a pod of the app behind it is younger
+# than this (or terminating): a rollout in progress. Same window as NODE_SETTLE_S.
+UPSTREAM_SETTLE_S = 20 * 60
 # Waits between token-mint attempts on a 5xx/timeout (3 attempts, ~45s total).
 MINT_RETRY_DELAYS_S = (15, 30)
 PROBE_USER_AGENT = "mcp-conformance-probe"
@@ -956,6 +970,52 @@ def unsettled_nodes():
     return out
 
 
+def rolling_upstream(upstream, now=None):
+    """Pods of the app behind a backend that show a rollout in progress --
+    younger than UPSTREAM_SETTLE_S, or terminating -- as 'ns/pod (...)'. Empty
+    list = settled. Best-effort: if the pods can't be read, report settled so a
+    real failure still emails."""
+    ns = upstream["namespace"]
+    query = urllib.parse.urlencode({"labelSelector": upstream["selector"]})
+    try:
+        pods = k8s_get("/api/v1/namespaces/%s/pods?%s" % (ns, query)).get("items") or []
+    except Exception as e:
+        log("WARN: upstream pod list for %s (%s) failed (%r); treating it as settled"
+            % (ns, upstream["selector"], e))
+        return []
+    now = time.time() if now is None else now
+    out = []
+    for pod in pods:
+        meta = pod.get("metadata") or {}
+        name = "%s/%s" % (ns, meta.get("name"))
+        if meta.get("deletionTimestamp"):
+            out.append("%s (terminating)" % name)
+            continue
+        try:
+            created = calendar.timegm(time.strptime(meta["creationTimestamp"], "%Y-%m-%dT%H:%M:%SZ"))
+        except Exception:
+            continue
+        if now - created < UPSTREAM_SETTLE_S:
+            out.append("%s (created %s)" % (name, time.strftime("%H:%M %Z", time.localtime(created))))
+    return out
+
+
+def hold_rolling_upstreams(call_failures, backends, rolling=rolling_upstream):
+    """Remove (and log) each Check B failure whose backend's upstream app is
+    mid-rollout. A failure that outlasts the rollout reports on a later run."""
+    upstreams = {b["registration"]: b.get("upstream") for b in backends}
+    for registration in sorted(call_failures):
+        upstream = upstreams.get(registration)
+        if not upstream:
+            continue
+        pods = rolling(upstream)
+        if pods:
+            log("HELD %s (no email) -- the app behind it is mid-rollout: %s. A failure that outlasts "
+                "the rollout reports on a later run. Errors: %s"
+                % (backend_label(registration), ", ".join(pods), " | ".join(call_failures[registration]["errors"])))
+            del call_failures[registration]
+
+
 def report(subject, body):
     """Email the findings unless a node event is in progress -- then log and hold."""
     unsettled = unsettled_nodes()
@@ -1543,6 +1603,7 @@ def main():
                  if p.get("virtualserver") and p["name"] in tool_counts}
     for gate in manifest.get("edge_gates") or []:
         findings += edge_gate_findings(token, gate, vs_counts=vs_counts, floor=len(live_names))
+    hold_rolling_upstreams(call_failures, backends)
     findings += render_call_failures(call_failures)
     findings += check_c_kagent_discovery_staleness(vanished)
     findings += check_d_strict_client(token, profiles, backends)

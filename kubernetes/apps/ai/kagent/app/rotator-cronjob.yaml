@@ -52,11 +52,16 @@ spec:
                   # the Authorization header, so it must already carry the "Bearer "
                   # prefix — the Authelia SecurityPolicy JWT provider extracts the
                   # token from `Authorization: Bearer <jwt>`.
+                  # Server-side apply: a client-side `kubectl apply` stores the whole Secret,
+                  # token included, in the last-applied-configuration annotation, where a
+                  # metadata-only read leaks it (2026-12-14). --force-conflicts takes the
+                  # fields over from the old client-side manager.
                   kubectl create secret generic kagent-mcp-gateway-jwt \
                     --from-literal=token="$${TOKEN}" \
                     --from-literal=authorization="Bearer $${TOKEN}" \
                     --from-literal=expires_at="$${EXPIRES_AT}" \
-                    --dry-run=client -o yaml | kubectl apply -f -
+                    --dry-run=client -o yaml \
+                    | kubectl apply --server-side --force-conflicts --field-manager=jwt-rotator -f -
                   echo "Rotated kagent mcp-gateway JWT; expires_at=$${EXPIRES_AT} (in $${EXPIRES_IN}s)"
               envFrom:
                 - secretRef:

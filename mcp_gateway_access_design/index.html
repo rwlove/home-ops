@@ -3915,10 +3915,16 @@ its deliberate shadow denies.</p>
 </span></code></pre></div>
 <p>Tempo's metrics-generator is off, so group the rows by hand (or with
 <code>grafana_search_tempo_traces</code>). The aggregate counter is in Prometheus:</p>
-<div class="language-promql highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="k">sum</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">pod</span><span class="o">)</span><span class="w"> </span><span class="o">(</span><span class="kr">increase</span><span class="o">(</span><span class="p">{</span><span class="nl">__name__</span><span class="o">=~</span><span class="p">"</span><span class="s">envoy_http_.*rbac.*shadow_denied</span><span class="p">",</span><span class="w"> </span><span class="nl">namespace</span><span class="o">=</span><span class="p">"</span><span class="s">mcp-system</span><span class="p">"}[</span><span class="s">24h</span><span class="p">]</span><span class="o">))</span>
+<div class="language-promql highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="k">sum</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">pod</span><span class="o">)</span><span class="w"> </span><span class="o">(</span><span class="kr">increase</span><span class="o">(</span><span class="nv">envoy_http_rbac</span><span class="p">{</span><span class="nl">namespace</span><span class="o">=</span><span class="p">"</span><span class="s">mcp-system</span><span class="p">",</span><span class="w"> </span><span class="nl">job</span><span class="o">=</span><span class="p">"</span><span class="s">mcp-system/mcp-gateway-istio</span><span class="p">",</span><span class="w"> </span><span class="nl">authz_dry_run_result</span><span class="o">=</span><span class="p">"</span><span class="s">denied</span><span class="p">"}[</span><span class="s">24h</span><span class="p">]</span><span class="o">))</span>
 </span></code></pre></div>
-<p>About 12 an hour come from the three conformance controls. A
-<code>shadow_allowed</code> counter above zero proves the policy is attached at all.</p>
+<p>Envoy's <code>rbac.istio_dry_run_deny_.shadow_allowed</code> / <code>shadow_denied</code>
+counters reach Prometheus as one metric, <code>envoy_http_rbac</code>, with
+<code>authz_dry_run_result</code> set to <code>allowed</code> or <code>denied</code>. Both the gateway's own
+PodMonitor (<code>job="mcp-system/mcp-gateway-istio"</code>) and Istio's cluster-wide
+<code>istio-system/envoy-stats</code> scrape the same pods, so pin one <code>job</code> or every
+sum doubles (checked live 2026-12-15).</p>
+<p>About 12 an hour come from the three conformance controls. An <code>allowed</code>
+series above zero proves the policy is attached at all.</p>
 <p>How to read a row:</p>
 <ul>
 <li><strong>A real consumer, a tool it needs.</strong> The virtual server is missing the
@@ -3932,11 +3938,12 @@ its deliberate shadow denies.</p>
   by no virtual server today; decide whether that consumer needs the server.</li>
 </ul>
 <p><strong>Proposed alerts (not added).</strong> In <code>mcp-system/observability</code>:
-<code>MCPGatewayAuthzPolicyDetached</code> when the summed <code>shadow_allowed</code> and
-<code>shadow_denied</code> rate is 0 for 30 minutes while ext_proc traffic is above 0,
-and <code>MCPGatewayAuthzShadowDenies</code> when <code>shadow_denied</code> grows by more than 18
-an hour (1.5 times the probe's share) for 2 hours. After stage 4 the second
-one moves to <code>rbac.denied</code>.</p>
+<code>MCPGatewayAuthzPolicyDetached</code> when the <code>envoy_http_rbac</code> rate (both
+<code>authz_dry_run_result</code> values, one <code>job</code>) is 0 for 30 minutes while ext_proc
+traffic is above 0, and <code>MCPGatewayAuthzShadowDenies</code> when the <code>denied</code>
+series grows by more than 18 an hour (1.5 times the probe's share) for
+2 hours. After stage 4 the second one moves to the enforced <code>rbac.denied</code>
+counter.</p>
 <h3 id="known-gaps">Known gaps<a class="headerlink" href="#known-gaps" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Header trust.</strong> <code>x-mcp-consumer</code> is trusted because only the edge Envoy

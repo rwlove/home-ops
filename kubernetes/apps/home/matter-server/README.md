@@ -1,6 +1,6 @@
 # matter-server
 
-[python-matter-server](https://github.com/home-assistant-libs/python-matter-server)
+[python-matter-server](https://github.com/matter-js/python-matter-server)
 — the Matter controller Home Assistant's Matter integration talks to.
 
 ## Networking

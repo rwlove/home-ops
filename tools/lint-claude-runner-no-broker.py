@@ -39,6 +39,7 @@ BROKER_MARKERS = (
     re.compile(r"mcp\.\$\{SECRET_DOMAIN\}"),
     re.compile(r"X-Mcp-Virtualserver", re.IGNORECASE),
     re.compile(r"mcp-gateway-authelia-client"),
+    re.compile(r"mcp-(laptop|kagent|conformance)-authelia-client"),
     re.compile(r"\bmcp-gateway\b"),
 )
 

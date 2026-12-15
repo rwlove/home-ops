@@ -8,9 +8,12 @@ metadata:
     app.kubernetes.io/name: kuadrant-mcp-gateway
 spec:
   backendPingIntervalSeconds: 60
-  # The controller manages the broker HTTPRoute (mcp-gateway-route). Stage 1 of
-  # handing it back: httproute-broker.yaml still exists and, being older, wins
-  # the identical host+/mcp match until it is removed in the follow-up PR.
+  # The controller owns the broker HTTPRoute (mcp-gateway-route). It must keep
+  # mcp.${SECRET_DOMAIN}: the MCP router hair-pins back through the gateway with
+  # that Host. external-dns never publishes it: both instances filter on gateway
+  # labels the istio mcp-gateway lacks. Kept standalone (not chart-managed): the
+  # chart value exists, but moving the extension into the chart would have Flux
+  # prune it and its finalizer tears down the broker.
   httpRouteManagement: Enabled
   privateHost: mcp-gateway-istio.mcp-system.svc.cluster.local:8080
   publicHost: mcp.${SECRET_DOMAIN}

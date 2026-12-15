@@ -23,18 +23,11 @@ spec:
   ingress:
     # Internal gateway (envoy) → windmill-app:8000 (browser traffic;
     # extAuth SecurityPolicy at the gateway, #12767). Cluster-local
-    # Service consumers hit port 8000 directly, bypassing the gateway:
-    # alertmanager → /api/w/agent-ops/jobs/run/p/f/agent_ops/ingest_alert
-    # (the DORMANT agent-ops-ingest webhook receiver — see
-    # observability/kube-prometheus-stack/app/alertmanagerconfig.yaml;
-    # matches zero alerts today via the `queue: agent-ops` route).
+    # Service consumers hit port 8000 directly, bypassing the gateway.
     - fromEndpoints:
         - matchLabels:
             io.kubernetes.pod.namespace: network
             app.kubernetes.io/name: envoy
-        - matchLabels:
-            io.kubernetes.pod.namespace: observability
-            app.kubernetes.io/name: alertmanager
         # windmill-mcp (mcp-system) reverse-proxies /api/mcp/w/lovenet/mcp
         # with a Bearer token injected from windmill-mcp-secret.
         - matchLabels:
@@ -183,40 +176,6 @@ spec:
       toPorts:
         - ports:
             - port: "9621"
-              protocol: TCP
-    # Forgejo (tools ns) — app-ops workspace git-sync pushes
-    # flows/scripts to homelab/agent-ops over HTTP git-over-smart-http.
-    # Direct Service call, not via the internal gateway: this is a
-    # pod-initiated git push (no browser/TLS-termination/extAuth
-    # concerns the UI path has), so the gateway hop adds nothing but
-    # latency and a second CNP surface to keep in sync. Forgejo does
-    # its own auth (HTTP Basic w/ token), same as it would fronting
-    # the gateway.
-    - toEndpoints:
-        - matchLabels:
-            io.kubernetes.pod.namespace: tools
-            app.kubernetes.io/name: forgejo
-      toPorts:
-        - ports:
-            - port: "3000"
-              protocol: TCP
-    # kagent agent fleet (ai ns) — agent-ops work-queue flow steps classify via
-    # triage-router and dispatch to homeops-operator / the domain specialists
-    # over A2A on :8080. Workers are the egress source (not windmill-app); the
-    # worker Deployments carry `app.kubernetes.io/name: windmill-workers`,
-    # already covered by this CNP's endpointSelector matchExpressions. All
-    # kagent agent pods (triage-router, homeops-operator, storage-operator,
-    # network-operator, observability-operator, smart-home-operator,
-    # ml-operator, warren) carry the common `app.kubernetes.io/part-of: kagent`
-    # label, so one selector covers the whole fleet the flow may dispatch to.
-    # Symmetric ingress lives in ai/kagent kagent-agents-allow.
-    - toEndpoints:
-        - matchLabels:
-            io.kubernetes.pod.namespace: ai
-            app.kubernetes.io/part-of: kagent
-      toPorts:
-        - ports:
-            - port: "8080"
               protocol: TCP
     # External egress, as an allowlist: the set observed over 14 days
     # (re-audited 2026-12-04). A workflow that needs a new external API

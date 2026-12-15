@@ -250,13 +250,9 @@ other routes sit above the `pushover` fallthrough:
   system prompt. Runbook:
   [Pending pod blocked on an extended resource](failure_mode_runbooks.md#pending-pod-blocked-on-an-extended-resource-device-plugin-not-advertising).
 - **`email`** — a small, explicit set of `alertname`s (a `=~` regex:
-  the agent-ops and Windmill watchdog warnings, `NodeXfsShutdown`,
+  the Windmill watchdog warnings, `NodeXfsShutdown`,
   `CPUThrottlingHigh`, `LokiRequestLatency`, and `ContainerMemoryNearLimit`)
   routes to the `email` receiver *instead of* `pushover`, to de-noise the pager.
-- **`agent-ops-ingest`** (`continue: true`) — alerts carrying
-  `queue: agent-ops` are forwarded to the Windmill agent-ops work queue.
-  No PrometheusRule sets that label yet, so this matches zero alerts
-  today (wired-but-cold; opt an alert in by adding the label).
 
 Everything not caught above falls through to `pushover` and pages. If
 you want an alert to page, no label change is needed; to silence one, add

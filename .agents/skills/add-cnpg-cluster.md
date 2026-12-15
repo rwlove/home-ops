@@ -176,7 +176,8 @@ the Flux Kustomization's `postBuild.substitute.APP`.
 
 It also patches the `Cluster` with two fleet defaults. Don't set them in
 `cluster.yaml`: `synchronous.podFailureDomainKeys:
-[topology.kubernetes.io/zone]` (zone-aware sync standby) and
+[topology.kubernetes.io/zone]` (zone-aware sync standby; zone values are
+`zone-<chassis>`) and
 `resourcesUpdateStrategy: inPlace`. The patch `add`s under
 `spec.postgresql.synchronous`, so the `synchronous` stanza in the
 template above is mandatory or the build fails. See

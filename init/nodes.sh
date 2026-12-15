@@ -62,6 +62,7 @@ LONGHORN_NODES=(master1 worker1 worker2 worker3 worker4 worker5 worker6)
 # (<host>-<domain-with-dashes>), so the short machine name is safe.
 declare -A CEPH_CHASSIS=(
     [master1]=master1
+    [master2]=ms01
     [worker1]=worker1
     [worker2]=worker2
     [worker3]=worker3

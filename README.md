@@ -92,12 +92,12 @@ Storage tiers are picked deliberately per workload — see [`storage-class.instr
 
 | Role | Hostname  | Device              | CPU | RAM   | OS         | Storage / Accelerators       | Notes                                 |
 |------|-----------|---------------------|-----|-------|------------|------------------------------|---------------------------------------|
-| 🧠   | master1   | bare-metal          | 4   | 32 GB | CentOS 10  | NVMe (Longhorn)              | Intel iGPU · RTL-SDR · control plane  |
+| 🧠   | master1   | bare-metal          | 4   | 32 GB | CentOS 10  | 990 PRO (OS + etcd LV) · SN570 (Longhorn + Ceph OSD) | Intel iGPU · RTL-SDR · control plane  |
 | 🧠   | master2   | Minisforum MS-01    | 16  | 32 GB | CentOS 10  | NVMe (etcd on PM983)         | bare-metal control plane              |
 | 🧠   | master3   | VM on **beast**     | 3   | 10.5 GB | CentOS 10  |                              | virtualized control plane             |
-| 💪   | worker1   | ThinkCentre M910x   | 8   | 32 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   | Coral USB TPU                         |
+| 💪   | worker1   | ThinkCentre M910x   | 8   | 32 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   | Sonoff Zigbee dongle                  |
 | 💪   | worker2   | ThinkCentre M910x   | 8   | 32 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   | ZWA-2 Z-Wave dongle                   |
-| 💪   | worker3   | ThinkCentre M910x   | 8   | 64 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   | Sonoff Zigbee dongle                  |
+| 💪   | worker3   | ThinkCentre M910x   | 8   | 64 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   | Coral USB TPU                         |
 | 💪   | worker4   | VM on **beast**     | 10  | 26.5 GB | CentOS 10  | NVMe (Longhorn) + vdb (Ceph OSD) | was worker7                     |
 | 💪   | worker5   | VM on **beast**     | 10  | 21.5 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   |                                       |
 | 💪   | worker6   | VM on **beast**     | 10  | 26.5 GB | CentOS 10  | NVMe (Longhorn + Ceph OSD)   |                                       |
@@ -149,7 +149,7 @@ Worker nodes attach to **iot** and **sec** VLANs via Multus for direct camera an
 | **ESPHome** | Build & deploy firmware for DIY sensors |
 | **EMQX** | MQTT broker |
 | **Node-RED** | Visual automation flows |
-| **Zigbee2MQTT** | Zigbee bridge (Sonoff stick on worker3) |
+| **Zigbee2MQTT** | Zigbee bridge (Sonoff stick on worker1) |
 | **Z-Wave JS UI** | Z-Wave bridge (ZWA-2 stick on worker2) |
 | **Matter Server** | Matter protocol bridge |
 | **Frigate** | NVR + ML camera analysis (7+ cameras, Frigate+ trained model) |

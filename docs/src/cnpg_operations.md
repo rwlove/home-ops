@@ -188,9 +188,12 @@ reflects live replica health, not a static string.
 
 The shared `components/cnpg-app-database` Component patches every
 `Cluster` with `synchronous.podFailureDomainKeys:
-[topology.kubernetes.io/zone]`. The zone label is the physical chassis:
-every bare-metal node is its own zone, and the four worker VMs on the big
-storage host share one. Kubernetes 1.35+ copies the node's zone label onto
+[topology.kubernetes.io/zone]`. The zone label is the physical chassis
+with a `zone-` prefix (`zone-worker1`, `zone-ms01`): every bare-metal node
+is its own zone, and the four worker VMs on the big storage host share
+`zone-beast`. The prefix is required, because Rook rejects a value that
+appears under both the zone and the chassis label (see
+[Ceph chassis failure domain](ceph_chassis_failure_domain.md)). Kubernetes 1.35+ copies the node's zone label onto
 each pod when it is bound, so the operator reads it from the instance pods
 and never consults the Node. With the key set, only standbys in a
 different zone from the primary go into `synchronous_standby_names`, so

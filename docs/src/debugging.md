@@ -243,14 +243,10 @@ Background reading: <https://www.redhat.com/sysadmin/using-nfsstat-nfsiostat>.
 
 ## External access (out-of-band)
 
-If the cluster is fully borked and you need to reach a node from outside the LAN:
-
-```sh
-# OOB SSH path via brain (the home router)
-ssh -p 3231 root@173.69.136.210
-```
-
-That's the only path that doesn't depend on wg-easy being healthy (which depends on the cluster).
+If the cluster is fully borked and you need to reach a node from outside the LAN,
+there is an out-of-band path through the home router that doesn't depend on
+wg-easy being healthy (wg-easy depends on the cluster). Its details are kept
+out of this public repo, in the private vault.
 
 ## When to escalate
 

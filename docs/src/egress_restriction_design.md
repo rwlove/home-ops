@@ -340,8 +340,7 @@ hygiene that surfaces design intent in each CNP.
 ### G. Perimeter (brain firewalld) egress filtering
 
 The cluster's actual internet egress all routes through `brain`
-(192.168.6.1, the home router). brain runs firewalld and already has
-the OOB SSH pinhole from the 2026-05-14 work. Apply L4 egress filtering
+(192.168.6.1, the home router). brain runs firewalld. Apply L4 egress filtering
 at brain for known-bad destinations (geo-blocked countries, known C2
 prefixes from threat-intel feeds) or known-good allowlists per source
 host.

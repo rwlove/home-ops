@@ -270,7 +270,7 @@ before the next.
 8. Retire the `mcp-gateway` client and its 1Password item
    `mcp-gateway-authelia` last.
 
-**Status (2026-12-14).** Steps 1–7 done. The three clients exist, the new
+**Status (2026-12-14).** All eight steps done. The three clients exist, the new
 routes are live (#17204), and each rotator mints from its own client (#17206):
 the laptop token has `sub=mcp-laptop` and the kagent token `sub=mcp-kagent`.
 kagent's RemoteMCPServer dials `/kagent/mcp/stateful` (#17207). The laptop's
@@ -279,8 +279,11 @@ the per-consumer routes and their edge gates (#17213). Before removal the
 general route refused `sub=mcp-kagent` (#17208) and `sub=mcp-laptop` (#17212),
 and the step 6 matrix passed: each token gets 200 with its own count on its own
 route and 403 everywhere else. The general route and `mcp-gateway-jwt` are
-removed (step 7, this change). Step 8, retiring the `mcp-gateway` client, is
-next.
+removed (#17214). Step 8 retired the shared `mcp-gateway` client: its
+ExternalSecret `mcp-gateway-authelia-client` is removed (this change), its
+entry is removed from Authelia's `OIDC_CLIENTS_YAML`, and the 1Password item
+`mcp-gateway-authelia` is archived (recoverable from the 1Password archive).
+The `mcp-gateway` token *lifespan* stays: the per-consumer clients use it.
 
 **Conformance on the per-consumer routes.** mcp-conformance's profiles dial
 each consumer's own route: `/kagent/mcp/stateful`, `/laptop/mcp/stateful` and

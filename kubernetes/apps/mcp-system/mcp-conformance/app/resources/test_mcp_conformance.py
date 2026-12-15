@@ -570,6 +570,105 @@ DENIED_KAGENT = {m.DRY_RUN_RESULT_TAG: "denied",
                  "mcp.method": "tools/call"}
 
 
+def _ts(s):
+    return m.calendar.timegm(m.time.strptime(s, "%Y-%m-%dT%H:%M:%SZ"))
+
+
+def _pod(name, created, deleting=False):
+    meta = {"name": name, "creationTimestamp": created}
+    if deleting:
+        meta["deletionTimestamp"] = "2026-12-15T16:11:09Z"
+    return {"metadata": meta}
+
+
+PAPERLESS_UPSTREAM = {"namespace": "collab", "selector": "app.kubernetes.io/name=paperless"}
+
+
+class RollingUpstream(unittest.TestCase):
+    """2026-12-15: a Renovate paperless-ngx bump recreated paperless-0 at 16:11:10Z
+    (Ready 16:15:10Z); the canary failed at ~16:15Z and emailed a routine rollout."""
+
+    def _rolling(self, pods, now, error=None):
+        with mock.patch.object(m, "k8s_get", side_effect=error,
+                               return_value={"items": pods}) as get, mock.patch.object(m, "log"):
+            return m.rolling_upstream(PAPERLESS_UPSTREAM, now=_ts(now)), get
+
+    def test_pod_recreated_by_a_rollout_is_rolling(self):
+        out, get = self._rolling([_pod("paperless-0", "2026-12-15T16:11:10Z")], "2026-12-15T16:15:05Z")
+        self.assertEqual(len(out), 1)
+        self.assertIn("collab/paperless-0", out[0])
+        self.assertIn("labelSelector=app.kubernetes.io%2Fname%3Dpaperless", get.call_args[0][0])
+
+    def test_terminating_pod_is_rolling(self):
+        out, _ = self._rolling([_pod("paperless-0", "2026-12-01T00:00:00Z", deleting=True)],
+                               "2026-12-15T16:11:09Z")
+        self.assertEqual(out, ["collab/paperless-0 (terminating)"])
+
+    def test_settled_after_the_window(self):
+        out, _ = self._rolling([_pod("paperless-0", "2026-12-15T16:11:10Z")], "2026-12-15T16:31:11Z")
+        self.assertEqual(out, [])
+
+    def test_old_pod_is_settled_even_if_failing(self):
+        # Gate is pod age, not Ready: a pod crash-looping past the window still reports.
+        out, _ = self._rolling([_pod("paperless-0", "2026-12-14T09:00:00Z")], "2026-12-15T16:15:05Z")
+        self.assertEqual(out, [])
+
+    def test_no_pods_is_settled(self):
+        out, _ = self._rolling([], "2026-12-15T16:15:05Z")
+        self.assertEqual(out, [])
+
+    def test_lookup_error_is_settled_so_the_email_still_goes(self):
+        out, _ = self._rolling(None, "2026-12-15T16:15:05Z", error=PermissionError("403"))
+        self.assertEqual(out, [])
+
+
+class HoldRollingUpstreams(unittest.TestCase):
+    BACKENDS = [
+        {"registration": "paperless-tools", "upstream": PAPERLESS_UPSTREAM},
+        {"registration": "grocy-tools"},
+    ]
+
+    def _failures(self):
+        return {
+            "paperless-tools": {"tool": "paperless_list_tags", "consumers": ["kagent"], "errors": ["503"]},
+            "grocy-tools": {"tool": "grocy_get_chores", "consumers": ["kagent"], "errors": ["503"]},
+        }
+
+    def test_rolling_upstream_is_held_others_still_report(self):
+        failures = self._failures()
+        with mock.patch.object(m, "log") as log:
+            m.hold_rolling_upstreams(failures, self.BACKENDS,
+                                     rolling=lambda u: ["collab/paperless-0 (created 11:11 EST)"])
+        self.assertEqual(list(failures), ["grocy-tools"])
+        self.assertIn("HELD paperless", log.call_args[0][0])
+
+    def test_settled_upstream_still_reports(self):
+        failures = self._failures()
+        with mock.patch.object(m, "log"):
+            m.hold_rolling_upstreams(failures, self.BACKENDS, rolling=lambda u: [])
+        self.assertEqual(sorted(failures), ["grocy-tools", "paperless-tools"])
+
+    def test_backend_without_upstream_is_never_looked_up(self):
+        failures = {"grocy-tools": self._failures()["grocy-tools"]}
+        rolling = mock.Mock(return_value=["x"])
+        m.hold_rolling_upstreams(failures, self.BACKENDS, rolling=rolling)
+        rolling.assert_not_called()
+        self.assertEqual(list(failures), ["grocy-tools"])
+
+
+class UpstreamManifest(unittest.TestCase):
+    def test_every_upstream_namespace_has_pod_list_rbac(self):
+        root = os.path.join(os.path.dirname(__file__), "..", "..")
+        upstreams = [b["upstream"] for b in load_manifest()["backends"] if b.get("upstream")]
+        self.assertTrue(upstreams)
+        for u in upstreams:
+            self.assertEqual(sorted(u), ["namespace", "selector"])
+            rbac = os.path.join(root, "config-%s" % u["namespace"], "rbac-%s.yaml" % u["namespace"])
+            self.assertTrue(os.path.exists(rbac), "%s has no pod-list Role (%s)" % (u["namespace"], rbac))
+            with open(os.path.join(root, "ks.yaml")) as f:
+                self.assertIn("config-%s" % u["namespace"], f.read())
+
+
 class AuthzOwner(unittest.TestCase):
     def test_longest_prefix_wins(self):
         self.assertEqual(m.authz_owner("alpha_rw_put", AUTHZ_REGS), "mcp-system/alpharw-tools")

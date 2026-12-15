@@ -358,6 +358,35 @@ kubectl get nodes   # NotReady, or a recent Ready transition?
 kubectl -n databases get cluster postgres-authelia   # recent failover?
 ```
 
+## MCP conformance emails during an app rollout
+
+**Symptom.** "MCP tools failing: &lt;backend&gt;" arrives a few minutes after a
+Renovate merge for the app behind that MCP server. The raw error is a
+tool-reported 503 ("upstream connect error … remote connection failure"),
+the backend's MCP pod is healthy, and the tool works again a few minutes
+later. On 2026-12-15 a paperless-ngx bump recreated the single-replica
+`paperless-0`. Paperless was unreachable for about 4 minutes, and the
+canary's two calls 5s apart both landed inside that window.
+
+**What the probe does about it.** A backend in `canary-tools.yaml` can name
+its `upstream` app (namespace plus pod label selector). When that backend's
+canary fails and the app has a pod younger than 20 minutes, or a pod that
+is terminating, the probe logs `HELD <backend>` and sends no email. The gate
+is pod age, not Ready state, so an app that keeps failing past the window
+still emails on the next run.
+
+**Adding a backend.** Set `upstream` on its `backends[]` entry. If the app's
+namespace is new to the probe, add a `config-<namespace>` pod-list Role and
+its Flux Kustomization in `mcp-conformance/ks.yaml`. The unit test
+`UpstreamManifest` fails until both exist.
+
+**How to confirm.**
+
+```sh
+kubectl -n mcp-system logs job/<latest-mcp-conformance-job> | grep HELD
+kubectl -n <namespace> get pods -l <selector>   # pod age vs the email time
+```
+
 ## Stalled HelmRelease with `MissingRollbackTarget`
 
 **Symptom.** A HelmRelease shows `Ready=False` with condition

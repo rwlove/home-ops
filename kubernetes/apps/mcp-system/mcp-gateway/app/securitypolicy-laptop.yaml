@@ -27,6 +27,20 @@ spec:
   authorization:
     defaultAction: Deny
     rules:
+      # Revoked token: this laptop JWT reached a remote model's context on
+      # 2026-12-14 (a metadata read of its Secret; the rotator stored it in the
+      # last-applied annotation). JWTs can't be revoked at Authelia, so refuse
+      # its jti here. It expires 2026-12-21 17:14 ET; remove this rule after.
+      # Rules are evaluated in order, so this must stay above the allow.
+      - name: deny-revoked-laptop-tokens
+        action: Deny
+        principal:
+          jwt:
+            provider: authelia
+            claims:
+              - name: jti
+                values:
+                  - dadd3da0-c497-427b-8cd4-e74bacbb888e
       - name: allow-laptop-client
         action: Allow
         principal:

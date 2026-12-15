@@ -217,6 +217,18 @@ lifespan that does not exist, so a per-consumer lifespan must merge (and
 Authelia must roll out) **before** any client in 1Password references it.
 Editing that ConfigMap restarts Authelia through Reloader.
 
+**Revoking a leaked token.** The tokens are signed JWTs, so Authelia cannot
+revoke one before it expires (up to 7 days). Firing that consumer's rotator
+mints a replacement, but the leaked token still works. To cut it off, add
+its `jti` to a `deny-revoked-<consumer>-tokens` rule above the allow rule in
+that consumer's SecurityPolicy, and remove the rule after the token's `exp`.
+Rotating the client secret does not help, because tokens already issued stay
+valid. The rotators write their Secret with server-side apply. A client-side
+`kubectl apply` would keep a copy of the token in the
+`last-applied-configuration` annotation, where a metadata-only read leaks it.
+That happened on 2026-12-14 and is why `securitypolicy-laptop.yaml` carries
+a revoked `jti` until 2026-12-21.
+
 **Rollout (make before break).** Each step is its own change and is verified
 before the next.
 

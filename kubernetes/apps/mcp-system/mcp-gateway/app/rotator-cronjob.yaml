@@ -62,10 +62,15 @@ spec:
                   TOKEN=$(printf '%s' "$${RESPONSE}" | jq -er '.access_token')
                   EXPIRES_IN=$(printf '%s' "$${RESPONSE}" | jq -er '.expires_in // 604800')
                   EXPIRES_AT=$(( $(date +%s) + EXPIRES_IN ))
+                  # Server-side apply: a client-side `kubectl apply` stores the whole Secret,
+                  # token included, in the last-applied-configuration annotation, where a
+                  # metadata-only read leaks it (2026-12-14). --force-conflicts takes the
+                  # fields over from the old client-side manager.
                   kubectl create secret generic mcp-gateway-jwt-current \
                     --from-literal=token="$${TOKEN}" \
                     --from-literal=expires_at="$${EXPIRES_AT}" \
-                    --dry-run=client -o yaml | kubectl apply -f -
+                    --dry-run=client -o yaml \
+                    | kubectl apply --server-side --force-conflicts --field-manager=jwt-rotator -f -
                   echo "Rotated laptop mcp-gateway JWT; expires_at=$${EXPIRES_AT} (in $${EXPIRES_IN}s)"
               envFrom:
                 - secretRef:

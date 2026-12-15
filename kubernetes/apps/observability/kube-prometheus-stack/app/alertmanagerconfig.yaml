@@ -60,17 +60,15 @@ spec:
           - name: alertname
             value: AlertmanagerFailedToSendAlerts|AlertmanagerClusterFailedToSendAlerts
             matchType: "=~"
-      # Local-watcher / agent-ops health + dead-man's-switch alerts
-      # (Rob-approved 2026-10-03). All five are `severity: warning` —
+      # Local-watcher / Windmill health + dead-man's-switch alerts
+      # (Rob-approved 2026-10-03). All are `severity: warning` —
       # non-paging by design — so route them to email instead of
       # Pushover rather than competing with wake-the-human pages. No
       # `continue: true`: this REPLACES the pushover route for these
       # alertnames, it does not duplicate the notification.
       # WindmillFailureDetectionStale / WindmillWatchdogMissing are the
-      # windmill-watchdog dead-man's switch; the three AgentOps* alerts
-      # are the M5 agent-ops-watchdog equivalent (PR #14704). Both rule
-      # groups live in kubernetes/apps/home/windmill/app/
-      # (prometheusrule.yaml and prometheusrule-agent-ops.yaml).
+      # windmill-watchdog dead-man's switch; the rule group lives in
+      # kubernetes/apps/home/windmill/app/prometheusrule.yaml.
       #
       # NodeXfsShutdown (added 2026-10-04, see
       # kubernetes/apps/kube-system/node-problem-detector/app/prometheusrule.yaml)
@@ -122,35 +120,14 @@ spec:
       - receiver: "email"
         matchers:
           - name: alertname
-            value: AgentOpsQueueUnhealthy|AgentOpsWatchdogStale|AgentOpsWatchdogMissing|WindmillFailureDetectionStale|WindmillWatchdogMissing|WindmillScheduleStale|WindmillScheduleWatchdogMissing|NodeXfsShutdown|NodeNvmeControllerFault|CPUThrottlingHigh|LokiRequestLatency|KagentTriageContextOverflow|ContainerMemoryNearLimit
+            value: WindmillFailureDetectionStale|WindmillWatchdogMissing|WindmillScheduleStale|WindmillScheduleWatchdogMissing|NodeXfsShutdown|NodeNvmeControllerFault|CPUThrottlingHigh|LokiRequestLatency|KagentTriageContextOverflow|ContainerMemoryNearLimit
             matchType: "=~"
-      # DORMANT by design (Rob-approved 2026-10-03). Forwards firing alerts
-      # carrying `queue: agent-ops` to the Windmill agent-ops work-queue
-      # ingress (ingest_alert script -> task-contract -> triage flow). No
-      # PrometheusRule sets this label today, so this route matches ZERO
-      # alerts — it exists to validate the receiver/CNP/secret plumbing
-      # without putting a single alert through the live path. `continue:
-      # true` so that whenever a rule DOES opt in (by adding
-      # `queue: agent-ops` to its labels), the alert still reaches the
-      # catch-all pushover route below and pages exactly as it does today — this is a parallel ingestion hook, never a
-      # replacement for the human-facing notification. sendResolved:false
-      # on the receiver (see below) — ingest firing onset only, not clears.
-      # To opt an alert in: add `labels: {queue: agent-ops}` to its
-      # PrometheusRule. To validate end-to-end: pick exactly one low-risk
-      # alert, add the label, confirm a single ingest_alert job appears in
-      # the agent-ops workspace, then decide whether to expand.
-      - receiver: "agent-ops-ingest"
-        continue: true
-        matchers:
-          - name: queue
-            value: agent-ops
-            matchType: "="
       # Catch-all pushover (added 2026-12-04, Rob-approved). Alertmanager
       # uses the root receiver only when NO child route matches, and a
       # `continue: true` match counts. Without this, anything matched only
       # by the continue routes above never paged: every severity=critical
-      # (agent-bridge), Alertmanager*FailedToSendAlerts (email) and
-      # queue=agent-ops. Anything a terminal route above already handled
+      # (agent-bridge) and Alertmanager*FailedToSendAlerts (email).
+      # Anything a terminal route above already handled
       # (null, the email list) never gets here. Keep this LAST, and check
       # routing edits with `amtool config routes test`.
       - receiver: "pushover"
@@ -191,26 +168,7 @@ spec:
       webhookConfigs:
         - url: http://alert-agent-bridge.ai.svc.cluster.local:8080/alerts
           sendResolved: false
-    # DORMANT ingress into the agent-ops Windmill work-queue (see the
-    # `queue: agent-ops` route above — matches zero alerts today). POSTs
-    # Alertmanager's native payload ({alerts:[...], status, ...}) straight
-    # to the ingest_alert script, which maps it onto a task-contract and
-    # fires the triage flow. Bearer token from the 1P item
-    # `windmill-agent-ops-webhook` (field `token`), materialized by the
-    # `alertmanager` ExternalSecret in this same directory into
-    # `alertmanager-secret` key `agent_ops_webhook_token`. sendResolved:
-    # false — ingest firing onset only, not clears (a resolved alert isn't
-    # a new task).
-    - name: "agent-ops-ingest"
-      webhookConfigs:
-        - url: http://windmill-app.home.svc.cluster.local:8000/api/w/agent-ops/jobs/run/p/f/agent_ops/ingest_alert
-          sendResolved: false
-          httpConfig:
-            authorization:
-              credentials:
-                name: alertmanager-secret
-                key: agent_ops_webhook_token
-    # Non-paging channel for local-watcher / agent-ops warning-tier alerts
+    # Non-paging channel for local-watcher / Windmill warning-tier alerts
     # (see the email route above). Speaks SMTP directly to the in-cluster
     # relay on its unauthenticated plaintext listener — same path the
     # Windmill workflows use (kubernetes/apps/home/windmill/app/helmrelease.yaml

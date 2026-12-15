@@ -111,8 +111,8 @@ Install it inside NetBox (`SCRIPTS_ROOT` / Operations → Scripts); it is not wi
 to any cluster workload.
 
 **Gated LLM/kagent residual** (`LLM_RESIDUAL_ENABLED=false`): a documented seam to
-route the non-safe residual to the kagent network-operator for classification via
-the agent-ops queue — off, not wired to a model in this phase.
+route the non-safe residual to the kagent network-operator for classification —
+off, not wired to a model in this phase.
 
 ### Enabling Phase 4 (Rob, after Phase 1–2 evidence)
 

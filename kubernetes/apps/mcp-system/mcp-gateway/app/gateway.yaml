@@ -26,10 +26,21 @@ spec:
       # Requires a mcp-gateway-istio pod restart to take effect (Istio
       # docs). See kubernetes/apps/mcp-system/observability/app/prometheusrule.yaml
       # (MCPGatewayExtProcStreamFailures) for the alert this feeds.
+      #
+      # `.rbac.` (stage 3, call-time authorization): the RBAC filter's
+      # counters for authorizationpolicy-tool-authz.yaml. In dry-run they are
+      # http.<prefix>.rbac.istio_dry_run_deny_.shadow_allowed / shadow_denied
+      # (every request the policy saw / every one it would deny); once
+      # enforced, rbac.allowed / rbac.denied. Aggregate only: Istio does not
+      # turn on per-rule stats, so WHICH consumer/server/tool would be denied
+      # comes from the trace tags (telemetry-gateway-authz.yaml). Changing
+      # this annotation changes the pod template: the 2 gateway pods roll
+      # one at a time (maxSurge 1, maxUnavailable 0, PDB minAvailable 1).
       proxy.istio.io/config: |
         proxyStatsMatcher:
           inclusionRegexps:
           - ".*\\.ext_proc\\..*"
+          - ".*\\.rbac\\..*"
     # Vikunja #91 — floor of 2 replicas + anti-affinity + a PDB for the
     # single-pod SPOF, applied via Istio's supported customization point
     # (strategic-merge-patch onto the auto-deployed Deployment/HPA/PDB —

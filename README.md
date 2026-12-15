@@ -73,7 +73,6 @@ Storage tiers are picked deliberately per workload — see [`storage-class.instr
 | **CNI**          | Cilium (eBPF)                       | Networking, BGP peering, LoadBalancer pool            |
 | **Ingress**      | Envoy Gateway                       | L7 gateway / HTTPRoute                                |
 | **Service mesh** | Istio                               | mTLS + traffic mgmt for mcp-system                    |
-| **Admission**    | Kyverno                             | Namespace-delete blast-radius + audit-mode policies   |
 | **DNS**          | external-dns                        | Cloudflare + bind9 split-horizon                      |
 | **TLS**          | cert-manager                        | Let's Encrypt + internal CA                           |
 | **Tunnel**       | cloudflared                         | Public ingress without exposing home WAN              |
@@ -109,7 +108,7 @@ Storage tiers are picked deliberately per workload — see [`storage-class.instr
 | Host    | Role                                                                                          |
 |---------|-----------------------------------------------------------------------------------------------|
 | `beast` | Dell R730xd · iDRAC 8 · CentOS Stream 10 (headless) · RAID6 bulk storage · primary NFS · Longhorn backup target · Garage substrate · VM host (master3, worker4-7) · RPM cache · [maintenance runbook](https://github.com/rwlove/home-ops/blob/main/docs/src/beast_maintenance.md) |
-| `brain` | Router/gateway · RAID6 mass_storage · secondary NFS · OOB SSH on `:3231`              |
+| `brain` | Router/gateway · RAID6 mass_storage · secondary NFS              |
 
 ---
 
@@ -171,7 +170,6 @@ Worker nodes attach to **iot** and **sec** VLANs via Multus for direct camera an
 | **Beets** | Music library tagging |
 | **mediacorrector / videodupfinder / medialyze** | Custom video tooling |
 | **Theme Park** | Consistent UI theming across apps |
-| **Batocera Webdashboard Pro** | Retro-gaming console dashboard |
 
 </details>
 
@@ -211,7 +209,6 @@ Worker nodes attach to **iot** and **sec** VLANs via Multus for direct camera an
 | **Karma** | Read-only Alertmanager dashboard UI (silences stay declarative) |
 | **Kromgo** | Prometheus → Glance dashboard bridge |
 | **Netdata** | Per-node real-time metrics |
-| **network-ups-tools (NUT)** | UPS monitoring & graceful shutdown |
 | **exporters** | Custom Prometheus exporters |
 
 </details>
@@ -249,7 +246,6 @@ Worker nodes attach to **iot** and **sec** VLANs via Multus for direct camera an
 | **Flux2** | GitOps reconciler |
 | **Renovate** | Image & Helm chart update PRs |
 | **Kuadrant** | MCP server gateway (Authelia-gated JWT) |
-| **Kyverno** | Admission controller — namespace-delete blast-radius + audit-mode policies |
 | **actions-runner-controller** | Self-hosted GitHub Actions runners |
 | **ZOT** | Pull-through registry cache |
 
@@ -262,12 +258,10 @@ Worker nodes attach to **iot** and **sec** VLANs via Multus for direct camera an
 |-----|---------|
 | **Paperless-ngx** | Document scanning, OCR, tagging (CNPG-backed, offsite-backed) |
 | **Obsidian** + **obsidian-couchdb** | Notes sync (CouchDB w/ Cloudflare rate-limiting) |
-| **Zulip** | Self-hosted team chat |
-| **Windmill** | Workflow automation; 8 checked-in TypeScript flows under `kubernetes/apps/home/windmill/workflows/` cover the unified paperless→Qdrant+LightRAG fan-out ingest, paperless + LightRAG RAG tombstones, Windmill self-failure-watch, the workaround upstream-watcher, and the weekly restricted-name audit of issue/PR narrative. (The two original split ingests — `paperless-rag-ingest` (Qdrant) + `lightrag-rag-ingest` (graph) — were merged into `paperless-rag-fanout` on 2026-07-20; their `.ts` remain and their schedules are paused for rollback. Down from 23 — the 16 langgraph-agents-fleet-specific flows, including the inbox/approval/digest/DLQ/cost-cap/awaiting-user/reviewer-weekly scripts and the Zulip triager webhook, were removed 2026-07-06 along with the fleet.) |
-| **ntfy** | Self-hosted push notifications (operator approvals via Android tap actions) |
+| **Windmill** | Workflow automation; 8 checked-in TypeScript flows under `kubernetes/apps/home/windmill/workflows/` cover the unified paperless→Qdrant+LightRAG fan-out ingest, paperless + LightRAG RAG tombstones, Windmill self-failure-watch, the workaround upstream-watcher, and the weekly restricted-name audit of issue/PR narrative. |
 | **BentoPDF** | Self-hosted PDF toolkit |
 | **Kitchenowl** | Shopping lists + recipe / meal management |
-| **Open WebUI** | Self-hosted LLM frontend; routes chat to vllm-driver-spark (default) / Ollama-P40, and pulls in the MCP gateway as its only tool server (the langgraph-agent-as-model registration and the HolmesGPT tool server were both removed 2026-07-06). RAG via bge-m3 + bge-reranker-v2-m3 over Qdrant |
+| **Open WebUI** | Self-hosted LLM frontend; routes chat to vllm-driver-spark (default) / Ollama-P40, and pulls in the MCP gateway as its only tool server. RAG via bge-m3 + bge-reranker-v2-m3 over Qdrant |
 | **SearXNG** | Privacy-respecting metasearch engine |
 | **Glance** | Personal dashboard / start page |
 | **Atuin** | Encrypted shell-history sync across machines |
@@ -325,15 +319,9 @@ gateway. **Claude Code** (this CLI) is the interactive operator
 cockpit on top. There is still no _automated_ lane to the Claude API —
 escalation to Claude is operator-driven only.
 
-The predecessor `langgraph-agents` fleet was retired 2026-07-06 and
-**replaced by kagent**; HolmesGPT and Langfuse were removed in the same
-cleanup (alert enrichment now runs through the kagent
-observability-operator — see **Alert triage** below).
-
 > 📖 **Full chapter**: see [`docs/src/ai_architecture.md`](https://github.com/rwlove/home-ops/blob/main/docs/src/ai_architecture.md)
 > and [`docs/src/kagent_mcp_gateway_migration.md`](https://github.com/rwlove/home-ops/blob/main/docs/src/kagent_mcp_gateway_migration.md)
-> for per-app integration paths, RAG pipelines, the kagent fleet, and the
-> historical agent-fleet roster.
+> for per-app integration paths, RAG pipelines and the kagent fleet.
 
 ```mermaid
 flowchart TB
@@ -382,21 +370,14 @@ flowchart TB
     AM --> Push
 ```
 
-The langgraph-agents plumbing (the old fleet, its gated Claude API
-lane, and its OTLP trace producer) was removed 2026-07-06; the kagent
-fleet above replaced it, running entirely on local models.
-
 ### Surfaces and bridges
 
-- **Open WebUI** (`collab/`) — primary chat UI. Defaults to qwen3.6-35b-a3b on vllm-driver-spark (GB10). RAG runs over Qdrant with bge-m3 embeds (tei-embed-spark) + BGE reranker-v2-m3 in-process. Tool server wired in: the MCP gateway, through its own `/openwebui/mcp` route that pins a virtual server that lists only read tools (time, memory reads, metric queries, Home Assistant and Paperless reads, the music library, NetBox; no web access). The listing is not call enforcement: see the MCP gateway access design doc (the langgraph-agent-as-model registration and the HolmesGPT tool server are both gone).
+- **Open WebUI** (`collab/`) — primary chat UI. Defaults to qwen3.6-35b-a3b on vllm-driver-spark (GB10). RAG runs over Qdrant with bge-m3 embeds (tei-embed-spark) + BGE reranker-v2-m3 in-process. Tool server wired in: the MCP gateway, through its own `/openwebui/mcp` route that pins a virtual server that lists only read tools (time, memory reads, metric queries, Home Assistant and Paperless reads, the music library, NetBox; no web access). The listing is not call enforcement: see the MCP gateway access design doc.
 - **Khoj** (`ai/`) — parallel personal-AI surface for notes + docs. Self-contained: own embedding pipeline (default gte-small, optionally ollama nomic-embed-text), chat via Ollama-P40. Does **not** consume the MCP gateway.
-- **HolmesGPT** — removed 2026-07-06 (no value delivered). The `windmill-investigate` route/receiver and the `alertmanager-holmesgpt-notify.ts` bridge were removed in Stage 1 (critical alerts now go straight to Pushover); the HolmesGPT deployment itself, its RBAC, its Open WebUI tool-server registration, and its Ollama/Authelia wiring were removed in Stage 2. HolmesGPT no longer exists anywhere in the cluster.
-- **langgraph-agents** — removed 2026-07-06. The FastAPI multi-agent runtime, its Postgres checkpoints (`postgres-langgraph-checkpoints`, deleted), vault PVCs (`langgraph-vault`/`langgraph-vault-rw`, deleted), and both public routes (`hai.${SECRET_DOMAIN}` and `hai-web.${SECRET_DOMAIN}`) are gone. `sync-receiver` — an sshd sidecar that existed solely to expose the langgraph-vault PVCs over rsync — was deleted alongside it. See [Agent fleet — status today](https://github.com/rwlove/home-ops/blob/main/docs/src/ai_architecture.md#agent-fleet--status-today) for the historical roster.
-- **Windmill** (`home/`) — 8 checked-in TypeScript flows remain under `kubernetes/apps/home/windmill/workflows/` (down from 23): the unified `paperless-rag-fanout` ingest (Qdrant + LightRAG from one pull), Paperless + LightRAG RAG tombstones, Windmill self-failure-watch, the workaround upstream-watcher, and the weekly restricted-name audit. The two original split ingests (`paperless-rag-ingest`, `lightrag-rag-ingest`) were merged into the fan-out 2026-07-20 — retained on disk, schedules paused for rollback. The 16 langgraph-fleet-specific flows (inbox, approval post/receive, daily digest, cost-cap watcher, awaiting-user sweep, DLQ watcher, weekly operator-drift crons, the approval-flow smoke test, and the Zulip triager webhook) were deleted 2026-07-06.
-- **Langfuse** — removed 2026-07-06. Its only consumer (langgraph-agents) was already gone; the keep-dormant-vs-remove question is now resolved as remove.
-- **memory-mcp** (`mcp-system/`) — cross-agent knowledge graph on `postgres-langgraph-memory` with pgvector(1024), bge-m3 embeds via tei-embed-spark. Fully unaffected by the decommission — it's memory-mcp's own database, used by Claude Code and Open WebUI. It just lost langgraph-agents as a consumer.
+- **Windmill** (`home/`) — 8 checked-in TypeScript flows under `kubernetes/apps/home/windmill/workflows/`: the unified `paperless-rag-fanout` ingest (Qdrant + LightRAG from one pull), Paperless + LightRAG RAG tombstones, Windmill self-failure-watch, the workaround upstream-watcher, and the weekly restricted-name audit.
+- **memory-mcp** (`mcp-system/`) — cross-agent knowledge graph on `postgres-langgraph-memory` with pgvector(1024), bge-m3 embeds via tei-embed-spark. Used by the kagent fleet, Claude Code and Open WebUI.
 
-### Agent fleet — kagent (current)
+### Agent fleet — kagent
 
 The automated agent fleet today is **kagent** (`ai/kagent`), a CNCF
 Kubernetes-native agent runtime. Agents, model configs, and tool
@@ -412,15 +393,6 @@ interactively from Claude Code over MCP.
 The sibling **local-cron** app (`ai/local-cron`) runs the scheduled
 doer/triage and digest CronJobs on the same local models.
 
-> The predecessor `langgraph-agents` FastAPI fleet (`triager`,
-> `supervisor`, `historian`, operator personas, and ~20 more agents)
-> was removed in its entirety 2026-07-06 — its Postgres checkpoints,
-> vault PVCs, both public routes, and `sync-receiver` sidecar are
-> gone. kagent replaced it. The historical roster is preserved in
-> [`docs/src/ai_architecture.md`](https://github.com/rwlove/home-ops/blob/main/docs/src/ai_architecture.md),
-> and the gateway cutover in
-> [`docs/src/kagent_mcp_gateway_migration.md`](https://github.com/rwlove/home-ops/blob/main/docs/src/kagent_mcp_gateway_migration.md).
-
 ### Local-first routing tiers
 
 | Tier | Backend                              | When used                                                  |
@@ -429,25 +401,8 @@ doer/triage and digest CronJobs on the same local models.
 | 2    | `qwen3.6-35b-a3b` on vllm-driver-spark (GB10) | Default chat inference (Open WebUI) |
 
 The kagent fleet and local-cron route to these same two tiers through
-`litellm`. There is **no automated cloud-escalation tier** — the old
-gated Claude API lane (`ENABLE_CLAUDE_API`, per-task/agent/day cost
-caps) went away with langgraph-agents 2026-07-06 and was not rebuilt;
-escalation to Claude is operator-driven (Claude Code) only.
-
-### Voice-to-action: retired, known gap
-
-Before 2026-07-06, holding the phone's power button and saying "inbox
-&lt;whatever I'm thinking&gt;" routed through Whisper STT → an HA
-`rest_command` → Windmill → `langgraph-agents` `/inbox`, which
-triaged the note to a specialist agent and synced results to the
-Obsidian vault. That backend is gone.
-
-**Known gap, not yet fixed:** the HA voice `rest_command` (defined in
-the separate `home-assistant-config` repo) still exists and still
-POSTs toward the deleted Windmill webhook — it will silently fail.
-The full original design (mermaid diagram + step-by-step path) is
-preserved as a historical record in
-[`docs/src/workflow_automation.md`](https://github.com/rwlove/home-ops/blob/main/docs/src/workflow_automation.md).
+`litellm`. There is **no automated cloud-escalation tier**: escalation
+to Claude is operator-driven (Claude Code) only.
 
 ### Alert triage
 
@@ -457,29 +412,18 @@ to the **alert-agent-bridge** (`ai/alert-agent-bridge`), which hands
 them to the kagent observability-operator for root-cause enrichment.
 Enrichment is additive: the raw page still reaches Pushover exactly as
 before, and the bridge logs-only on enrichment failure so it can never
-swallow a page. (HolmesGPT filled this slot until 2026-07-06, when it
-was removed — no value delivered — and later replaced by the kagent
-bridge.)
+swallow a page.
 
 ### Current state
 
-- **kagent fleet + local-cron** — the live automated agent surface, on
-  local models (see **Agent fleet** above). Replaced langgraph-agents.
-- **memory-mcp** — kept; cross-agent knowledge graph on
+- **kagent fleet + local-cron** — the automated agent surface, on
+  local models (see **Agent fleet** above).
+- **memory-mcp** — cross-agent knowledge graph on
   `postgres-langgraph-memory` (pgvector 1024, bge-m3). Used by the
   kagent fleet, Claude Code, and Open WebUI.
-- **HolmesGPT** — removed 2026-07-06; alert enrichment is now the
-  kagent observability-operator via alert-agent-bridge.
-- **LangGraph fleet** — removed 2026-07-06 in its entirety (FastAPI
-  runtime, `postgres-langgraph-checkpoints`, the
-  `langgraph-vault`/`langgraph-vault-rw` PVCs, both public routes, and
-  `sync-receiver`; 16 of 23 Windmill workflows deleted with it).
-  Replaced by kagent.
-- **claude-runner** — retired; there is no in-cluster Claude Code or
-  Claude API pipeline. In-cluster automated agent work runs on local models
-  via kagent/local-cron; recurring Claude-tier jobs run as workstation timers
-  (see `.agents/instructions/automation-routing.md`).
-- **KubeClaw** — retired (memo `project_open_issues_cleanup_2026_05_20`).
+- **No in-cluster Claude** — there is no in-cluster Claude Code or
+  Claude API pipeline. Recurring Claude-tier jobs run as workstation
+  timers (see `.agents/instructions/automation-routing.md`).
 
 ---
 
@@ -514,7 +458,7 @@ Authelia (with LLDAP) is the identity provider; per-route Envoy Gateway `Securit
 
 ### 🔭 Observability — metrics, logs, dashboards
 
-kube-prometheus-stack scrapes everything; Loki ingests pod logs (via Vector); Tempo ingests traces (via OpenTelemetry Collector); Grafana stitches the dashboards. AlertManager pages Pushover directly for critical alerts and, via a `continue: true` route, also fans them to the kagent observability-operator (through alert-agent-bridge) for root-cause enrichment — additive, never swallowing the page. (HolmesGPT filled that slot until it was removed 2026-07-06.)
+kube-prometheus-stack scrapes everything; Loki ingests pod logs (via Vector); Tempo ingests traces (via OpenTelemetry Collector); Grafana stitches the dashboards. AlertManager pages Pushover directly for critical alerts and, via a `continue: true` route, also fans them to the kagent observability-operator (through alert-agent-bridge) for root-cause enrichment — additive, never swallowing the page.
 
 ### 🎮 GPU workloads
 

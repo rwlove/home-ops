@@ -98,6 +98,23 @@ spec:
 
       dataDirHostPath: /var/lib/rook
 
+      # TEMPORARY (2026-12-15 rack move): 5 mons while worker1 and worker3 are
+      # powered off together. They hold 2 of the 3 mons, so count 3 would lose
+      # quorum; with 5, the mons on worker2, master1 and master2 keep 3/5.
+      # Revert to the chart default (3) in the follow-up PR after the move.
+      mon:
+        count: 5
+
+      # TEMPORARY (2026-12-15 rack move): the operator fails over a mon that has
+      # been down for daemonHealth.mon.timeout (default 10m). The move keeps
+      # mons q and s down longer than that, and a failover would replace them
+      # (or wedge on a Pending replacement). 3h covers the move; drop this
+      # block in the follow-up PR.
+      healthCheck:
+        daemonHealth:
+          mon:
+            timeout: 3h
+
       mgr:
         modules:
           - enabled: true
@@ -138,6 +155,14 @@ spec:
       # NotIn also matches nodes that carry no chassis label. To let a mon back
       # onto beast later, drop this one matchExpression; existing mons stay put
       # (see the failover note above).
+      #
+      # TEMPORARY (2026-12-15 rack move): the required term is replaced by an
+      # explicit host list so the 2 extra mons land on master1 and master2 (the
+      # only bare-metal nodes outside beast with no mon). master1's etcd now
+      # has its own LV on a 990 PRO and master2 is NVMe, so a mon's ~2 MB/s
+      # there is acceptable for the window. master3 (a beast VM with no
+      # chassis label) and spark (arm64 taint) stay excluded. Restore the
+      # control-plane / chassis rule in the follow-up PR.
       placement:
         mon:
           nodeAffinity:
@@ -152,12 +177,14 @@ spec:
             requiredDuringSchedulingIgnoredDuringExecution:
               nodeSelectorTerms:
                 - matchExpressions:
-                    - key: node-role.kubernetes.io/control-plane
-                      operator: DoesNotExist
-                    - key: topology.rook.io/chassis
-                      operator: NotIn
+                    - key: kubernetes.io/hostname
+                      operator: In
                       values:
-                        - beast
+                        - master1.thesteamedcrab.com
+                        - master2.thesteamedcrab.com
+                        - worker1.thesteamedcrab.com
+                        - worker2.thesteamedcrab.com
+                        - worker3.thesteamedcrab.com
         osd:
           # Rook only provisions OSDs on nodes whose every taint the OSD
           # placement tolerates, PreferNoSchedule included

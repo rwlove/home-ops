@@ -134,6 +134,12 @@ dropped together point at an upgrade/restart, not failure.
   (`select.`/`number.`/`text.`/`update.0x0017880106758823*`,
   `button.kitchen_sink_identify`) read `unavailable` at any duration — the
   wall switch, NOT a Zigbee, mesh, or bulb fault.
+- `sensor.well_water_per_pump_cycle` (gallons per well-pump start) is gated
+  `unavailable` from midnight until the pump's 5th start of the day, often
+  mid-morning: not a fault while `sensor.well_pump_cycles_today` < 5. A ~1s
+  `unavailable` blink every 10 minutes (Droplet meter MQTT reconnect) is not
+  one either. Judge a real outage by its inputs (`sensor.water_usage_daily`,
+  `binary_sensor.well_pump_running`).
 - `ai_task.*` entities (HA's AI Task platform) are stateless invocation
   triggers and sit `unknown` permanently even when working, however long it
   persists. Judge the feature by the backing AI integration's status and its

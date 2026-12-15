@@ -93,6 +93,18 @@ class DismissalCheck(unittest.TestCase):
         out = ha_verify.verify(body, render=_renderer(prob, on), now=NOW)
         self.assertIn("openplantbook_upload_problem", out)
 
+    def test_well_cycle_ratio_dropped_only_before_fifth_start(self):
+        # 2026-12-15: mailed at 06:19 as "sensor source stopped reporting"
+        # with 3 pump starts so far; the ratio is gated until the 5th.
+        body = ("- sensor.well_water_per_pump_cycle: unavailable since 00:00 "
+                "ET. Check well pump operation and sensor wiring.")
+        ratio = _row("sensor.well_water_per_pump_cycle")
+        for starts, mailed in (("3", False), ("5", True), ("unavailable", True)):
+            cycles = _row("sensor.well_pump_cycles_today", state=starts)
+            out = ha_verify.verify(
+                body, render=_renderer(ratio, cycles), now=NOW)
+            self.assertEqual("well_water_per_pump_cycle" in out, mailed, starts)
+
     def test_known_flaky_keeps_its_dismissal(self):
         # Propane is reportable under conditions only the agent checks: never
         # dropped, only its dismissal is protected.

@@ -28,6 +28,15 @@ copies, degraded).
   (`CEPH_CHASSIS`). `just cluster ceph-chassis-labels` applies
   `topology.rook.io/chassis`; `create-cluster.sh` runs the same function
   before Flux deploys Rook.
+- **Zone labels must not reuse chassis names.** Nodes also carry
+  `topology.kubernetes.io/zone` (CNPG reads it from pods to pick
+  cross-chassis sync standbys, and Kubernetes copies only zone and region
+  onto pods, so it cannot be replaced by the chassis label). Rook reads it
+  too and rejects a value that appears under both labels. Existing OSDs
+  only log `Conflict: value "..." appears under both ...`, but a new OSD on
+  a new chassis fails its CRUSH update (`(22) Invalid argument`). Zone
+  values are therefore `zone-<chassis>`, set from rwlove/ansible host_vars
+  (`playbooks/node-zone-labels.yaml`).
 - **Rook reads the label only when it creates an OSD.** Existing OSD
   deployments keep `--crush-location=root=default host=<host>`. Rook
   v1.21 never re-derives that location, and Ceph's start-up
@@ -315,11 +324,24 @@ osd.<id>`.
 
 1. Add the node to `CEPH_CHASSIS` (its own physical machine name) and run
    `just cluster ceph-chassis-labels` when it joins, even with no Ceph
-   disk yet; the label is inert until Rook creates an OSD.
-2. Add it to `cephClusterSpec.storage.nodes` only once the disk exists.
+   disk yet; the label is inert until Rook creates an OSD. Its zone label
+   must be `zone-<chassis>` (ansible host_vars), never the bare chassis name.
+2. Pre-create its CRUSH buckets, so the new OSD lands at the same depth as
+   the others. Otherwise Rook's location (which includes the zone) adds a
+   `zone` level above the new chassis:
+
+    ```sh
+    ceph osd crush add-bucket <chassis> chassis
+    ceph osd crush move <chassis> root=default
+    ceph osd crush add-bucket <host>-<domain-with-dashes> host
+    ceph osd crush move <host>-<domain-with-dashes> chassis=<chassis>
+    ```
+
+    Empty buckets carry no weight, so nothing moves until the OSD exists.
+3. Add it to `cephClusterSpec.storage.nodes` only once the disk exists.
    Its OSD lands under its chassis automatically, and the rebalance onto
    it starts.
-3. With six chassis, re-check whether `mon_osd_down_out_subtree_limit`
+4. With six chassis, re-check whether `mon_osd_down_out_subtree_limit`
    should stay at `chassis`.
 
 ## Maintenance on a chassis

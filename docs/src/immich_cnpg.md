@@ -16,7 +16,7 @@ This is the **alternate** Immich DB restore path — for when you have an Immich
    kubectl cnpg -n databases status <cluster-name> | grep 'Primary instance:'
    ```
 
-3. **Stream the dump in** via the [Immich restore command](https://immich.app/docs/administration/backup-and-restore). The `sed` rewrite is required because Immich uses extensions whose `search_path` needs to be set explicitly during restore:
+3. **Stream the dump in** via the [Immich restore command](https://docs.immich.app/administration/backup-and-restore/). The `sed` rewrite is required because Immich uses extensions whose `search_path` needs to be set explicitly during restore:
 
    ```sh
    gunzip < "immich-db-backup-1735455600013.sql.gz" \

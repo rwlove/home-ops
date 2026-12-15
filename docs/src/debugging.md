@@ -239,7 +239,7 @@ ssh root@${NFS_HOST_0} 'nfsstat -s'
 ssh root@${NFS_HOST_0} 'nfsiostat 1 5'
 ```
 
-Background reading: <https://www.redhat.com/sysadmin/using-nfsstat-nfsiostat>.
+Background reading: <https://www.redhat.com/en/blog/using-nfsstat-nfsiostat>.
 
 ## External access (out-of-band)
 
@@ -260,4 +260,4 @@ If a problem isn't yielding to direct inspection:
 - Kubernetes DNS debugging: <https://kubernetes.io/docs/tasks/administer-cluster/dns-debugging-resolution/>
 - Port-forward troubleshooting: <https://kubernetes.io/docs/tasks/access-application-cluster/port-forward-access-application-cluster/>
 - netshoot toolbox: <https://github.com/nicolaka/netshoot>
-- NFS stats: <https://www.redhat.com/sysadmin/using-nfsstat-nfsiostat>
+- NFS stats: <https://www.redhat.com/en/blog/using-nfsstat-nfsiostat>

@@ -553,7 +553,7 @@ Things that are easy to get wrong:
   triage. `CperHardwareErrorFatal` is a latched condition too and still has no alert.
 - **Longhorn v1.13 volume metrics are one-hot.** `longhorn_volume_robustness`
   carries a `state` label and is 1 for the current state. Longhorn's own
-  [example rules](https://longhorn.io/docs/1.10.0/monitoring/alert-rules-example/)
+  [example rules](https://longhorn.io/docs/archives/1.10.0/monitoring/alert-rules-example/)
   compare it to 2 or 3 and would never fire here. Their `NodeDown` also fires
   permanently, because spark is a Longhorn node that runs no manager. The rules
   here count against the manager DaemonSet's desired number instead.

@@ -70,8 +70,8 @@ and the 2026-11-27 production email of the smart-home triage):
    finding. A chunk whose named entities are ALL expected-down
    (_EXPECTED_PREFIXES, plus the OpenPlantbook problem sensor while
    sensor.openplantbook_upload_status reads `disabled`, and the well
-   gallons-per-cycle ratio before the pump's 5th start of the day) is DROPPED. The KNOWN
-   FLAKY entities (propane, front-door camera) are not in that set: they are
+   gallons-per-cycle ratio before the pump's 5th start of the day) is
+   DROPPED. The KNOWN FLAKY entities (propane, front-door camera) are not in that set: they are
    reportable under conditions only the agent checks.
 
 8. STALE "REPLACE BATTERY" NOTIFICATIONS (2026-12-11). A Z-Wave lock kept
@@ -190,14 +190,28 @@ _DOWN_CLAIM = re.compile(
     r"no (?:numeric )?reading|dropped (?:off|out)|went down|is down|dead)\b"
 )
 # The model's own duration figures, removed before the verified one is added.
+_DUR = (r"\d+(?:\.\d+)?\+?\s*"
+        r"(?:h|hrs?|hours?|d|days?|m|mins?|minutes?)\b")
+_APPROX = r"(?:~|about |approx\.? |approximately |roughly |over |nearly )"
+_MONTH = (r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+          r"\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?")
+_CLOCK = r"\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?"
+# "since 2026-12-13 06:17 ET", "since Dec 13, 06:17 ET", "since 00:00 ET",
+# with any duration right before it: "~29h since Dec 13" (2026-12-15).
 _SINCE = re.compile(
-    r"(?i)\s*\bsince\s+(?:~\s*)?\d{4}-\d{2}-\d{2}"
-    r"(?:[ T]+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?"
+    r"(?i)(?:\s*(?:for\s+)?" + _APPROX + r"?\s*" + _DUR + r")?"
+    r"\s*\bsince\s+(?:~\s*)?"
+    r"(?:(?:\d{4}-\d{2}-\d{2}|" + _MONTH + r")(?:,?[ T]+" + _CLOCK + r")?"
+    r"|" + _CLOCK + r")"
     r"(?:\s*(?:ET|EST|EDT|UTC|Z))?"
 )
 _PAREN_DUR = re.compile(
-    r"(?i)\s*\((?:~|about |approx\.? |roughly )?\s*\d+(?:\.\d+)?\+?\s*"
-    r"(?:h|hrs?|hours?|d|days?|m|mins?|minutes?)\)"
+    r"(?i)\s*\(" + _APPROX + r"?\s*" + _DUR + r"\)"
+)
+# A free-standing estimate: "~29h", "for about 3 days". A bare figure with no
+# estimate marker ("in the last 48h") is left alone.
+_APPROX_DUR = re.compile(
+    r"(?i)\s*(?:\bfor\s+" + _APPROX + r"?|" + _APPROX + r")\s*" + _DUR
 )
 # What _SINCE / _PAREN_DUR leave behind: "for ~29 hours (since <date>)" -> "()".
 _EMPTY_PAREN = re.compile(r"[ \t]*\([\s,;:]*\)")
@@ -434,8 +448,8 @@ def _check_chunk(chunk, facts, now):
                               "leftover (>=24h) on a device that still reports")
             first = known[0]
             if first["state"] in BAD_STATES:
-                stripped = _EMPTY_PAREN.sub(
-                    "", _PAREN_DUR.sub("", _SINCE.sub("", work)))
+                stripped = _EMPTY_PAREN.sub("", _APPROX_DUR.sub(
+                    "", _PAREN_DUR.sub("", _SINCE.sub("", work))))
                 tag = "[verified: %s %s]" % (first["id"],
                                              _verified_since(first, now))
                 lines = stripped.split("\n")

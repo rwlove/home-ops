@@ -325,7 +325,8 @@ osd.<id>`.
 1. Add the node to `CEPH_CHASSIS` (its own physical machine name) and run
    `just cluster ceph-chassis-labels` when it joins, even with no Ceph
    disk yet; the label is inert until Rook creates an OSD. Its zone label
-   must be `zone-<chassis>` (ansible host_vars), never the bare chassis name.
+   must be `zone-<chassis>` (ansible host_vars), never the bare chassis name,
+   and must be in place before the OSD is created.
 2. Pre-create its CRUSH buckets, so the new OSD lands at the same depth as
    the others. Otherwise Rook's location (which includes the zone) adds a
    `zone` level above the new chassis:
@@ -338,10 +339,18 @@ osd.<id>`.
     ```
 
     Empty buckets carry no weight, so nothing moves until the OSD exists.
-3. Add it to `cephClusterSpec.storage.nodes` only once the disk exists.
-   Its OSD lands under its chassis automatically, and the rebalance onto
-   it starts.
-4. With six chassis, re-check whether `mon_osd_down_out_subtree_limit`
+    The host bucket name must match Rook's (`<host>-<domain-with-dashes>`,
+    as `ceph osd tree` shows for the others). Check that both sit empty
+    under `root default` before going on.
+3. If the node is a control-plane node, check etcd's disk headroom first
+   (`etcd_disk_wal_fsync_duration_seconds` p99): an OSD on the etcd disk
+   competes with it.
+4. Add it to `cephClusterSpec.storage.nodes` (by `/dev/disk/by-id` path)
+   only once the disk exists, and when no other backfill is in flight:
+   the rebalance onto the new chassis starts at once. After the OSD is up,
+   `ceph osd tree` must show it under `chassis <chassis>` > `host ...` with
+   no `zone` bucket.
+5. With six chassis, re-check whether `mon_osd_down_out_subtree_limit`
    should stay at `chassis`.
 
 ## Maintenance on a chassis

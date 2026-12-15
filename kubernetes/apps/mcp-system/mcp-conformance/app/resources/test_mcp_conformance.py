@@ -547,5 +547,213 @@ class K8sGetRetry(unittest.TestCase):
             self._run([403])
 
 
+AUTHZ_REGS = [
+    {"server": "mcp-system/alpha-tools", "prefix": "alpha_"},
+    {"server": "mcp-system/alpharw-tools", "prefix": "alpha_rw_"},
+    {"server": "mcp-system/home-tools", "prefix": ""},
+]
+
+
+def tempo_trace(*spans, service=m.GATEWAY_SERVICE):
+    """A Tempo /api/traces/<id> body with the given server spans' attributes."""
+    return {"batches": [{
+        "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": service}}]},
+        "scopeSpans": [{"spans": [
+            {"kind": "SPAN_KIND_SERVER",
+             "attributes": [{"key": k, "value": {"stringValue": v}} for k, v in sp.items()]}
+            for sp in spans] + [{"kind": "SPAN_KIND_CLIENT", "attributes": []}]}],
+    }]}
+
+
+DENIED_KAGENT = {m.DRY_RUN_RESULT_TAG: "denied",
+                 m.DRY_RUN_POLICY_TAG: "ns[mcp-system]-policy[mcp-tool-authz-kagent]-rule[3]",
+                 "mcp.method": "tools/call"}
+
+
+class AuthzOwner(unittest.TestCase):
+    def test_longest_prefix_wins(self):
+        self.assertEqual(m.authz_owner("alpha_rw_put", AUTHZ_REGS), "mcp-system/alpharw-tools")
+        self.assertEqual(m.authz_owner("alpha_read", AUTHZ_REGS), "mcp-system/alpha-tools")
+
+    def test_unprefixed_registration_catches_the_rest(self):
+        self.assertEqual(m.authz_owner("lights_on", AUTHZ_REGS), "mcp-system/home-tools")
+
+    def test_two_unprefixed_registrations_own_nothing(self):
+        regs = AUTHZ_REGS + [{"server": "mcp-system/other-tools", "prefix": ""}]
+        self.assertIsNone(m.authz_owner("lights_on", regs))
+
+    def test_mapping_mismatch_is_reported(self):
+        servers = {"mcp-system/alpha-tools": ["alpha_read", "alpha_rw_put"]}
+        f = m.mapping_findings("kagent", servers, AUTHZ_REGS)
+        self.assertEqual(len(f), 1)
+        self.assertIn("alpha_rw_put (served by mcp-system/alpha-tools, the policy assigns it to "
+                      "mcp-system/alpharw-tools)", f[0])
+
+    def test_mapping_match_is_silent(self):
+        servers = {"mcp-system/alpha-tools": ["alpha_read"], "mcp-system/home-tools": ["lights_on"]}
+        self.assertEqual(m.mapping_findings("kagent", servers, AUTHZ_REGS), [])
+
+
+class SpoofIsAllowed(unittest.TestCase):
+    declared = {"mcp-system/one": ["alpha_read", "lights_on"]}
+
+    def control(self, server, tool):
+        return {"spoof_headers": {"X-Mcp-Servername": server, "X-Mcp-Toolname": tool}}
+
+    def test_allowed_pair(self):
+        self.assertTrue(m.spoof_is_allowed(self.control("mcp-system/alpha-tools", "read"),
+                                           "mcp-system/one", self.declared, AUTHZ_REGS))
+        self.assertTrue(m.spoof_is_allowed(self.control("mcp-system/home-tools", "lights_on"),
+                                           "mcp-system/one", self.declared, AUTHZ_REGS))
+
+    def test_stale_pair(self):
+        self.assertFalse(m.spoof_is_allowed(self.control("mcp-system/alpha-tools", "write"),
+                                            "mcp-system/one", self.declared, AUTHZ_REGS))
+        self.assertFalse(m.spoof_is_allowed(self.control("mcp-system/gone-tools", "read"),
+                                            "mcp-system/one", self.declared, AUTHZ_REGS))
+
+
+class Verdict(unittest.TestCase):
+    canary = {"kind": "canary", "profile": "kagent", "tool": "alpha_read"}
+    control = {"kind": "control", "profile": "kagent", "tool": "beta_read", "consumer": "kagent"}
+
+    def test_allowed_canary_passes(self):
+        self.assertIsNone(m.verdict_problem(self.canary, [{m.DRY_RUN_RESULT_TAG: "allowed"}]))
+
+    def test_canary_without_a_verdict_passes(self):
+        self.assertIsNone(m.verdict_problem(self.canary, [{}]))
+
+    def test_denied_canary_is_a_problem(self):
+        p = m.verdict_problem(self.canary, [{m.DRY_RUN_RESULT_TAG: "allowed"}, DENIED_KAGENT])
+        self.assertIn("mcp-tool-authz-kagent", p)
+
+    def test_control_denied_by_its_own_policy_passes(self):
+        self.assertIsNone(m.verdict_problem(self.control, [DENIED_KAGENT]))
+
+    def test_control_denied_by_another_policy_is_a_problem(self):
+        other = dict(DENIED_KAGENT, **{m.DRY_RUN_POLICY_TAG:
+                                       "ns[mcp-system]-policy[mcp-tool-authz-unknown-consumer]-rule[0]"})
+        self.assertIn("instead of", m.verdict_problem(self.control, [other]))
+
+    def test_control_allowed_is_a_problem(self):
+        sp = {m.DRY_RUN_RESULT_TAG: "allowed", "mcp.method": "tools/call", "mcp.consumer": "kagent",
+              "mcp.server": "mcp-system/beta-tools", "mcp.tool": "read"}
+        self.assertIn("ALLOWED", m.verdict_problem(self.control, [sp]))
+
+    def test_control_never_evaluated_is_a_problem(self):
+        self.assertIn("NOT EVALUATED", m.verdict_problem(self.control, [{"mcp.method": "tools/call"}]))
+
+
+class TraceReading(unittest.TestCase):
+    def setUp(self):
+        p = mock.patch("mcp_conformance.log")
+        self.log = p.start()
+        self.addCleanup(p.stop)
+
+    def test_only_gateway_server_spans_are_read(self):
+        trace = tempo_trace(DENIED_KAGENT)
+        trace["batches"].append(tempo_trace({"x": "y"}, service="other")["batches"][0])
+        self.assertEqual(m.gateway_server_spans(trace), [DENIED_KAGENT])
+
+    def test_traceparent_is_sampled_w3c(self):
+        trace_id, tp = m.new_traceparent()
+        self.assertRegex(tp, r"^00-%s-[0-9a-f]{16}-01$" % trace_id)
+        self.assertEqual(len(trace_id), 32)
+
+    def test_found_traces_are_judged(self):
+        items = [dict(Verdict.canary, trace_id="a"), dict(Verdict.control, trace_id="b")]
+        traces = {"a": tempo_trace({m.DRY_RUN_RESULT_TAG: "allowed"}), "b": tempo_trace(DENIED_KAGENT)}
+        got = m.evaluate_traces(items, fetch=traces.get, sleep=lambda s: None)
+        self.assertEqual(got, {"a": None, "b": None})
+
+    def test_missing_trace_is_retried_then_left_unjudged(self):
+        fetch = mock.Mock(side_effect=[None, None])
+        sleeps = []
+        got = m.evaluate_traces([dict(Verdict.canary, trace_id="a")], fetch=fetch, sleep=sleeps.append)
+        self.assertEqual(got, {})
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(sleeps, [m.TRACE_SETTLE_S, m.TRACE_RETRY_S])
+
+    def test_unreadable_tempo_skips_the_check(self):
+        fetch = mock.Mock(side_effect=OSError("refused"))
+        self.assertIsNone(m.evaluate_traces([dict(Verdict.canary, trace_id="a")], fetch=fetch,
+                                            sleep=lambda s: None))
+
+
+class NegativeControl(unittest.TestCase):
+    profile = {"name": "kagent", "path": "/kagent/mcp/stateful", "vs_header": None}
+    control = {"profile": "kagent", "consumer": "kagent", "tool": "beta_read", "args": {},
+               "spoof_headers": {"X-Mcp-Consumer": "laptop"}}
+
+    def setUp(self):
+        for target in ("mcp_conformance.log",):
+            p = mock.patch(target)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(m, "_traced", [])
+        self.traced = p.start()
+        self.addCleanup(p.stop)
+
+    def run_control(self, result, tools=({"name": "alpha_read"},), live=("alpha_read", "beta_read")):
+        with mock.patch.object(m, "call_tool_result", return_value=result) as call:
+            f = m.run_negative_control("tok", self.profile, "sid", list(tools), self.control, set(live))
+        return f, call
+
+    def test_dry_run_call_is_traced_with_the_spoofed_headers(self):
+        f, call = self.run_control((True, 0.1, None, {}))
+        self.assertEqual(f, [])
+        sent = call.call_args.kwargs["extra_headers"]
+        self.assertEqual(sent["X-Mcp-Consumer"], "laptop")
+        self.assertIn("traceparent", sent)
+        self.assertEqual([(t["kind"], t["consumer"]) for t in m._traced], [("control", "kagent")])
+
+    def test_enforced_403_passes_without_tracing(self):
+        f, _ = self.run_control((False, 0.1, "http-error 403: RBAC: access denied", None))
+        self.assertEqual((f, m._traced), ([], []))
+
+    def test_control_in_its_own_catalog_is_reported(self):
+        f, call = self.run_control((True, 0.1, None, {}), tools=({"name": "beta_read"},))
+        self.assertIn("NOW IN SCOPE", f[0])
+        call.assert_not_called()
+
+    def test_control_missing_from_every_catalog_is_skipped(self):
+        f, call = self.run_control((True, 0.1, None, {}), live=("alpha_read",))
+        self.assertEqual(f, [])
+        call.assert_not_called()
+
+
+def _vs_tools(name):
+    """Declared tools of a repo MCPVirtualServer (stdlib only: one '    - name' per line)."""
+    path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "mcp-gateway", "app",
+                        "mcpvirtualserver-%s.yaml" % name)
+    with open(path) as f:
+        return {ln.strip()[2:].strip() for ln in f if ln.startswith("    - ")}
+
+
+class NegativeControlManifest(unittest.TestCase):
+    def test_controls_are_valid_against_the_repo_virtual_servers(self):
+        manifest = load_manifest()
+        profiles = {p["name"]: p for p in manifest["consumer_profiles"]}
+        canaries = {b["canary"]["tool"] for b in manifest["backends"] if b.get("canary")}
+        prefixes = {"mcp-system/%s" % b["registration"]: b["prefix"] for b in manifest["backends"]}
+        consumer_vs = {p["virtualserver"].split("/")[1]: p["virtualserver"].split("/")[1]
+                       for p in profiles.values()}
+        controls = manifest["authz_negative_controls"]
+        self.assertEqual(sorted(c["profile"] for c in controls), sorted(profiles))
+        for c in controls:
+            own = _vs_tools(profiles[c["profile"]]["virtualserver"].split("/")[1])
+            self.assertEqual(c["consumer"], profiles[c["profile"]]["virtualserver"].split("/")[1])
+            self.assertIn(c["tool"], canaries, "%s: a control must be a vetted read-only canary" % c["tool"])
+            self.assertNotIn(c["tool"], own, "%s is inside %s's virtual server" % (c["tool"], c["profile"]))
+            spoof = {k.lower(): v for k, v in c["spoof_headers"].items()}
+            self.assertIn(prefixes[spoof["x-mcp-servername"]] + spoof["x-mcp-toolname"], own,
+                          "%s: the spoofed server/tool must be a pair the consumer is allowed" % c["profile"])
+            other = spoof["x-mcp-consumer"]
+            self.assertIn(other, consumer_vs)
+            self.assertNotEqual(other, c["consumer"])
+            self.assertIn(c["tool"], _vs_tools(other),
+                          "%s: the spoofed consumer must be allowed the tool" % c["profile"])
+
+
 if __name__ == "__main__":
     unittest.main()

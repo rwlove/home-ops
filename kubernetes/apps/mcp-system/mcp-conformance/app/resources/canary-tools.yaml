@@ -23,6 +23,45 @@
       "_mirrors": "kubernetes/apps/collab/open-webui/app/rotator-cronjob.yaml GATEWAY_URL (dials /openwebui/mcp; route mcp-gateway-openwebui sets the header)"
     }
   ],
+  "_authz_negative_controls_readme": "Stage 3 call-time authorization (Check E). One per consumer profile: a read-only canary tool OUTSIDE that consumer's virtual server, called through the consumer's own route with spoofed headers. In dry-run the call runs and its Istio gateway span must carry a shadow deny from policy mcp-tool-authz-<consumer>; once enforced it must get 403 RBAC. Same HARD RULE as canary.tool: read-only only. spoof_headers must name a consumer that IS allowed the tool and a server/tool pair the probed consumer IS allowed (Check E flags a stale pair): a surviving client value then turns the deny into an allow and fails the control.",
+  "authz_negative_controls": [
+    {
+      "profile": "kagent",
+      "consumer": "kagent",
+      "tool": "time_get_timestamp",
+      "args": {},
+      "spoof_headers": {
+        "X-Mcp-Consumer": "laptop",
+        "X-Mcp-Servername": "mcp-system/memory-tools",
+        "X-Mcp-Toolname": "list_entities"
+      },
+      "_why": "time-tools is outside kagent's virtual server. The spoofed consumer (laptop) and server/tool pair (memory_list_entities) are both allowed, so the control only passes if the edge route overwrites X-Mcp-Consumer and the router overwrites the x-mcp-* headers."
+    },
+    {
+      "profile": "laptop",
+      "consumer": "laptop",
+      "tool": "vikunja_get_v1_projects",
+      "args": {},
+      "spoof_headers": {
+        "X-Mcp-Consumer": "kagent",
+        "X-Mcp-Servername": "mcp-system/time-tools",
+        "X-Mcp-Toolname": "get_timestamp"
+      },
+      "_why": "vikunja-tools is outside the laptop's virtual server; kagent may call it, and time_get_timestamp is a laptop pair."
+    },
+    {
+      "profile": "open-webui",
+      "consumer": "openwebui",
+      "tool": "flux_get_flux_instance",
+      "args": {},
+      "spoof_headers": {
+        "X-Mcp-Consumer": "laptop",
+        "X-Mcp-Servername": "mcp-system/time-tools",
+        "X-Mcp-Toolname": "get_timestamp"
+      },
+      "_why": "flux-tools is outside Open WebUI's virtual server; the laptop may call it, and time_get_timestamp is an Open WebUI pair."
+    }
+  ],
   "edge_gates": [
     {
       "_mirrors": "stage 2 step 7 removed the general route (mcp-gateway-internal) and its SecurityPolicy, so no edge route serves /mcp on this host: every request there, with a valid token and any header, must get 404. A 200 means a route serves /mcp again and the broker would pick the virtual server from the client's header (and fail open on an unknown one).",

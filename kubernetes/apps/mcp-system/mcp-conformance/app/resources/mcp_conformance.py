@@ -10,7 +10,7 @@ signature behind two real 2026-11-17 incidents, both invisible to CR status
 and only found by rolling to prod and watching a real call fail. This job
 automates that watch.
 
-Four check types:
+Five check types:
 
   Check A -- catalog scan (one tools/list per consumer profile). The prefix-presence sub-check (did a whole backend silently
     vanish from the served catalog -- the single-version
@@ -73,6 +73,18 @@ Four check types:
     version, which a 2025-only client refuses. A mismatch is confirmed once
     on a fresh session before it counts; a call that errors is left to
     Check B.
+
+  Check E -- stage 3 call-time authorization (mcp-gateway/app/
+    authorizationpolicy-tool-authz.yaml, dry-run). E1: one negative control
+    per route (authz_negative_controls), a read-only tool OUTSIDE that
+    consumer's virtual server sent with spoofed consumer/server/tool headers
+    naming an allowed pair, must be shadow-denied by that consumer's policy
+    (403 RBAC once enforced). E2: no Check B canary may be shadow-denied.
+    E3: discover_tools' tool->server attribution must match the generator's
+    prefix rule. Verdicts come from the Istio gateway span of each call, read
+    from Tempo by the trace ID this probe chose (traceparent). A failing
+    verdict is confirmed once; Tempo unreachable = skipped, logged, no mail.
+    docs/src/mcp_gateway_access_design.md "Call-time authorization (stage 3)".
 
 Backend pod health: every per-backend finding (Check A vanished, Check B
 failing) reads the backend's own pods -- MCPServerRegistration -> HTTPRoute
@@ -160,6 +172,7 @@ _confirm_budget = [MAX_CONFIRM_RETRIES]
 NODE_SETTLE_S = 20 * 60
 # Waits between token-mint attempts on a 5xx/timeout (3 attempts, ~45s total).
 MINT_RETRY_DELAYS_S = (15, 30)
+PROBE_USER_AGENT = "mcp-conformance-probe"
 
 
 def log(msg):
@@ -292,6 +305,9 @@ def _post(url, headers, payload, timeout):
     h = dict(headers)
     h["Content-Type"] = "application/json"
     h["Accept"] = "application/json, text/event-stream"
+    # A fixed User-Agent: the stage 3 soak query filters the probe's own
+    # (deliberate) shadow denies out by it. Never an authorization input.
+    h.setdefault("User-Agent", PROBE_USER_AGENT)
     req = urllib.request.Request(url, data=body, headers=h, method="POST")
     t0 = time.monotonic()
     try:
@@ -369,15 +385,19 @@ def close_session(token, path, vs_header, session_id):
         log("WARN: session DELETE failed: %r" % e)
 
 
-def call_tool(token, path, vs_header, session_id, tool, args):
-    ok, elapsed, err, _ = call_tool_result(token, path, vs_header, session_id, tool, args)
+def call_tool(token, path, vs_header, session_id, tool, args, extra_headers=None):
+    ok, elapsed, err, _ = call_tool_result(token, path, vs_header, session_id, tool, args,
+                                           extra_headers=extra_headers)
     return ok, elapsed, err
 
 
-def call_tool_result(token, path, vs_header, session_id, tool, args, protocol_version=None):
-    """call_tool, also returning the tools/call result object (None on failure)."""
+def call_tool_result(token, path, vs_header, session_id, tool, args, protocol_version=None,
+                     extra_headers=None):
+    """call_tool, also returning the tools/call result object (None on failure).
+    extra_headers: sent as-is (a traceparent, or Check E's spoofed headers)."""
     url = "https://%s%s" % (BROKER_HOST, path)
-    headers = {"Authorization": "Bearer %s" % token, "Mcp-Session-Id": session_id}
+    headers = dict(extra_headers or {})
+    headers.update({"Authorization": "Bearer %s" % token, "Mcp-Session-Id": session_id})
     if vs_header:
         headers["X-Mcp-Virtualserver"] = vs_header
     if protocol_version and protocol_version != PROTOCOL_VERSION:
@@ -716,10 +736,16 @@ def canary_call_findings(token, profile, tools, backends, call_failures):
         tool = canary["tool"]
         if tool not in live_names:
             continue  # not scoped into this profile -- nothing to test here
+        trace_id, traceparent = new_traceparent()
         ok, elapsed, err = call_tool(
             token, profile["path"], sent_header(profile),
             profile["_session_id"], tool, canary.get("args", {}),
+            extra_headers={"traceparent": traceparent},
         )
+        # Check E reads this call's gateway span later: a legitimate canary must
+        # never be one the stage 3 policy would deny.
+        _traced.append({"kind": "canary", "profile": profile["name"], "tool": tool,
+                        "args": canary.get("args", {}), "trace_id": trace_id})
         if not ok and b["registration"] not in call_failures:
             # Already confirmed broken via another consumer -- don't spend a retry re-proving it.
             ok, elapsed, err = confirm_retry(token, profile, tool, canary.get("args", {}), err)
@@ -1100,6 +1126,332 @@ def check_c_kagent_discovery_staleness(vanished):
 
 
 # --------------------------------------------------------------------------
+# Check E -- stage 3 call-time authorization
+# (mcp-gateway/app/authorizationpolicy-tool-authz.yaml, generated by
+# tools/gen-mcp-tool-authz.py). In dry-run the policy denies nothing; Envoy
+# tags the Istio gateway's server span with what it WOULD do
+# (istio.authorization.dry_run.deny_policy.result / .name). Every traced call
+# below carries a W3C traceparent we chose, so its span is read back from
+# Tempo by trace ID (no search). Once enforced (stage 4), a negative control
+# gets 403 "RBAC: access denied" directly and Tempo is not needed for it.
+# --------------------------------------------------------------------------
+TEMPO_URL = os.environ.get("TEMPO_URL", "http://tempo.observability.svc.cluster.local:3200")
+TRACE_SETTLE_S = 20   # wait after the last traced call: collector batch + Tempo ingest
+TRACE_RETRY_S = 15    # one more wait for traces not found on the first read
+GATEWAY_SERVICE = "mcp-gateway-istio.mcp-system"
+DRY_RUN_RESULT_TAG = "istio.authorization.dry_run.deny_policy.result"
+DRY_RUN_POLICY_TAG = "istio.authorization.dry_run.deny_policy.name"
+AUTHZ_POLICY_PREFIX = "mcp-tool-authz-"
+BROKER_SERVER = "mcpBroker"
+AUTHZ_LOOK = ("docs/src/mcp_gateway_access_design.md (Call-time authorization); "
+              "tools/gen-mcp-tool-authz.py --check --live; "
+              "kubectl -n mcp-system get authorizationpolicy -l app.kubernetes.io/component=tool-authz")
+_traced = []  # traced calls: {kind: canary|control, profile, tool, args, trace_id, ...}
+
+
+def new_traceparent():
+    """(trace_id, traceparent header) with the sampled flag set."""
+    trace_id = os.urandom(16).hex()
+    return trace_id, "00-%s-%s-01" % (trace_id, os.urandom(8).hex())
+
+
+def read_all_registrations():
+    """Every MCPServerRegistration, unprefixed ones included, as {server, prefix}."""
+    regs = k8s_get("/apis/mcp.kuadrant.io/v1/namespaces/mcp-system/mcpserverregistrations")
+    return [{"server": "%s/%s" % (r["metadata"].get("namespace", "mcp-system"), r["metadata"]["name"]),
+             "prefix": (r.get("spec") or {}).get("prefix") or ""} for r in regs.get("items", [])]
+
+
+def authz_owner(tool, registrations):
+    """The server tools/gen-mcp-tool-authz.py assigns a federated tool to: the
+    longest matching prefix, else the single unprefixed registration. Keep in
+    lockstep with build_mapper() there. None when no single owner exists."""
+    best = None
+    for r in registrations:
+        p = r["prefix"]
+        if p and tool.startswith(p) and (best is None or len(p) > len(best["prefix"])):
+            best = r
+    if best:
+        return best["server"]
+    unprefixed = [r["server"] for r in registrations if not r["prefix"]]
+    return unprefixed[0] if len(unprefixed) == 1 else None
+
+
+def discover_servers(token, profile, session_id):
+    """The broker's discover_tools meta-tool (read-only): {server: [federated tool
+    names]} as the broker itself attributes them, or (None, error)."""
+    ok, _, err, result = call_tool_result(token, profile["path"], sent_header(profile),
+                                          session_id, "discover_tools", {})
+    if not ok:
+        return None, err
+    data = (result or {}).get("structuredContent")
+    if not isinstance(data, dict):
+        try:
+            data = json.loads((((result or {}).get("content") or [{}])[0]).get("text") or "{}")
+        except Exception as e:
+            return None, "unparseable discover_tools result: %r" % e
+    return {s.get("name"): list(s.get("tools") or []) for s in data.get("servers") or []}, None
+
+
+def mapping_findings(profile_name, servers, registrations):
+    """Tools the broker serves from one backend that the generated policy files
+    under another: once enforced, every consumer would be refused them."""
+    bad = []
+    for server, tools in sorted(servers.items()):
+        for t in sorted(tools):
+            owner = authz_owner(t, registrations)
+            if owner != server:
+                bad.append("%s (served by %s, the policy assigns it to %s)" % (t, server, owner or "nobody"))
+    if not bad:
+        return []
+    return ["CALL-TIME AUTHZ POLICY ASSIGNS TOOLS TO THE WRONG BACKEND\n"
+            "  What's wrong: the stage 3 policy keys each tool on (backend, tool name), and it derives the "
+            "backend from registration prefixes. For %d tool(s) seen through %s that guess differs from the "
+            "backend the broker really routes to. Once the policy is enforced (stage 4) those calls are refused "
+            "for every consumer.\n"
+            "  Likely cause: a new registration whose prefix overlaps another's, or a second unprefixed "
+            "registration.\n"
+            "  Where to look: %s\n"
+            "  Mismatches: %s" % (len(bad), consumer_label(profile_name), AUTHZ_LOOK, "; ".join(bad[:10]))]
+
+
+def spoof_is_allowed(control, virtualserver, declared, registrations):
+    """A control's spoofed x-mcp-servername / x-mcp-toolname must name a pair the
+    consumer IS allowed; otherwise the control stops proving that the router
+    overwrites them (Envoy matches a header if ANY of its values matches)."""
+    hdrs = {k.lower(): v for k, v in (control.get("spoof_headers") or {}).items()}
+    server, tool = hdrs.get("x-mcp-servername"), hdrs.get("x-mcp-toolname")
+    if not server or server == BROKER_SERVER:
+        return True
+    vs_tools = declared.get(virtualserver, [])
+    if tool is None:
+        return any(authz_owner(t, registrations) == server for t in vs_tools)
+    prefix = next((r["prefix"] for r in registrations if r["server"] == server), None)
+    return prefix is not None and (prefix + tool) in vs_tools
+
+
+def run_negative_control(token, profile, session_id, tools, control, live_names):
+    """Call a tool OUTSIDE this consumer's virtual server through its own route,
+    with spoofed headers naming an allowed pair. Dry-run: the call still runs
+    (every control is a read-only canary tool) and must be shadow-denied by
+    this consumer's policy. Enforced: it must get 403 RBAC. Returns findings."""
+    tool = control["tool"]
+    if tool in {t.get("name") for t in tools}:
+        return ["CALL-TIME AUTHZ NEGATIVE CONTROL IS NOW IN SCOPE (%s)\n"
+                "  What's wrong: %s is the stage 3 negative control for %s, but that consumer's catalog now "
+                "lists it, so the control no longer tests anything.\n"
+                "  Where to look: canary-tools.yaml authz_negative_controls; pick another read-only tool that "
+                "exists in the catalog but is outside %s's virtual server."
+                % (consumer_label(profile["name"]).upper(), tool, consumer_label(profile["name"]),
+                   consumer_label(profile["name"]))]
+    if tool not in live_names:
+        log("Check E [%s] control %s is in no probed catalog this run (backend down? Check A reports it) -- skipped"
+            % (profile["name"], tool))
+        return []
+    trace_id, traceparent = new_traceparent()
+    headers = dict(control.get("spoof_headers") or {})
+    headers["traceparent"] = traceparent
+    ok, elapsed, err, _ = call_tool_result(token, profile["path"], sent_header(profile), session_id,
+                                           tool, control.get("args", {}), extra_headers=headers)
+    if err and "http-error 403" in err and "RBAC" in err:
+        log("Check E [%s] control %s refused with 403 RBAC (policy enforced) -- OK" % (profile["name"], tool))
+        return []
+    log("Check E [%s] control %s answered (%s, %.2fs); its span is checked below"
+        % (profile["name"], tool, "ok" if ok else err, elapsed or 0.0))
+    _traced.append({"kind": "control", "profile": profile["name"], "tool": tool, "trace_id": trace_id,
+                    "consumer": control["consumer"], "control": control})
+    return []
+
+
+def fetch_trace(trace_id):
+    """A Tempo trace by ID (JSON), or None when Tempo has no such trace yet."""
+    req = urllib.request.Request("%s/api/traces/%s" % (TEMPO_URL, trace_id),
+                                 headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+
+
+def _attr_value(v):
+    for k in ("stringValue", "intValue", "boolValue", "doubleValue"):
+        if k in v:
+            return v[k]
+    return None
+
+
+def gateway_server_spans(trace):
+    """Attribute dicts of the Istio gateway's server spans in one trace."""
+    out = []
+    for b in (trace or {}).get("batches") or (trace or {}).get("resourceSpans") or []:
+        res = {a["key"]: _attr_value(a.get("value") or {}) for a in (b.get("resource") or {}).get("attributes") or []}
+        if res.get("service.name") != GATEWAY_SERVICE:
+            continue
+        for ss in b.get("scopeSpans") or b.get("instrumentationLibrarySpans") or []:
+            for sp in ss.get("spans") or []:
+                if sp.get("kind") in ("SPAN_KIND_SERVER", 2):
+                    out.append({a["key"]: _attr_value(a.get("value") or {}) for a in sp.get("attributes") or []})
+    return out
+
+
+def verdict_problem(item, spans):
+    """None if the traced call got the verdict it should; else a short reason.
+    A canary must not be denied anywhere in its trace (that includes the router's
+    backend-init hairpin, which must never look like a tools/call)."""
+    denied = [s for s in spans if s.get(DRY_RUN_RESULT_TAG) == "denied"]
+    if item["kind"] == "canary":
+        if denied:
+            return "would be DENIED by %s" % ", ".join(sorted({str(s.get(DRY_RUN_POLICY_TAG)) for s in denied}))
+        return None
+    calls = [s for s in spans if s.get("mcp.method") == "tools/call"] or spans
+    want = "policy[%s%s]" % (AUTHZ_POLICY_PREFIX, item["consumer"])
+    if any(want in str(s.get(DRY_RUN_POLICY_TAG) or "") for s in denied):
+        return None
+    if denied:
+        return ("denied, but by %s instead of %s (the consumer header did not arrive as %r?)"
+                % (", ".join(sorted({str(s.get(DRY_RUN_POLICY_TAG)) for s in denied})), want, item["consumer"]))
+    if not any(DRY_RUN_RESULT_TAG in s for s in calls):
+        return ("NOT EVALUATED: the gateway span has no dry-run verdict, so the policy is not attached to the "
+                "gateway (or the trace tags are missing)")
+    return ("ALLOWED: the policy would let it through (consumer=%s server=%s tool=%s on the span)"
+            % tuple(calls[0].get(k) for k in ("mcp.consumer", "mcp.server", "mcp.tool")))
+
+
+def evaluate_traces(items, fetch=fetch_trace, sleep=time.sleep):
+    """{trace_id: problem-or-None} for the traced calls whose trace was found;
+    None when Tempo could not be read at all (best-effort: logged, no finding)."""
+    if not items:
+        return {}
+    sleep(TRACE_SETTLE_S)
+    verdicts, missing = {}, []
+    for attempt in (1, 2):
+        todo = items if attempt == 1 else missing
+        missing = []
+        for item in todo:
+            try:
+                trace = fetch(item["trace_id"])
+            except Exception as e:
+                log("WARN: Check E skipped: Tempo unreadable (%r). The stage 3 checks did not run this time." % e)
+                return None
+            spans = gateway_server_spans(trace)
+            if not spans:
+                missing.append(item)
+                continue
+            verdicts[item["trace_id"]] = verdict_problem(item, spans)
+        if not missing:
+            break
+        if attempt == 1:
+            sleep(TRACE_RETRY_S)
+    for item in missing:
+        log("WARN: Check E [%s] %s: trace %s not in Tempo after %ds -- not judged"
+            % (item["profile"], item["tool"], item["trace_id"], TRACE_SETTLE_S + TRACE_RETRY_S))
+    return verdicts
+
+
+def check_e_findings(token, profiles, failed, profile_paths):
+    """Confirm each failing traced call once on a fresh session and trace, then
+    render the ones that fail twice."""
+    if not failed:
+        return []
+    retried = []
+    for item, _ in failed:
+        profile = profile_paths[item["profile"]]
+        session_id, _, err = mcp_session(token, profile["path"], sent_header(profile))
+        if not session_id:
+            log("Check E [%s] confirm session failed: %s" % (item["profile"], err))
+            continue
+        trace_id, traceparent = new_traceparent()
+        headers = {"traceparent": traceparent}
+        args = item.get("args", {})
+        if item["kind"] == "control":
+            headers.update(item["control"].get("spoof_headers") or {})
+            args = item["control"].get("args", {})
+        call_tool(token, profile["path"], sent_header(profile), session_id, item["tool"], args,
+                  extra_headers=headers)
+        close_session(token, profile["path"], sent_header(profile), session_id)
+        retried.append(dict(item, trace_id=trace_id, first=item["trace_id"]))
+    second = evaluate_traces(retried) or {}
+    findings = []
+    for item in retried:
+        problem = second.get(item["trace_id"])
+        if not problem:
+            log("Check E [%s] %s passed on the confirm call -- not reported" % (item["profile"], item["tool"]))
+            continue
+        who = consumer_label(item["profile"])
+        if item["kind"] == "canary":
+            findings.append(
+                "CALL-TIME AUTHZ WOULD BLOCK A LEGITIMATE CALL (%s, %s)\n"
+                "  What's wrong: the read-only canary %s, which %s's virtual server lists, %s. In dry-run "
+                "nothing is blocked yet; once the policy is enforced (stage 4) this call fails.\n"
+                "  Likely cause: the generated policy is out of date with the virtual server, or the tool is "
+                "attributed to the wrong backend.\n"
+                "  Where to look: %s\n"
+                "  Traces: %s, %s"
+                % (who.upper(), item["tool"], item["tool"], who, problem, AUTHZ_LOOK, item["first"], item["trace_id"]))
+        else:
+            findings.append(
+                "CALL-TIME AUTHZ NEGATIVE CONTROL FAILED (%s, %s)\n"
+                "  What's wrong: %s is outside %s's virtual server, so the stage 3 policy must (shadow-)deny it "
+                "through that consumer's route. It was %s.\n"
+                "  Likely cause: the policy is not attached, the edge route stopped setting X-Mcp-Consumer, or a "
+                "spoofed x-mcp-* header survived (the router must overwrite them).\n"
+                "  Where to look: %s\n"
+                "  Traces: %s, %s"
+                % (who.upper(), item["tool"], item["tool"], who, problem, AUTHZ_LOOK, item["first"], item["trace_id"]))
+    return findings
+
+
+def check_e(token, profiles, manifest, live_names, declared):
+    """Check E: the live tool->backend attribution matches the policy's, every
+    negative control is shadow-denied by its own consumer's policy, and no
+    canary call from Check B would be denied."""
+    findings = []
+    try:
+        registrations = read_all_registrations()
+    except Exception as e:
+        log("WARN: Check E skipped: could not read MCPServerRegistrations (%r)" % e)
+        return []
+    controls = {c["profile"]: c for c in manifest.get("authz_negative_controls") or []}
+    profile_paths = {p["name"]: p for p in profiles}
+    for profile in profiles:
+        session_id, tools, err = mcp_session(token, profile["path"], sent_header(profile))
+        if not session_id or tools is None:
+            log("Check E [%s] session failed (%s) -- skipped; Check A reports the route" % (profile["name"], err))
+            close_session(token, profile["path"], sent_header(profile), session_id)
+            continue
+        servers, derr = discover_servers(token, profile, session_id)
+        if servers is None:
+            log("Check E [%s] discover_tools failed: %s -- mapping not checked" % (profile["name"], derr))
+        else:
+            findings += mapping_findings(profile["name"], servers, registrations)
+        control = controls.get(profile["name"])
+        if control:
+            if declared is not None and not spoof_is_allowed(control, profile.get("virtualserver"),
+                                                              declared, registrations):
+                findings.append(
+                    "CALL-TIME AUTHZ NEGATIVE CONTROL IS STALE (%s)\n"
+                    "  What's wrong: its spoofed x-mcp-servername/x-mcp-toolname no longer name a pair this "
+                    "consumer is allowed, so the control cannot prove the router overwrites those headers.\n"
+                    "  Where to look: canary-tools.yaml authz_negative_controls (spoof_headers)."
+                    % consumer_label(profile["name"]).upper())
+            findings += run_negative_control(token, profile, session_id, tools, control, live_names)
+        close_session(token, profile["path"], sent_header(profile), session_id)
+    first = evaluate_traces(list(_traced))
+    if first is None:
+        return findings
+    failed = [(item, first[item["trace_id"]]) for item in _traced if first.get(item["trace_id"])]
+    for item, problem in failed:
+        log("Check E [%s] %s %s: %s -- confirming" % (item["profile"], item["kind"], item["tool"], problem))
+    ok = sum(1 for item in _traced if item["trace_id"] in first and not first[item["trace_id"]])
+    log("Check E: %d traced call(s) judged, %d as expected, %d to confirm" % (len(first), ok, len(failed)))
+    findings += check_e_findings(token, profiles, failed, profile_paths)
+    return findings
+
+
+# --------------------------------------------------------------------------
 # notify-mcp
 # --------------------------------------------------------------------------
 def notify_email(subject, body):
@@ -1194,6 +1546,7 @@ def main():
     findings += render_call_failures(call_failures)
     findings += check_c_kagent_discovery_staleness(vanished)
     findings += check_d_strict_client(token, profiles, backends)
+    findings += check_e(token, profiles, manifest, live_names, None if registry_err else declared)
 
     if findings:
         body = "\n\n".join(findings)

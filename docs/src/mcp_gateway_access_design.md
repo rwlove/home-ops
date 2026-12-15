@@ -30,7 +30,8 @@ its hard constraints carry forward here unchanged.
 > **Limit:** a virtual server filters `tools/list` only. The broker does not
 > check it on `tools/call` (upstream `docs/design/security-architecture.md`), so
 > a client that already knows a tool name outside its set can still call it.
-> Per-tool call enforcement is still Decision 2 and is not built. Open WebUI
+> Per-tool call enforcement is stage 3, in dry-run since 2026-12-14 (see
+> [Call-time authorization](#call-time-authorization-stage-3)). Open WebUI
 > admins can also read the route's bearer token from the tool-server config,
 > so treat the token as reaching every tool, writes included. The broker
 > also falls back to the full catalog for a virtual server it doesn't know. The
@@ -45,6 +46,12 @@ its hard constraints carry forward here unchanged.
 > shape as Open WebUI. The general `/mcp` route (`mcp-gateway-internal`) and
 > its SecurityPolicy (`mcp-gateway-jwt`) were removed, so `/mcp` on the edge
 > returns 404. See [Per-consumer identities](#per-consumer-identities).
+>
+> **2026-12-14: call-time authorization in dry-run (stage 3).** An Istio
+> `AuthorizationPolicy` on the `mcp-gateway` Istio Gateway records every
+> `tools/call` a consumer makes outside its virtual server, keyed on a consumer
+> header its route sets. It denies nothing yet. See
+> [Call-time authorization (stage 3)](#call-time-authorization-stage-3).
 
 Owner: home-ops
 Last updated: 2026-12-14
@@ -187,13 +194,17 @@ per identity, `mcp-conformance` on every route would be the union of every
 consumer's tool set and would defeat that enforcement. Stage 3 must either key
 enforcement on the pair (`sub`, route or virtual server), or restrict
 conformance to `tools/list` plus its named canary calls. Re-evaluate the
-admission when enforcement lands.
+admission when enforcement lands. Stage 3 keys on the route
+([Call-time authorization](#call-time-authorization-stage-3)), so conformance
+on a route gets that consumer's tools and no more.
 
 **A dedicated conformance virtual server is stage 3, not stage 2.** A canary
 virtual server with an out-of-set negative control proves something only once
 `tools/call` is enforced per identity. Today the broker would list the control
 as absent and still let the probe call it. Build it with the per-tool
 enforcement work, where the negative control becomes the regression test.
+Stage 3 does without one: Check E sends one negative control through each
+consumer's own route instead.
 
 **Limit, unchanged.** This binds an identity to a virtual server for
 `tools/list`. It does not stop a token from calling a tool outside its virtual
@@ -329,6 +340,209 @@ Step 3 reverts on its own: the old shared client still works everywhere. After
 a flip, revert that consumer's flip PR: its token still works on the general
 route until step 7. After step 7, revert the removal PR to restore the general
 route.
+
+## Call-time authorization (stage 3)
+
+**Why.** A virtual server filters `tools/list` only. Any admitted token can
+still `tools/call` a tool outside its set if it knows the name. Stage 3 closes
+that gap on the call path. It ships in **dry-run**: Envoy records what it
+would deny and denies nothing. Stage 4 turns enforcement on after a clean soak.
+
+**What.** `kubernetes/apps/mcp-system/mcp-gateway/app/authorizationpolicy-tool-authz.yaml`
+holds Istio `AuthorizationPolicy` objects (`action: DENY`) that target the
+`mcp-gateway` Istio Gateway. `tools/gen-mcp-tool-authz.py` generates the file
+from the virtual servers, the registrations and the consumer routes. Never
+edit it by hand.
+
+### Why this is not the 2026-08-29 failure
+
+An Istio `AuthorizationPolicy` compiles into Envoy's built-in RBAC HTTP filter.
+Nothing is fetched at runtime: there is no wasm module, no OCI pull, no
+Authorino and no `FAIL_CLOSE` extension. The
+[load-bearing constraint](#the-load-bearing-constraint-from-the-2026-08-29-postmortem)
+is about a policy whose *runtime dependency* can fail and take every listener
+with it. This policy has no runtime dependency. It still runs on the shared
+Envoy, so a wrong rule affects every listener on port 8080 (`mcp` and
+`mcps`). That is why it ships in dry-run first and why the conformance probe
+checks both directions (below).
+
+### What the rules key on
+
+All four headers are set server-side. A client can send them, but each one is
+overwritten before the RBAC filter runs:
+
+| Header | Set by | Value |
+|---|---|---|
+| `x-mcp-consumer` | the consumer's edge HTTPRoute (`set`, so a client value and any extra lines are replaced) | `kagent`, `laptop`, `openwebui` |
+| `x-mcp-method` | the MCP router (ext_proc) | the JSON-RPC method, for example `tools/call` |
+| `x-mcp-servername` | the MCP router | `mcp-system/<registration>`, or `mcpBroker` for the broker's own meta-tools |
+| `x-mcp-toolname` | the MCP router | the tool name with the registration prefix stripped |
+
+The router's ext_proc filter runs before the RBAC filter: the ext_proc
+EnvoyFilter inserts with `INSERT_FIRST`, and in buffered mode the header
+mutations it makes in the body phase are visible to later filters. The router
+strips `X-Mcp-Virtualserver` before RBAC, which is why the edge route sets a
+separate consumer header.
+
+**Keyed on the route, not the token.** Each route admits only its consumer's
+Authelia client plus `mcp-conformance`, so the route-derived consumer is the
+(`sub`, route) pair that the stage 2 section asked for. A conformance call
+through `/kagent/mcp` is evaluated as kagent, through `/laptop/mcp` as the
+laptop. Conformance gets no union of every consumer's tools.
+
+### Rules
+
+| Policy | Denies |
+|---|---|
+| `mcp-tool-authz-unknown-consumer` | `tools/call`, `prompts/get` or `resources/read` whose `x-mcp-consumer` is absent or not a known consumer. An Istio `notValues` matches an absent header. |
+| `mcp-tool-authz-<consumer>`, rule 0 | the consumer calling `tools/call`, `prompts/get` or `resources/read` on a server outside its set (`mcpBroker` is always in the set) |
+| `mcp-tool-authz-<consumer>`, rules 1..n | the consumer calling `tools/call` on server S with a tool outside its tools for S (one rule per server, as (server, tool) pairs) |
+
+Prompts and resources are not part of a virtual server, so they are scoped by
+server only. `initialize`, `tools/list`, `notifications/*` and other methods
+are not matched.
+
+### The generator
+
+`tools/gen-mcp-tool-authz.py`:
+
+1. Reads every `MCPServerRegistration` (name, prefix), every
+   `MCPVirtualServer`, and every HTTPRoute on `mcp.${SECRET_DOMAIN}` that sets
+   both `X-Mcp-Virtualserver` and `X-Mcp-Consumer`. A route that sets only one
+   of them is an error.
+2. Assigns each federated tool to a server by the longest matching prefix, so
+   `health_rw_` beats `health_`. A tool that matches no prefix goes to the one
+   unprefixed registration. More than one unprefixed registration, a
+   duplicate prefix, a wildcard in a tool name or a tool nobody owns is an
+   error.
+3. Writes the policies, prefix-stripped, with the `istio.io/dry-run`
+   annotation while `DRY_RUN = True`.
+
+`--check` fails when the committed file differs from a fresh render. The
+pre-commit hook `mcp-tool-authz` and the `Lint` workflow run it, so a
+virtual-server edit without a regenerate fails CI. `--live` also compares the
+repo registrations and virtual servers with the cluster (warnings only).
+Tests: `tools/test-gen-mcp-tool-authz.py`.
+
+The prefix rule is the generator's guess at the broker's routing. Check E3
+below proves the guess against the broker's own attribution on every probe run.
+
+### Verification: mcp-conformance Check E
+
+Every 15 minutes, in `mcp-conformance`:
+
+- **E1, negative controls.** One per consumer route
+  (`authz_negative_controls` in `canary-tools.yaml`). Each is a read-only
+  canary tool *outside* that consumer's virtual server, sent with spoofed
+  `X-Mcp-Consumer`, `X-Mcp-Servername` and `X-Mcp-Toolname` naming values the
+  consumer *is* allowed. Envoy matches a header if any of its values matches,
+  so a surviving client value would turn the deny into an allow. The control
+  passes only when the gateway span carries a shadow deny from
+  `mcp-tool-authz-<consumer>`. After stage 4 it passes on a 403
+  `RBAC: access denied`.
+- **E2, no false denies.** Every Check B canary call carries a `traceparent`.
+  None of those traces may show a shadow deny, including the router's
+  backend-init hairpin.
+- **E3, attribution.** `discover_tools` on each route lists tools by server as
+  the broker routes them. Any tool the generator would file under a different
+  server is a finding.
+
+The probe reads its own spans from Tempo by trace ID (`/api/traces/<id>`, no
+search). A failing verdict is confirmed once on a fresh session before it is
+reported. If Tempo is unreachable the check is skipped and logged, not mailed.
+The probe sends `User-Agent: mcp-conformance-probe` so the soak query can drop
+its deliberate shadow denies.
+
+### Reading the soak
+
+Istio tags the gateway's server span with
+`istio.authorization.dry_run.deny_policy.result` (`allowed` or `denied`) and
+`istio.authorization.dry_run.deny_policy.name`
+(`ns[mcp-system]-policy[mcp-tool-authz-<consumer>]-rule[N]`).
+`telemetry-gateway-authz.yaml` adds `mcp.consumer`, `mcp.method`,
+`mcp.server` and `mcp.tool` from the four headers.
+
+Daily, in Grafana Explore (Tempo, last 24 hours, table view):
+
+```traceql
+{ resource.service.name = "mcp-gateway-istio.mcp-system"
+  && span."istio.authorization.dry_run.deny_policy.result" = "denied"
+  && span.user_agent != "mcp-conformance-probe" }
+| select(span."mcp.consumer", span."mcp.server", span."mcp.tool",
+         span."istio.authorization.dry_run.deny_policy.name")
+```
+
+Tempo's metrics-generator is off, so group the rows by hand (or with
+`grafana_search_tempo_traces`). The aggregate counter is in Prometheus:
+
+```promql
+sum by (pod) (increase({__name__=~"envoy_http_.*rbac.*shadow_denied", namespace="mcp-system"}[24h]))
+```
+
+About 12 an hour come from the three conformance controls. A
+`shadow_allowed` counter above zero proves the policy is attached at all.
+
+How to read a row:
+
+- **A real consumer, a tool it needs.** The virtual server is missing the
+  tool. Add it to the virtual server, regenerate, and merge. Stage 4 would
+  have broken this call.
+- **A real consumer, a tool it should not call.** That is the call stage 4
+  exists to stop. Find out why it was made before enforcing.
+- **`unknown-consumer`.** A request reached the gateway without a route
+  setting the consumer. See the trust gap below.
+- **`prompts/get` or `resources/read` on a server outside the set.** Allowed
+  by no virtual server today; decide whether that consumer needs the server.
+
+**Proposed alerts (not added).** In `mcp-system/observability`:
+`MCPGatewayAuthzPolicyDetached` when the summed `shadow_allowed` and
+`shadow_denied` rate is 0 for 30 minutes while ext_proc traffic is above 0,
+and `MCPGatewayAuthzShadowDenies` when `shadow_denied` grows by more than 18
+an hour (1.5 times the probe's share) for 2 hours. After stage 4 the second
+one moves to `rbac.denied`.
+
+### Known gaps
+
+- **Header trust.** `x-mcp-consumer` is trusted because only the edge Envoy
+  should reach the Istio gateway's port 8080. The `allow-host-probes`
+  baseline policy also admits the host and remote-node identities on every
+  port, so a process on a node could reach the gateway directly and send any
+  consumer value. Narrow that before stage 4 (network-operator and cypher).
+- **Requests the router does not parse.** A non-JSON or empty body reaches
+  the broker with no `x-mcp-*` headers and is not matched. The broker never
+  forwards a tool call itself, so this cannot reach a backend. Batch arrays
+  get 400 and bodies over the limit get 413 before RBAC.
+- **Listing still leaks names.** `discover_tools` shows tool names outside the
+  virtual server. That is a listing leak, not a call.
+- **Elicitation responses** carry no method and are not matched.
+
+### Stage 4: what flips
+
+1. Soak at least 7 days with no unexplained row in the daily query, and
+   Check E green throughout.
+2. Close the header-trust gap above.
+3. Set `DRY_RUN = False` in `tools/gen-mcp-tool-authz.py` and regenerate.
+   That removes the `istio.io/dry-run` annotation, so the same rules deny.
+   Check E's controls then expect a 403.
+4. Merge. Rollback is a revert of that PR, which puts the annotation back.
+
+Risks at the flip: a consumer route that stops setting `X-Mcp-Consumer`
+locks that consumer out of every upstream call (the generator refuses such a
+route, but a hand edit to the live object would not be caught); an
+attribution drift that Check E3 has not yet flagged; legitimate
+`prompts/get` or `resources/read` traffic the soak did not see. Istio also
+drops a field it cannot apply from a DENY rule (for example on a TCP-only
+port), which widens the rule. A dry-run soak shows that as unexpected denies.
+
+### Rollout on merge
+
+- The `proxyStatsMatcher` change in `gateway.yaml` (`.rbac.` counters) is a
+  pod-template change: the two `mcp-gateway-istio` pods roll one at a time
+  (maxSurge 1, maxUnavailable 0, PDB minAvailable 1).
+- The policies and the Telemetry are xDS pushes: a listener update with
+  connection drain, no restart. In dry-run they deny nothing.
+- The HTTPRoute header additions, the CNPs and the conformance scripts
+  restart nothing.
 
 ## TL;DR
 

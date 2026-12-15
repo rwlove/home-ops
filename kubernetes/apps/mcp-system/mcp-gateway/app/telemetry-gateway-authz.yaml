@@ -1,0 +1,40 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/telemetry.istio.io/telemetry_v1.json
+# Trace tags for stage 3 call-time authorization
+# (authorizationpolicy-tool-authz.yaml, docs/src/mcp_gateway_access_design.md).
+#
+# The Istio gateway's server span already carries Istio's dry-run tags once a
+# dry-run policy exists: istio.authorization.dry_run.deny_policy.result
+# (allowed | denied) and .name (ns[mcp-system]-policy[mcp-tool-authz-<consumer>]-rule[N]).
+# These tags add the request headers the rules key on, so one span says who
+# called what and whether the policy would have denied it. mcp-conformance
+# reads its own calls' spans by trace ID; the daily soak query is in the
+# design doc.
+#
+# Gateway pods only (the selector), so no backend sidecar's config changes.
+# Provider (otel-tracing) and the 100% sampling rate are inherited from
+# telemetry.yaml's namespace-wide resource: Istio merges a workload Telemetry
+# field by field over the namespace one, and only customTags is set here.
+# Header values are read at span end, after ext_proc has set them.
+apiVersion: telemetry.istio.io/v1
+kind: Telemetry
+metadata:
+  name: mcp-gateway-istio-authz-tags
+spec:
+  selector:
+    matchLabels:
+      gateway.networking.k8s.io/gateway-name: mcp-gateway
+  tracing:
+    - customTags:
+        mcp.consumer:
+          header:
+            name: x-mcp-consumer
+        mcp.method:
+          header:
+            name: x-mcp-method
+        mcp.server:
+          header:
+            name: x-mcp-servername
+        mcp.tool:
+          header:
+            name: x-mcp-toolname

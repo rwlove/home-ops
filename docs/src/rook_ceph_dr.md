@@ -92,9 +92,42 @@ This cluster runs an odd-numbered mon set (3 mons). Quorum requires
 
 The `kubectl rook-ceph` krew plugin has an explicit mon-quorum
 recovery command (`kubectl rook-ceph mons restore-quorum <good-mon>`)
-— use it before any manual quorum edit. (We run no toolbox pod, so
-the old `rook-ceph-tools`-script path doesn't apply here.) Reference:
+— use it before any manual quorum edit. Ceph commands below run in the
+`rook-ceph-tools` pod (`kubectl -n rook-ceph exec deploy/rook-ceph-tools
+-- ceph ...`). Reference:
 <https://rook.io/docs/rook/v1.18/Storage-Configuration/Advanced/ceph-mon-health/>
+
+## Tier 2b — Surplus mons stuck Pending after a count decrease
+
+**Symptom:** after lowering `mon.count` *and* changing `placement.mon` so
+the surplus mons' nodes are no longer eligible, those mons sit `Pending`.
+`ceph health` reports `N/M mons down`, the CephCluster stays
+`Progressing` (`Configuring Ceph Mons`), and every Flux Kustomization that
+depends on `rook-ceph-cluster` reports `DependencyNotReady`.
+
+**Why it doesn't clear by itself:** the operator's mon reconcile waits
+5 min for each Pending mon, gives up, and starts again, holding the
+orchestration lock throughout. The mon health checker, which would remove
+the extra mons, never gets the lock. Quorum meanwhile is a bare majority
+of a larger monmap, so one more mon failure stops Ceph I/O. (Seen
+2026-11-21 and 2026-12-15.)
+
+**Recover** (once the surviving mons are all in quorum, `ceph quorum_status`):
+
+```sh
+kubectl -n rook-ceph get cm rook-ceph-mon-endpoints -o yaml > mon-endpoints-backup.yaml
+kubectl -n rook-ceph scale deploy rook-ceph-operator --replicas=0
+kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph mon remove <id>   # each surplus mon
+kubectl -n rook-ceph delete deploy rook-ceph-mon-<id>
+kubectl -n rook-ceph delete svc rook-ceph-mon-<id>
+# edit rook-ceph-mon-endpoints: drop <id> from `data` and from `mapping.node`
+kubectl -n rook-ceph scale deploy rook-ceph-operator --replicas=1
+```
+
+Leave `maxMonId` alone, so removed IDs are never reused. The CephCluster
+returns to `Ready` within about a minute and the Flux cascade clears.
+Avoid the situation instead: fail the surplus mons over (or remove them as
+above) straight after the merge rather than waiting for Rook.
 
 ## Tier 3 — Full Ceph cluster loss
 

@@ -1,10 +1,14 @@
 # master1 etcd-Disk Swap Plan
 
-> **Status: PLAN — still not executed as of 2026-11-12** (captured
-> 2026-05-05). master1 has not been reinstalled and remains the slow
-> etcd voter; the 2026-08-09 raft-timer tuning is the applied *stopgap*,
-> not the fix (see [etcd raft timers](etcd_raft_timers.md)). Re-verify
-> the drive model + pricing below before ordering.
+> **Status: DONE 2026-12-15.** master1 was reinstalled onto the
+> Samsung 990 PRO with rwlove/ansible `node-cp-baremetal-reinstall.yaml`
+> (#40, #109): root and a dedicated 20 GiB etcd LV (`/var/lib/etcd`) in VG
+> `cs_master1_990`. The WD Blue SN570 keeps the Ceph OSD (partition 1)
+> and `/var/lib/longhorn` (partition 2). The HS1TBNVME is out of the
+> machine and kept as a short-term rollback. Result: master1's
+> `etcd_disk_wal_fsync` p99 fell from ~30 ms to ~8 ms with a Ceph mon on
+> the node. The rest of this page is the original plan (captured
+> 2026-05-05), kept for its reasoning.
 
 Active plan to fix master1's degraded etcd performance by replacing
 the NVMe under `/`. Captured 2026-05-05 from a diagnostic session.

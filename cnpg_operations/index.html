@@ -3487,9 +3487,12 @@ reflects live replica health, not a static string.</p>
 <h4 id="zone-aware-standby-selection-cnpg-131">Zone-aware standby selection (CNPG 1.31)<a class="headerlink" href="#zone-aware-standby-selection-cnpg-131" title="Permanent link">&para;</a></h4>
 <p>The shared <code>components/cnpg-app-database</code> Component patches every
 <code>Cluster</code> with <code>synchronous.podFailureDomainKeys:
-[topology.kubernetes.io/zone]</code>. The zone label is the physical chassis:
-every bare-metal node is its own zone, and the four worker VMs on the big
-storage host share one. Kubernetes 1.35+ copies the node's zone label onto
+[topology.kubernetes.io/zone]</code>. The zone label is the physical chassis
+with a <code>zone-</code> prefix (<code>zone-worker1</code>, <code>zone-ms01</code>): every bare-metal node
+is its own zone, and the four worker VMs on the big storage host share
+<code>zone-beast</code>. The prefix is required, because Rook rejects a value that
+appears under both the zone and the chassis label (see
+<a href="../ceph_chassis_failure_domain/">Ceph chassis failure domain</a>). Kubernetes 1.35+ copies the node's zone label onto
 each pod when it is bound, so the operator reads it from the instance pods
 and never consults the Node. With the key set, only standbys in a
 different zone from the primary go into <code>synchronous_standby_names</code>, so

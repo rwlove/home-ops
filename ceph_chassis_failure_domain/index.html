@@ -3098,6 +3098,15 @@ copies, degraded).</p>
   (<code>CEPH_CHASSIS</code>). <code>just cluster ceph-chassis-labels</code> applies
   <code>topology.rook.io/chassis</code>; <code>create-cluster.sh</code> runs the same function
   before Flux deploys Rook.</li>
+<li><strong>Zone labels must not reuse chassis names.</strong> Nodes also carry
+  <code>topology.kubernetes.io/zone</code> (CNPG reads it from pods to pick
+  cross-chassis sync standbys, and Kubernetes copies only zone and region
+  onto pods, so it cannot be replaced by the chassis label). Rook reads it
+  too and rejects a value that appears under both labels. Existing OSDs
+  only log <code>Conflict: value "..." appears under both ...</code>, but a new OSD on
+  a new chassis fails its CRUSH update (<code>(22) Invalid argument</code>). Zone
+  values are therefore <code>zone-&lt;chassis&gt;</code>, set from rwlove/ansible host_vars
+  (<code>playbooks/node-zone-labels.yaml</code>).</li>
 <li><strong>Rook reads the label only when it creates an OSD.</strong> Existing OSD
   deployments keep <code>--crush-location=root=default host=&lt;host&gt;</code>. Rook
   v1.21 never re-derives that location, and Ceph's start-up
@@ -3400,12 +3409,33 @@ osd.&lt;id&gt;</code>.</p>
 <ol>
 <li>Add the node to <code>CEPH_CHASSIS</code> (its own physical machine name) and run
    <code>just cluster ceph-chassis-labels</code> when it joins, even with no Ceph
-   disk yet; the label is inert until Rook creates an OSD.</li>
-<li>Add it to <code>cephClusterSpec.storage.nodes</code> only once the disk exists.
-   Its OSD lands under its chassis automatically, and the rebalance onto
-   it starts.</li>
-<li>With six chassis, re-check whether <code>mon_osd_down_out_subtree_limit</code>
-   should stay at <code>chassis</code>.</li>
+   disk yet; the label is inert until Rook creates an OSD. Its zone label
+   must be <code>zone-&lt;chassis&gt;</code> (ansible host_vars), never the bare chassis name,
+   and must be in place before the OSD is created.</li>
+<li>
+<p>Pre-create its CRUSH buckets, so the new OSD lands at the same depth as
+   the others. Otherwise Rook's location (which includes the zone) adds a
+   <code>zone</code> level above the new chassis:</p>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>ceph<span class="w"> </span>osd<span class="w"> </span>crush<span class="w"> </span>add-bucket<span class="w"> </span>&lt;chassis&gt;<span class="w"> </span>chassis
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>ceph<span class="w"> </span>osd<span class="w"> </span>crush<span class="w"> </span>move<span class="w"> </span>&lt;chassis&gt;<span class="w"> </span><span class="nv">root</span><span class="o">=</span>default
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>ceph<span class="w"> </span>osd<span class="w"> </span>crush<span class="w"> </span>add-bucket<span class="w"> </span>&lt;host&gt;-&lt;domain-with-dashes&gt;<span class="w"> </span>host
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>ceph<span class="w"> </span>osd<span class="w"> </span>crush<span class="w"> </span>move<span class="w"> </span>&lt;host&gt;-&lt;domain-with-dashes&gt;<span class="w"> </span><span class="nv">chassis</span><span class="o">=</span>&lt;chassis&gt;
+</span></code></pre></div>
+<p>Empty buckets carry no weight, so nothing moves until the OSD exists.
+The host bucket name must match Rook's (<code>&lt;host&gt;-&lt;domain-with-dashes&gt;</code>,
+as <code>ceph osd tree</code> shows for the others). Check that both sit empty
+under <code>root default</code> before going on.
+3. If the node is a control-plane node, check etcd's disk headroom first
+   (<code>etcd_disk_wal_fsync_duration_seconds</code> p99): an OSD on the etcd disk
+   competes with it.
+4. Add it to <code>cephClusterSpec.storage.nodes</code> (by <code>/dev/disk/by-id</code> path)
+   only once the disk exists, and when no other backfill is in flight:
+   the rebalance onto the new chassis starts at once. After the OSD is up,
+   <code>ceph osd tree</code> must show it under <code>chassis &lt;chassis&gt;</code> &gt; <code>host ...</code> with
+   no <code>zone</code> bucket.
+5. With six chassis, re-check whether <code>mon_osd_down_out_subtree_limit</code>
+   should stay at <code>chassis</code>.</p>
+</li>
 </ol>
 <h2 id="maintenance-on-a-chassis">Maintenance on a chassis<a class="headerlink" href="#maintenance-on-a-chassis" title="Permanent link">&para;</a></h2>
 <ul>

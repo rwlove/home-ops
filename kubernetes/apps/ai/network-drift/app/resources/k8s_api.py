@@ -14,6 +14,8 @@ import ipaddress
 import json
 import os
 import ssl
+import time
+import urllib.error
 import urllib.request
 
 import netbox_sync as ns
@@ -46,13 +48,51 @@ def _token():
         return f.read().strip()
 
 
+# Transient apiserver answers worth retrying. 429 is what a replica returns while
+# its watch cache for a resource is still (re)initializing, e.g. right after a
+# control-plane reboot (2026-12-16: master1 rebooted 06:54 ET, the 07:30 sweep's
+# one LIST of ciliumloadbalancerippools hit it and was emailed as drift).
+_RETRY_CODES = {429, 500, 502, 503, 504}
+_ATTEMPTS = 3
+_MAX_WAIT = 10
+
+
+def _retry_wait(err, attempt):
+    """Seconds to wait before the next attempt: the server's Retry-After when it
+    sends a usable one (capped), else 1s, 2s, ... linear backoff."""
+    ra = err.headers.get("Retry-After") if getattr(err, "headers", None) else None
+    if ra is not None:
+        try:
+            return min(max(float(ra), 0.0), _MAX_WAIT)
+        except ValueError:  # HTTP-date form; not worth parsing for a <=10s wait
+            pass
+    return float(attempt)
+
+
 def _get(path):
     host = os.environ.get("KUBERNETES_SERVICE_HOST", "kubernetes.default.svc")
     port = os.environ.get("KUBERNETES_SERVICE_PORT", "443")
     url = "https://%s:%s%s" % (host, port, path)
     req = urllib.request.Request(url, headers={"Authorization": "Bearer %s" % _token()})
-    with urllib.request.urlopen(req, timeout=30, context=_ctx()) as r:
-        return json.loads(r.read().decode("utf-8", "replace"))
+    attempt = 1
+    while True:
+        try:
+            with urllib.request.urlopen(req, timeout=30, context=_ctx()) as r:
+                return json.loads(r.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as e:
+            if e.code not in _RETRY_CODES or attempt == _ATTEMPTS:
+                raise
+            wait, why = _retry_wait(e, attempt), "HTTP %d" % e.code
+        except urllib.error.URLError as e:
+            # Connection-level failure (refused/reset/timeout): another apiserver
+            # behind the Service may answer the retry.
+            if attempt == _ATTEMPTS:
+                raise
+            wait, why = float(attempt), str(e.reason)
+        ns.log("k8s: GET %s failed (%s), retry %d/%d in %.0fs"
+               % (path, why, attempt, _ATTEMPTS - 1, wait))
+        time.sleep(wait)
+        attempt += 1
 
 
 # -- collectors --------------------------------------------------------------

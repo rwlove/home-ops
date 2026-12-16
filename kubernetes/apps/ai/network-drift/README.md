@@ -36,6 +36,14 @@ It is **detect-only**: it cannot write NetBox, Omada, or any device.
 
 - The previous run's drift fingerprints live on the `network-drift-state`
   ceph-block PVC (`/state/seen.json`). Only the *delta* emails.
+- A source that can't be read becomes a `source-unreadable` item, but it only
+  emails when **two sweeps in a row** fail to read it
+  (`/state/unreadable_pending.json` holds the previous sweep's failures). A
+  one-off failure is logged and dropped. The kube-apiserver reads (nodes,
+  LoadBalancer Services, Cilium LB pools) also retry in-run up to 3 times on
+  429/5xx or a connection error, honouring `Retry-After` (capped at 10s): an
+  apiserver replica answers 429 while its watch cache is still filling, e.g.
+  just after a control-plane reboot.
 - To permanently silence a known/planned item, paste its 12-char `fingerprint`
   (shown in the digest) into [`app/resources/acked.txt`](app/resources/acked.txt)
   and merge. Git-native ack store — remove the line to un-ack.

@@ -32,19 +32,15 @@ spec:
               - name: ndots
                 value: "2"
 
-          # OpenVINO trial (2026-12-16): detection runs on master2's Iris Xe
-          # (the only Gen12 Intel GPU) with a Frigate+ yolov9 model. The Coral
-          # stays plugged into worker3 as the rollback path: to roll back,
-          # restore the coral-usb selector (in place of the hostname), set
-          # the edgetpu detector in Frigate's config, and LIBVA can stay iHD.
           nodeSelector:
+            google.feature.node.kubernetes.io/coral-usb: "true"
             intel.feature.node.kubernetes.io/gpu: "true"
-            kubernetes.io/hostname: master2.thesteamedcrab.com
             node.network/vlan-security: "true"
 
-          # Soft-spread from Home Assistant (mirrors HA's rule), and tolerate
-          # the PreferNoSchedule dedication taint on the Coral node (worker3)
-          # so a rollback lands without an affinity change.
+          # Frigate's node is the only coral-usb + Intel GPU + security-VLAN
+          # host, so keep it clear for Frigate: soft-spread from Home
+          # Assistant (mirrors HA's rule), and tolerate the PreferNoSchedule
+          # dedication taint that steers generic pods to other workers.
           affinity:
             podAntiAffinity:
               preferredDuringSchedulingIgnoredDuringExecution:
@@ -113,11 +109,11 @@ spec:
               # working from cache. Flip to "0" if a model_size change or
               # reindex needs to pull a new model.
               HF_HUB_OFFLINE: "1"
-              # iHD (2026-12-16): the OpenVINO trial runs on master2's Alder
-              # Lake Iris Xe, which the legacy i965 driver does not support.
-              # iHD also covers the Kaby Lake Coral node, so a rollback keeps
-              # it. This ends the i965 leak experiment (#12327); the 10Gi
-              # limit below stays the OOM tripwire.
+              # iHD (2026-12-16): the default driver, restored when Frigate
+              # briefly moved to an Alder Lake node that i965 can't drive. It
+              # also supports this Kaby Lake node. This ends the i965 leak
+              # experiment (#12327); the 10Gi limit below stays the OOM
+              # tripwire.
               LIBVA_DRIVER_NAME: iHD
               # surpress error message documented here: https://github.com/blakeblackshear/frigate/discussions/15362
               OPENCV_LOG_LEVEL: FATAL

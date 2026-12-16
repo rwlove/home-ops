@@ -425,11 +425,26 @@ namespace is new to the probe, add a `config-<namespace>` pod-list Role and
 its Flux Kustomization in `mcp-conformance/ks.yaml`. The unit test
 `UpstreamManifest` fails until both exist.
 
+**Every backend: the previous-run gate.** A failing canary emails only if
+the same backend also failed on the previous run (15 minutes earlier). That
+covers any backend, with nothing to configure: an app that restarts in place,
+a pod rescheduled to another node, or a slow cold start. The `upstream` hold
+can't see an in-place restart, because the pod keeps its age. On 2026-12-16
+Home Assistant restarted itself at 12:59 ET. The 13:00 canary caught its MCP
+component still loading and sent an email, then passed two minutes later.
+The first failing run logs `HELD <backend> ... first failing run`. The
+failing set lives in the `mcp-system/mcp-conformance-state` ConfigMap. Flux
+creates it once and the probe owns its data. If the probe can't read the
+ConfigMap, it emails straight away, the same as before the gate existed.
+Deleting the ConfigMap only resets the gate. The cost is that a real outage
+emails about 15 minutes later.
+
 **How to confirm.**
 
 ```sh
 kubectl -n mcp-system logs job/<latest-mcp-conformance-job> | grep HELD
 kubectl -n <namespace> get pods -l <selector>   # pod age vs the email time
+kubectl -n mcp-system get configmap mcp-conformance-state -o jsonpath='{.data.check-b\.json}'
 ```
 
 ## Stalled HelmRelease with `MissingRollbackTarget`

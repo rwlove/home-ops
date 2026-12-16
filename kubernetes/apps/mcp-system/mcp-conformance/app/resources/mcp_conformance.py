@@ -131,6 +131,18 @@ failed twice 5s apart and emailed although the restart was routine and the
 paperless-mcp pod itself was healthy. Each upstream namespace needs pod list
 RBAC (../config-<namespace>).
 
+Previous-run gate: a Check B failure emails only if the same backend also
+failed on the previous run, so any backend down for less than one cron
+interval stays silent with no per-backend config: an in-place app restart,
+a reschedule, a slow cold start. 2026-12-16: Home Assistant restarted itself
+at 12:59:49 ET; the 13:00 canary ran while its ha_mcp_tools component was
+still loading ("ha_mcp_tools/info is not registered"), failed twice 5s apart
+and emailed; it passed two minutes later. The `upstream` hold above could
+not see it: the container restarted inside the same, hours-old pod. The
+failing set is kept in the STATE_CONFIGMAP ConfigMap (Flux creates it once,
+the probe owns its data). If the state can't be read, failures email
+straight away: a broken state store must never bury a real outage.
+
 Token mint retries: a 5xx/timeout from Authelia is retried
 MINT_RETRY_DELAYS_S before it counts (a CNPG failover under Authelia returns
 500/503 for seconds to minutes). A 4xx is never retried -- that is our
@@ -184,6 +196,13 @@ NODE_SETTLE_S = 20 * 60
 # Hold a backend's Check B failure while a pod of the app behind it is younger
 # than this (or terminating): a rollout in progress. Same window as NODE_SETTLE_S.
 UPSTREAM_SETTLE_S = 20 * 60
+# Previous-run gate state: the registrations whose Check B failed last run.
+STATE_NAMESPACE = "mcp-system"
+STATE_CONFIGMAP = "mcp-conformance-state"
+STATE_KEY = "check-b.json"
+# A previous run older than this (two 15m cron intervals plus slack) doesn't
+# count: a missed tick restarts the count instead of pairing unrelated failures.
+STATE_MAX_AGE_S = 40 * 60
 # Waits between token-mint attempts on a 5xx/timeout (3 attempts, ~45s total).
 MINT_RETRY_DELAYS_S = (15, 30)
 PROBE_USER_AGENT = "mcp-conformance-probe"
@@ -772,11 +791,15 @@ def canary_call_findings(token, profile, tools, backends, call_failures):
             log("Check B [%s] %-24s %-35s FAIL %s" % (profile["name"], b["registration"], tool, err))
 
 
-def render_call_failures(call_failures):
+def render_call_failures(call_failures, now=None):
     """One plain-English block per broken backend (not per consumer)."""
     findings = []
+    now = time.time() if now is None else now
     for registration, f in sorted(call_failures.items()):
         name = backend_label(registration)
+        how = "failed twice, %ds apart" % CONFIRM_DELAY_S
+        if f.get("previous_run"):
+            how += ", and also failed on the previous run %d min earlier" % round((now - f["previous_run"]) / 60)
         cause, look = explain_call_error(name, f["errors"][0])
         health = backend_health(registration)
         if health:
@@ -784,12 +807,12 @@ def render_call_failures(call_failures):
         findings.append(
             "%s TOOLS ARE FAILING\n"
             "  Who's affected: %s can't use the %s tools.\n"
-            "  How we know: a read-only test call (%s) failed twice, %ds apart.\n"
+            "  How we know: a read-only test call (%s) %s.\n"
             "  Likely cause: %s\n"
             "  Where to look: %s\n"
             "  Raw error: %s"
             % (name.upper(), join_and([consumer_label(c) for c in f["consumers"]]), name,
-               f["tool"], CONFIRM_DELAY_S, cause, look, " | ".join(f["errors"]))
+               f["tool"], how, cause, look, " | ".join(f["errors"]))
         )
     return findings
 
@@ -1014,6 +1037,66 @@ def hold_rolling_upstreams(call_failures, backends, rolling=rolling_upstream):
                 "the rollout reports on a later run. Errors: %s"
                 % (backend_label(registration), ", ".join(pods), " | ".join(call_failures[registration]["errors"])))
             del call_failures[registration]
+
+
+def k8s_merge_patch(path, body):
+    """PATCH a k8s API path with a JSON merge patch. No retry: a missed state
+    write only delays the next email by one run."""
+    with open("/var/run/secrets/kubernetes.io/serviceaccount/token") as f:
+        tok = f.read().strip()
+    ctx = ssl.create_default_context(cafile="/var/run/secrets/kubernetes.io/serviceaccount/ca.crt")
+    req = urllib.request.Request(
+        "https://kubernetes.default.svc%s" % path, data=json.dumps(body).encode(), method="PATCH",
+        headers={"Authorization": "Bearer %s" % tok, "Content-Type": "application/merge-patch+json"},
+    )
+    with urllib.request.urlopen(req, timeout=10, context=ctx) as r:
+        return json.loads(r.read().decode())
+
+
+def _state_path():
+    return "/api/v1/namespaces/%s/configmaps/%s" % (STATE_NAMESPACE, STATE_CONFIGMAP)
+
+
+def load_previous_failures(now):
+    """(registrations whose Check B failed on the previous run, that run's epoch).
+    No usable previous run = (set(), None). Unreadable state = None, and the
+    caller then emails without the gate."""
+    try:
+        cm = k8s_get(_state_path())
+        state = json.loads((cm.get("data") or {}).get(STATE_KEY) or "{}")
+    except Exception as e:
+        log("WARN: previous-run state %s/%s unreadable (%r); Check B failures email without the gate"
+            % (STATE_NAMESPACE, STATE_CONFIGMAP, e))
+        return None
+    run = state.get("run")
+    if not isinstance(run, (int, float)) or not 0 <= now - run <= STATE_MAX_AGE_S:
+        return set(), None
+    return set(state.get("failing") or []), run
+
+
+def save_failures(failing, now):
+    """Record this run's failing registrations. Best-effort: logged on error."""
+    try:
+        k8s_merge_patch(_state_path(), {"data": {STATE_KEY: json.dumps(
+            {"run": int(now), "failing": sorted(failing)})}})
+    except Exception as e:
+        log("WARN: could not save previous-run state %s/%s: %r" % (STATE_NAMESPACE, STATE_CONFIGMAP, e))
+
+
+def hold_first_failures(call_failures, previous):
+    """Remove (and log) each Check B failure that did not also fail on the
+    previous run; stamp the rest with that run's time for the email. previous
+    None (state unreadable) keeps every failure."""
+    if previous is None:
+        return
+    failing, run = previous
+    for registration in sorted(call_failures):
+        if registration in failing:
+            call_failures[registration]["previous_run"] = run
+            continue
+        log("HELD %s (no email) -- first failing run; it emails if the next run fails too. Errors: %s"
+            % (backend_label(registration), " | ".join(call_failures[registration]["errors"])))
+        del call_failures[registration]
 
 
 def report(subject, body):
@@ -1603,7 +1686,11 @@ def main():
                  if p.get("virtualserver") and p["name"] in tool_counts}
     for gate in manifest.get("edge_gates") or []:
         findings += edge_gate_findings(token, gate, vs_counts=vs_counts, floor=len(live_names))
+    now = time.time()
+    previous = load_previous_failures(now)
+    save_failures(call_failures, now)  # before the holds, so a held failure still counts next run
     hold_rolling_upstreams(call_failures, backends)
+    hold_first_failures(call_failures, previous)
     findings += render_call_failures(call_failures)
     findings += check_c_kagent_discovery_staleness(vanished)
     findings += check_d_strict_client(token, profiles, backends)

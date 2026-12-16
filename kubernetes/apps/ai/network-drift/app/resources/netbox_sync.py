@@ -77,7 +77,10 @@ DIGEST_ITEM_CAP = int(os.environ.get("DIGEST_ITEM_CAP", "30"))
 WRITE_ENABLED = False
 
 SEEN_PATH = os.path.join(STATE_DIR, "seen.json")
-RESULT = {"emailed": False, "new": 0, "resolved": 0, "active": 0, "sources_failed": 0}
+# source-unreadable fingerprints that failed on the previous sweep (two-strike gate).
+PENDING_PATH = os.path.join(STATE_DIR, "unreadable_pending.json")
+RESULT = {"emailed": False, "new": 0, "resolved": 0, "active": 0, "sources_failed": 0,
+          "held_first_strike": 0}
 
 
 def log(m):
@@ -483,9 +486,45 @@ def compute_drifts(eps):
             "source-unreadable", "source=%s" % name,
             reality="live read of '%s' failed" % name,
             record="n/a",
-            proposal="HUMAN-ONLY: check the %s read path (MCP service / backend / "
-                     "RBAC); detail: %s" % (name, err[:160])))
+            proposal="HUMAN-ONLY: check the %s read path (%s); detail: %s"
+                     % (name, _read_path(name), err[:160])))
     return drifts, source_findings
+
+
+def _read_path(source):
+    """Where a source is read from, so an unreadable-source proposal points at
+    the right layer. The k8s collectors call the kube-apiserver directly with
+    the job's ServiceAccount (k8s_api.py); everything else goes through an MCP
+    server named in mcp.json."""
+    if source.startswith("k8s-") or source.startswith("cilium-"):
+        return "kube-apiserver via the network-drift ServiceAccount / RBAC"
+    return "MCP service / backend"
+
+
+def first_strike_unreadable(new_drifts, pending_prev):
+    """source-unreadable items failing for the first time in a row. They are
+    held back from the digest (and from seen.json, so a second consecutive
+    failure is still NEW and emails). One failed read is usually transient —
+    k8s_api already retries in-run — but two sweeps in a row is worth mail."""
+    return {d.fingerprint for d in new_drifts
+            if d.category == "source-unreadable"
+            and d.fingerprint not in pending_prev}
+
+
+def load_pending():
+    try:
+        with open(PENDING_PATH, encoding="utf-8") as f:
+            return set(json.load(f))
+    except (FileNotFoundError, ValueError):
+        return set()
+
+
+def save_pending(fingerprints):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = PENDING_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(sorted(fingerprints), f)
+    os.replace(tmp, PENDING_PATH)
 
 
 def main():
@@ -507,7 +546,17 @@ def main():
     new_drifts = [d for d in active if d.fingerprint not in seen]
     resolved_fps = seen - active_fps
 
-    RESULT.update(new=len(new_drifts), resolved=len(resolved_fps), active=len(active))
+    # Two-strike gate: a source that failed to read for the first time is logged
+    # but not mailed, and kept out of seen.json so it is NEW again (and mails)
+    # if the next sweep also can't read it.
+    held = first_strike_unreadable(new_drifts, load_pending())
+    new_drifts = [d for d in new_drifts if d.fingerprint not in held]
+    for fp in sorted(held):
+        log("source-unreadable %s: first failure, held (emails if the next sweep "
+            "also fails)" % fp)
+
+    RESULT.update(new=len(new_drifts), resolved=len(resolved_fps), active=len(active),
+                  held_first_strike=len(held))
     log("drift: %d active (%d acked-suppressed), %d new, %d resolved"
         % (len(active), len(drifts) - len(active), len(new_drifts), len(resolved_fps)))
     for d in sorted(active, key=lambda x: (x.category, x.key)):
@@ -526,9 +575,10 @@ def main():
         log("no state change — silent")
 
     # Persist AFTER a successful run so a crash never advances the baseline (and a
-    # real drift re-fires next run). Only overwrite when both sources read OK OR
-    # the only drift is source-unreadable itself — otherwise keep the old baseline.
-    save_seen(active_fps)
+    # real drift re-fires next run). First-strike unreadable sources stay out of
+    # seen.json so a second consecutive failure is NEW and emails.
+    save_seen(active_fps - held)
+    save_pending({d.fingerprint for d in active if d.category == "source-unreadable"})
 
     log("NETBOX_SYNC_RESULT=%s" % json.dumps(RESULT, sort_keys=True))
     return 0

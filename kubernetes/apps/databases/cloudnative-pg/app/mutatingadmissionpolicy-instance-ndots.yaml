@@ -1,0 +1,84 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/admissionregistration.k8s.io/mutatingadmissionpolicy_v1.json
+# CNPG builds instance pods itself; the Cluster CRD (v1) has no dnsConfig or
+# pod-template field (only inheritedMetadata), so Git cannot set `ndots` on
+# them. The pods dial the Barman object store as
+# `garage.storage.svc.cluster.local` (4 dots) and replicas dial the primary the
+# same way, so with the default `ndots:5` each lookup first walks the whole
+# search path (~4.2k search-suffix NXDOMAIN/h from these pods on 2026-12-14).
+# `ndots:3` sends a 4-dot name out as written first. See
+# docs/src/cluster_dns.md.
+#
+# This mutates the *Pod* at admission, not the Cluster, so the operator's
+# stored desired spec (cnpg.io/podSpec) is untouched. It only takes effect when
+# an instance pod is (re)created (switchover / rolling update / node drain).
+#
+# Scope: `cnpg.io/podRole: instance` in `databases` only. initdb / join /
+# recovery Jobs carry `cnpg.io/jobRole`, not podRole=instance, and are left
+# alone. failurePolicy Ignore: a policy fault admits the pod unmutated
+# (ndots:5), it can never block a Postgres pod from being created.
+# Merges with any dnsConfig already present; a pod that already sets `ndots`
+# is skipped.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: cnpg-instance-ndots
+spec:
+  failurePolicy: Ignore
+  reinvocationPolicy: Never
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: databases
+    objectSelector:
+      matchLabels:
+        cnpg.io/podRole: instance
+      matchExpressions:
+        - key: cnpg.io/cluster
+          operator: Exists
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: no-existing-ndots
+      expression: >-
+        !has(object.spec.dnsConfig) ||
+        !has(object.spec.dnsConfig.options) ||
+        !object.spec.dnsConfig.options.exists(o, o.name == "ndots")
+  # JSONPatch, not ApplyConfiguration: the apiserver rejects an apply that
+  # touches PodSpec.dnsConfig.options ("may not mutate atomic arrays").
+  mutations:
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          !has(object.spec.dnsConfig) ?
+            [
+              JSONPatch{
+                op: "add", path: "/spec/dnsConfig",
+                value: Object.spec.dnsConfig{
+                  options: [Object.spec.dnsConfig.options{name: "ndots", value: "3"}]
+                }
+              }
+            ] :
+          !has(object.spec.dnsConfig.options) ?
+            [
+              JSONPatch{
+                op: "add", path: "/spec/dnsConfig/options",
+                value: [Object.spec.dnsConfig.options{name: "ndots", value: "3"}]
+              }
+            ] :
+            [
+              JSONPatch{
+                op: "add", path: "/spec/dnsConfig/options/-",
+                value: Object.spec.dnsConfig.options{name: "ndots", value: "3"}
+              }
+            ]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: cnpg-instance-ndots
+spec:
+  policyName: cnpg-instance-ndots

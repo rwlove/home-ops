@@ -87,6 +87,16 @@ Instead:
   `dnsConfig` is already set. A trailing dot on the backend host is not an
   option here: the controller builds the URL from the HTTPRoute `backendRef`
   (a bare Service name), so there is nowhere to put one.
+- **CNPG instance pods get `ndots:3` at admission too.** The `Cluster` CRD has
+  no `dnsConfig` or pod-template field, and the operator builds the pods.
+  They dial the Barman object store and (replicas) the primary as 4-dot
+  names. A `MutatingAdmissionPolicy` (`cnpg-instance-ndots`, in
+  `kubernetes/apps/databases/cloudnative-pg/app/`) adds `ndots=3` to pods
+  labelled `cnpg.io/podRole: instance` in `databases`, merging with any
+  existing `dnsConfig` and skipping a pod that already sets `ndots`. It
+  applies only when an instance pod is (re)created, and `failurePolicy:
+  Ignore` means a policy fault admits the pod unmutated. To undo it, delete
+  the binding; existing pods keep their setting until recreated.
 - **The extra search-suffix lookups for external names** are answered
   inside the cluster or the LAN, never by the internet.
 - **If you change a host in an app UI to the dotted form**, also change any

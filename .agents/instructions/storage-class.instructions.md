@@ -118,7 +118,9 @@ New Longhorn volumes need:
   if a manual op (e.g. restoring a volume by re-creating the Volume CR)
   copies the PV's named labels onto the Volume CR, the volume drops out
   of auto-`default`; ensure a functional group label is present or it
-  is silently un-backed-up. This bit `paperless-data-xfs` after its
+  is silently un-backed-up. `tools/lint-longhorn-static.py` now fails any
+  Volume CR under `longhorn/volumes/` lacking `default`, `weekly-backup` or
+  `monthly-backup` set to `enabled`. This bit `paperless-data-xfs` after its
   2026-06-19 restore — see
   [[reference_longhorn_snapshot_not_crash_consistent_use_backup]].
 - A **detached** volume cannot be backed up by itself (no engine to

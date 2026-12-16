@@ -193,7 +193,7 @@ entire family — the latter is cheaper and the risk is uniform.
 Apps where the bjw-s `defaultPodOptions` aren't being inherited at the
 container level. Likely candidates for one-PR-each remediation:
 
-- `collab/{it-tools,nametag,paperless,pump,pump-cv,swiparr,kitchenowl}`
+- `collab/{it-tools,nametag,paperless,pump,pump-cv,kitchenowl}`
 - `media/{flaresolverr,immich-power-tools,videodupfinder,theme-park,immichkiosk}`
 - `home/wyoming-services-{kokoro,openwakeword,whisper}`
 - `ai/sync-receiver` — **moot, removed 2026-07-06**: deleted along with

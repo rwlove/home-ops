@@ -45,21 +45,105 @@ spec:
             severity: warning
         - alert: SwitchPortDiscards
           annotations:
-            description: Port {{ $labels.ifName }} on {{ $labels.target }} is discarding {{ $value | humanize }} packets/s (RX+TX). Sustained discards indicate congestion or buffer exhaustion on that link.
-            summary: Switch port {{ $labels.target }}/{{ $labels.ifName }} is discarding packets.
-          # `and on (target, ifName) ifOperStatus == 1` guards against a
-          # link-down port emitting phantom discard counters (a down,
-          # never-cabled port paged on a spurious burst 2026-09-28).
+            description: Port {{ $labels.ifName }} on {{ $labels.target }} is discarding {{ $value | humanizePercentage }} of its {{ $labels.direction }} packets (30m sustained). A loss ratio this high hurts TCP throughput and points at sustained congestion, a speed/duplex mismatch, or a failing link, not a microburst.
+            summary: Switch port {{ $labels.target }}/{{ $labels.ifName }} is dropping {{ $labels.direction }} packets.
+          # Ratio, not absolute rate. The old rule (in+out discards > 5/s,
+          # for 15m) fired on switch-10 port-channel 1 (LAG1, 2x1G LACP to
+          # switch-core) and its member te1/0/1 on 2026-12-16: baseline
+          # out-discards there were already 0-12/s, and a sustained
+          # 700-1000 Mbps bulk transfer pushed them to 60-110/s on one member
+          # (hash skew + microbursts on a 1G member). That is TCP-retransmit
+          # congestion, a hardware fix (10G switch, #16789), not an outage.
+          # An absolute count scales with traffic, so busy links always trip it.
+          #
+          # Threshold: > 0.5% of that port+direction's packets. 7d sizing,
+          # taken BEFORE the packet counters existed, using out-octets / 700 B
+          # as a packet-count proxy (so +/-2x): the worst 15m-sustained ratio
+          # on switch-10 LAG1 was ~0.16% (member te1/0/1 ~0.3%), well under
+          # 0.5%; the genuinely lossy ports in the same window were switch-core
+          # gi1/0/27 (~1.5%) and port-channel 4 (~0.75%), which still fire.
+          # 0.1% would have kept firing on the LAG1 congestion this change is
+          # meant to quiet. Re-tune once real packet counters have a week of data.
+          # Guards: ifOperStatus == 1 (a down, never-cabled port paged on
+          # phantom counters 2026-09-28); >= 100 pkts/s and > 5 discards/s so
+          # an idle port with a handful of drops cannot divide its way to a
+          # high ratio (and so the division is never by ~0); for: 30m ignores
+          # bursts. Per-port, so LAG members stay visible next to the bond.
+          # If a switch does not expose the HC packet counters this rule has
+          # no series and stays silent; SwitchPortDiscardsHigh below is the
+          # absolute backstop for that case.
+          expr: |
+            (
+              label_replace(
+                (
+                  rate(ifOutDiscards{job=~".*snmp-exporter-omada-switches.*"}[5m])
+                  / on (target, ifName)
+                  (
+                    rate(ifHCOutUcastPkts{job=~".*snmp-exporter-omada-switches.*"}[5m])
+                    + on (target, ifName) rate(ifHCOutMulticastPkts{job=~".*snmp-exporter-omada-switches.*"}[5m])
+                    + on (target, ifName) rate(ifHCOutBroadcastPkts{job=~".*snmp-exporter-omada-switches.*"}[5m])
+                  )
+                ) > 0.005
+                and on (target, ifName) rate(ifOutDiscards{job=~".*snmp-exporter-omada-switches.*"}[5m]) > 5
+                and on (target, ifName) (
+                  rate(ifHCOutUcastPkts{job=~".*snmp-exporter-omada-switches.*"}[5m])
+                  + on (target, ifName) rate(ifHCOutMulticastPkts{job=~".*snmp-exporter-omada-switches.*"}[5m])
+                  + on (target, ifName) rate(ifHCOutBroadcastPkts{job=~".*snmp-exporter-omada-switches.*"}[5m])
+                ) > 100,
+                "direction", "outbound", "", ""
+              )
+              or
+              label_replace(
+                (
+                  rate(ifInDiscards{job=~".*snmp-exporter-omada-switches.*"}[5m])
+                  / on (target, ifName)
+                  (
+                    rate(ifHCInUcastPkts{job=~".*snmp-exporter-omada-switches.*"}[5m])
+                    + on (target, ifName) rate(ifHCInMulticastPkts{job=~".*snmp-exporter-omada-switches.*"}[5m])
+                    + on (target, ifName) rate(ifHCInBroadcastPkts{job=~".*snmp-exporter-omada-switches.*"}[5m])
+                  )
+                ) > 0.005
+                and on (target, ifName) rate(ifInDiscards{job=~".*snmp-exporter-omada-switches.*"}[5m]) > 5
+                and on (target, ifName) (
+                  rate(ifHCInUcastPkts{job=~".*snmp-exporter-omada-switches.*"}[5m])
+                  + on (target, ifName) rate(ifHCInMulticastPkts{job=~".*snmp-exporter-omada-switches.*"}[5m])
+                  + on (target, ifName) rate(ifHCInBroadcastPkts{job=~".*snmp-exporter-omada-switches.*"}[5m])
+                ) > 100,
+                "direction", "inbound", "", ""
+              )
+            )
+            and on (target, ifName)
+            ifOperStatus{job=~".*snmp-exporter-omada-switches.*"} == 1
+          for: 30m
+          labels:
+            severity: warning
+        - alert: SwitchPortDiscardsHigh
+          annotations:
+            description: Port {{ $labels.ifName }} on {{ $labels.target }} is discarding {{ $value | humanize }} packets/s (RX+TX) for 15m, far above normal congestion. Backstop for SwitchPortDiscards (works without packet counters).
+            summary: Switch port {{ $labels.target }}/{{ $labels.ifName }} is discarding packets at a very high rate.
+          # Absolute backstop so SwitchPortDiscards cannot go silent (missing
+          # HC packet counters, or a ratio blind spot). 300/s sustained 15m:
+          # the worst 15m-sustained discard rate in the 7d before 2026-12-16
+          # was ~150/s (switch-core gi1/0/1); the switch-10 LAG1 congestion
+          # peaked at ~60/s sustained (560/s in single 5m windows). Trips only
+          # at well beyond the congestion this change is meant to quiet.
           expr: |
             (
               rate(ifInDiscards{job=~".*snmp-exporter-omada-switches.*"}[5m])
-              + rate(ifOutDiscards{job=~".*snmp-exporter-omada-switches.*"}[5m]) > 5
+              + rate(ifOutDiscards{job=~".*snmp-exporter-omada-switches.*"}[5m]) > 300
             )
             and on (target, ifName)
             ifOperStatus{job=~".*snmp-exporter-omada-switches.*"} == 1
           for: 15m
           labels:
             severity: warning
+        # Broadcast/multicast packet counters (ifHCIn/OutBroadcastPkts,
+        # ifHCIn/OutMulticastPkts) are collected from 2026-12-16 for loop and
+        # broadcast-storm detection, but there is deliberately NO alert on
+        # them yet: no baseline exists, so any threshold would be a guess and
+        # would flap or sit mute. After a week of data, derive per-port
+        # baselines (e.g. rate(ifHCInBroadcastPkts[5m]) vs its 7d max) and add
+        # a storm alert then.
         - alert: SwitchPortLinkSpeedDegraded
           annotations:
             description: Port {{ $labels.ifName }} on {{ $labels.target }} is now linked at {{ $value }} Mbps, below its speed an hour ago. A link renegotiated to a lower rate (marginal cable/optic) can inflate latency across the fabric.

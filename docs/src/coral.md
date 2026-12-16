@@ -1,5 +1,8 @@
 # Coral Edge TPU
 
+!!! note "OpenVINO trial (2026-12-16)"
+    Frigate is pinned to `master2` and runs detection with OpenVINO on its Iris Xe GPU, using a Frigate+ yolov9 model. The Coral stays plugged into `worker3` as the rollback path: restore the `coral-usb` node selector in the HelmRelease and set the `edgetpu` detector in Frigate's config. This page describes the Coral setup, which is idle during the trial.
+
 Frigate offloads object detection to a Coral USB Edge TPU attached to `worker3`. The Coral lets Frigate run real-time inference on multiple camera streams at sub-watt power without leaning on the P40 (which is reserved for heavier ML — see [`p40.md`](p40.md)).
 
 ## Coral USB (active)

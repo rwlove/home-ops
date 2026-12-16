@@ -19,6 +19,12 @@ and failing on any that bind a Longhorn StorageClass without a `volumeName`.
 Any such change must instead be authored as a static volume — route it to the
 storage-operator.
 
+It also requires every Longhorn `Volume` CR to carry a *functional* recurring-
+backup group label (`recurring-job-group.longhorn.io/{default,weekly-backup,
+monthly-backup}: enabled`). A Volume CR with only non-backup labels (e.g. just
+`weekly-filesystem-trim`, or named labels copied over from a PV) silently drops
+out of auto-`default` and is never backed up.
+
 Usage:
     tools/lint-longhorn-static.py [PATH ...]
 
@@ -79,6 +85,29 @@ def collect_longhorn_scs(files: list[Path]) -> set[str]:
     return names
 
 
+BACKUP_GROUP_PREFIX = "recurring-job-group.longhorn.io/"
+BACKUP_GROUPS = {"default", "weekly-backup", "monthly-backup"}
+
+
+def _lint_volume(path: Path, doc: dict) -> list[str]:
+    api = str(doc.get("apiVersion", ""))
+    if not api.startswith("longhorn.io/"):
+        return []
+    meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+    labels = meta.get("labels") if isinstance(meta.get("labels"), dict) else {}
+    for group in BACKUP_GROUPS:
+        if str(labels.get(BACKUP_GROUP_PREFIX + group, "")).lower() == "enabled":
+            return []
+    return [
+        f"{path}: Longhorn Volume {meta.get('name', '<unnamed>')} has no "
+        f"functional backup group label (one of "
+        f"{', '.join(BACKUP_GROUP_PREFIX + g for g in sorted(BACKUP_GROUPS))}"
+        f": enabled) — it would never be backed up. Add "
+        f"{BACKUP_GROUP_PREFIX}default: enabled. See "
+        f".agents/instructions/storage-class.instructions.md."
+    ]
+
+
 def lint_file(path: Path, longhorn_scs: set[str]) -> list[str]:
     """Return a list of error messages for this file (empty if clean)."""
     errors: list[str] = []
@@ -87,6 +116,9 @@ def lint_file(path: Path, longhorn_scs: set[str]) -> list[str]:
         if isinstance(doc, tuple) and doc[0] in ("__read_error__", "__parse_error__"):
             # yamllint owns read/parse errors; skip silently here.
             return []
+        if _is_doc(doc, "Volume"):
+            errors.extend(_lint_volume(path, doc))
+            continue
         if not _is_doc(doc, "PersistentVolumeClaim"):
             continue
         spec = doc.get("spec") if isinstance(doc.get("spec"), dict) else None
@@ -159,14 +191,14 @@ def main(argv: list[str]) -> int:
 
     if all_errors:
         print(
-            "ERROR: dynamic Longhorn PVC detected — Longhorn must be "
-            "static-named (route storage config to the storage-operator):",
+            "ERROR: Longhorn storage lint failed (dynamic PVC or Volume CR without "
+            "a backup group) — route storage config to the storage-operator:",
             file=sys.stderr,
         )
         for msg in all_errors:
             print(f"  {msg}", file=sys.stderr)
         print(
-            f"\n{len(all_errors)} dynamic Longhorn PVC(s) found.",
+            f"\n{len(all_errors)} Longhorn lint error(s) found.",
             file=sys.stderr,
         )
         return 1

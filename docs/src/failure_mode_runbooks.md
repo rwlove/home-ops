@@ -282,10 +282,10 @@ flake, not PR content.
          failureThreshold: 60   # 30 min cold-start budget
    ```
 
-2. (Optional) Configure ZOT's `extensions.scrub.delay`,
-   `extensions.gc.delay`, and `retention.schedule` so the
-   first post-restart pass doesn't fire immediately. See
-   ZOT v2 config docs.
+2. *(Applied 2026-12-16.)* The scrub extension is disabled (see
+   "ZOT scrub saturating a node NIC" below). ZOT has no setting that
+   delays the first post-restart pass: every periodic task (scrub, GC,
+   retention, the dedupe walk) runs once as soon as the pod starts.
 
 3. Open a `workaround:` issue per
    `.agents/instructions/workarounds.md` linking back to this
@@ -326,9 +326,54 @@ kubectl get pod -n kube-system zot-0 -o wide   # which node?
 ```
 
 **Prevention (in Git).** zot is kept off control-plane nodes, preferring
-the beast-hosted workers (10GbE uplink), and the scrub interval is
-`168h`. Any restart still triggers one immediate scrub, so expect one
-heavy read pass after each rollout.
+the beast-hosted workers (10GbE uplink). Since 2026-12-16 the scrub
+extension is disabled. ZOT's scheduler runs every periodic task once at
+pod start, whatever its interval, so a weekly scrub still read the whole
+volume after every restart. On 2026-12-16 zot moved to a 1GbE worker for
+a planned beast outage, and that start-up scrub held the node's NIC at
+780-936 Mbit/s for about 45 minutes, which slowed every image pull
+behind it. Ceph's own deep scrub already checks the data on disk.
+
+## ZOT re-downloads images it should already hold
+
+**Symptom.** Pods that land on another node (a drain, a node outage) sit
+in `ImagePullBackOff` or `PodInitializing` for many minutes. cri-o
+reports `received unexpected HTTP status: 503 Service Unavailable` for a
+per-architecture manifest, while the top-level image index pulled fine.
+zot logs `trying to get updated image by syncing on demand` for a
+`sha256:` reference, followed minutes later by `successfully synced
+image`.
+
+**Root cause.** Every image in this repo is pinned by digest, so cri-o
+asks zot for `manifests/sha256:...`. zot stores an image synced by
+digest with no tag. Until 2026-12-16 the retention policy had
+`deleteUntagged: true` with a 24h delay and no `keepUntagged` rule, so
+garbage collection deleted every digest-pulled image about a day after
+it was cached: 100 to 260 manifests a day. A pod that moved after that
+made zot download the whole image again while the request waited. For a
+digest that zot does hold, it answers from local storage at once,
+without asking upstream.
+
+**Why cri-o does not fall back to the upstream registry.**
+containers/image chooses the mirror when it fetches the top-level
+manifest. Errors after that point, such as a failed per-architecture
+manifest, are not retried against the upstream registry. In current
+upstream code only blob fetches can fall back. No `registries.conf`
+option changes this.
+
+**How to confirm.**
+
+```sh
+# deletions of digest-pulled images (expect none for the running set after the fix)
+kubectl logs -n kube-system zot-0 | grep -c 'removed untagged manifest'
+# a digest that should be cached answers in milliseconds
+kubectl get --raw "/api/v1/namespaces/kube-system/services/zot:http/proxy/v2/<registry>/<repo>/manifests/sha256:<digest>" >/dev/null
+```
+
+**Prevention (in Git).** The retention policy keeps untagged manifests
+with `keepUntagged`: the 10 most recently synced and the 10 most recently
+pulled per repository, plus any pulled in the last 30 days.
+`deleteUntagged` still clears older ones.
 
 ## MCP conformance emails during a network change
 

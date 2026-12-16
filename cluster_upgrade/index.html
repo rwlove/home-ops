@@ -3439,8 +3439,8 @@ operator's instruction.</p>
 <li><code>master2</code> → <code>master3</code> — full node upgrade, one at a time, verify etcd
    quorum between (never concurrent — 2 down = lost quorum; master2 was a
    VM on beast at the time of this run, now bare metal).</li>
-<li>Workers — <code>worker7 → worker3 → worker2 → worker6 → worker5 → worker1
-   → worker8</code> (hardware-pinned last).</li>
+<li>Workers — <code>worker4 → worker3 → worker2 → worker6 → worker5 → worker1
+   → worker7</code> (hardware-pinned last; the beast VMs were renamed in 2026-12: worker7 → worker4, the P40 VM worker8 → worker7).</li>
 <li><code>spark</code> — k8s-only (driver/kernel held), per the note above.</li>
 <li><code>master1</code> — full node drain <strong>last</strong> (8 CNPG failovers + mon-k +
    osd-1 + Longhorn).</li>
@@ -3641,7 +3641,7 @@ then the deferred Longhorn engine upgrade + old-IM GC.</p>
 </tr>
 <tr>
 <td>Special hardware</td>
-<td>worker8 = NVIDIA GPU; worker1 = Frigate Coral USB + Intel GPU + vlan-security</td>
+<td>worker7 = NVIDIA P40 GPU (worker8 until 2026-12); worker1 = Frigate Coral USB + Intel GPU + vlan-security</td>
 </tr>
 <tr>
 <td>k8s</td>
@@ -3699,7 +3699,7 @@ inside the same drain window per node, so we drain once per node.</p>
 <li><code>worker1</code> — Frigate node. <strong>Pre-suspend frigate, zigbee2mqtt,
    zwave-js-ui</strong> via the <code>disable-&lt;app&gt;</code> GitOps pattern; expect brief
    recording / automation gap.</li>
-<li><code>worker8</code> — NVIDIA. <strong>Pre-suspend ollama, comfyui.</strong> Carefully
+<li><code>worker7</code> (the P40 VM; worker8 until 2026-12) — NVIDIA. <strong>Pre-suspend ollama</strong> (comfyui now runs on spark). Carefully
    port the NVIDIA runtime stanza to a drop-in. Smoke-test with a
    <code>runtimeClassName: nvidia</code> pod before un-suspending.</li>
 <li><code>worker6</code> — <strong>manual-install kubelet/cri-o</strong>, requires the
@@ -3809,7 +3809,7 @@ them caused real damage on the first attempt at this phase.</p>
    until empty.</p>
 <ol>
 <li><strong>Hardware-pinned pod suspension</strong> (worker1: frigate +
-   zigbee2mqtt + zwave-js-ui; worker8: ollama + comfyui). Use the
+   zigbee2mqtt + zwave-js-ui; worker7: ollama). Use the
    <code>disable-&lt;app&gt;</code> GitOps commit pattern, not <code>kubectl scale</code> —
    Flux will revert imperative scales. Wait for Flux reconciliation
    to actually take the pods down before draining.</li>

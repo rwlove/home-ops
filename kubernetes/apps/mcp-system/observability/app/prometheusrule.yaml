@@ -66,13 +66,31 @@ spec:
     # exposed by this backend (confirmed live via /metrics), so no p99_5m
     # record — MCPBackendHighLatency simply won't fan out for this backend,
     # same as any backend missing that metric.
+    #
+    # The read-only health-mcp runs the same image and exposes the same
+    # metric names, so each record below is scoped by the `service` label the
+    # ServiceMonitor attaches; an unscoped sum would merge both backends
+    # under one `backend` label. The read backend does expose
+    # health_mcp_tool_call_duration_seconds, so it gets a p99 record.
     - name: mcp.recording.health.rules
       interval: 1m
       rules:
         - record: mcp:tool_calls:rate5m
-          expr: sum by (tool, status) (rate(health_mcp_tool_calls_total[5m]))
+          expr: sum by (tool, status) (rate(health_mcp_tool_calls_total{service="health-mcp-rw"}[5m]))
           labels:
             backend: health-rw
+        - record: mcp:tool_calls:rate5m
+          expr: sum by (tool, status) (rate(health_mcp_tool_calls_total{service="health-mcp"}[5m]))
+          labels:
+            backend: health
+        - record: mcp:tool_call_duration:p99_5m
+          expr: |
+            histogram_quantile(
+              0.99,
+              sum by (le, tool) (rate(health_mcp_tool_call_duration_seconds_bucket{service="health-mcp"}[5m]))
+            )
+          labels:
+            backend: health
 
     # Alerts are deliberately minimal and recording-rule-driven so a
     # new backend = adding one `mcp.recording.<x>.rules` group, no
@@ -138,6 +156,19 @@ spec:
               SM mislabeled, or /metrics endpoint hung past the 10s
               scrapeTimeout. The guarded upsert_weight write path (Crusher
               weight sync) will fail.
+        - alert: MCPBackendScrapeFailed
+          expr: absent(up{namespace="ai", service="health-mcp"} == 1)
+          for: 15m
+          labels:
+            severity: warning
+            backend: health
+          annotations:
+            summary: "MCP backend health-mcp unscrapable for ≥15m"
+            description: >-
+              scrape target `up{namespace=ai, service=health-mcp}` has
+              been absent or unhealthy for 15+ minutes. Pod likely down,
+              SM mislabeled, or /metrics endpoint hung past the 10s
+              scrapeTimeout. Read-only health tools (Crusher) will fail.
         - alert: MCPBackendScrapeFailed
           expr: absent(up{namespace="mcp-system", service="pr-mcp"} == 1)
           for: 15m

@@ -5,26 +5,25 @@
 //   tests as a gate (ignoreTests=false).
 //   automergeType=pr everywhere — we always want a PR (no silent
 //   branch fast-forwards that hide on the dependency dashboard).
+//   NO minimumReleaseAge anywhere (Rob, 2026-12-16): a PR opens as soon
+//   as the release is seen and merges the moment CI is green. The soak
+//   held updates behind a pending renovate/stability-days check for a
+//   day or more. CI (flate, repo-lints, zizmor) is the gate; majors stay
+//   manual in packageRules.json5.
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
   packageRules: [
     {
       // Auto-merge all container digest re-tags (same version, rebuilt
-      // content). flate can't meaningfully validate a re-tag, so
-      // minimumReleaseAge is the real safety belt — a bad rebuild gets
-      // 1 day to be caught upstream before it can land. ignoreTests
-      // stays false so a red CI for any other reason still blocks.
-      // First-party ghcr.io/rwlove/* images are excluded here — renovate has
-      // no release timestamp for them, so ANY minimumReleaseAge is
-      // unsatisfiable and (internalChecksFilter=strict) the update is withheld
-      // forever. They get their own gate-free rule at the bottom.
+      // content). ignoreTests stays false so a red CI still blocks.
+      // First-party ghcr.io/rwlove/* images keep their own rule at the
+      // bottom (ignoreTests=true).
       description: "Auto-merge container digests",
       matchDatasources: ["docker"],
       matchPackageNames: ["!/^ghcr\\.io\\/rwlove\\//"],
       automerge: true,
       automergeType: "pr",
       matchUpdateTypes: ["digest"],
-      minimumReleaseAge: "1 day",
       ignoreTests: false,
     },
     {
@@ -34,9 +33,7 @@
       // type from "digest": "digest" re-tags an already-pinned image to new
       // content, while "pinDigest" records the digest the floating tag
       // ALREADY resolves to — the exact content already deployed. So there is
-      // nothing new to soak: NO minimumReleaseAge on purpose (which also
-      // sidesteps the unsatisfiable age-gate trap that withholds first-party
-      // images — see the rwlove rule at the bottom). flate still gates
+      // nothing new to soak. flate still gates
       // (ignoreTests=false): adding a digest is a real manifest edit and CI
       // must confirm it still renders. Without this rule these pins match no
       // automerge entry, sit as manual-merge, and the "immortal" flag loops
@@ -54,18 +51,14 @@
       // Blanket non-major auto-merge for containers + helm charts.
       // patch/minor are non-breaking by the semver contract; majors
       // are firewalled to manual review in packageRules.json5. The
-      // flate CI gate (ignoreTests=false) still must pass, and
-      // minimumReleaseAge gives a bad release 1 day to get yanked
-      // upstream before it can land. Digests stay on the trusted-org
-      // allowlist above — CI can't meaningfully validate a re-tag.
-      // First-party ghcr.io/rwlove/* excluded — see the digest rule above.
+      // flate CI gate (ignoreTests=false) still must pass.
+      // First-party ghcr.io/rwlove/* excluded — see the rule at the bottom.
       description: "Auto-merge all non-major container + helm updates once CI passes",
       matchDatasources: ["docker", "helm"],
       matchPackageNames: ["!/^ghcr\\.io\\/rwlove\\//"],
       automerge: true,
       automergeType: "pr",
       matchUpdateTypes: ["minor", "patch"],
-      minimumReleaseAge: "1 day",
       ignoreTests: false,
     },
     {
@@ -77,7 +70,6 @@
       automerge: true,
       automergeType: "pr",
       matchUpdateTypes: ["minor", "patch", "digest"],
-      minimumReleaseAge: "1 day",
       ignoreTests: false,
     },
     {
@@ -92,21 +84,17 @@
       automerge: true,
       automergeType: "pr",
       matchUpdateTypes: ["minor", "patch", "digest"],
-      minimumReleaseAge: "1 minute",
       ignoreTests: true,
     },
     {
       // Blanket non-major auto-merge for github-releases (CRD/version
       // pins, etc). Semver-safe like the container+helm rule; majors
-      // are firewalled in packageRules.json5. Now CI-gated
-      // (ignoreTests=false, was true for the old trusted allowlist)
-      // plus a 1-day soak.
+      // are firewalled in packageRules.json5. CI-gated (ignoreTests=false).
       description: "Auto-merge github-releases minor + patch",
       matchDatasources: ["github-releases"],
       automerge: true,
       automergeType: "pr",
       matchUpdateTypes: ["minor", "patch"],
-      minimumReleaseAge: "1 day",
       ignoreTests: false,
     },
     {
@@ -114,9 +102,7 @@
       // no upstream release to be yanked and a soak protects against nothing —
       // it only delays a known-good rebuild.
       //
-      // NO minimumReleaseAge on purpose, and the two soak rules above now
-      // exclude these packages so their 1-day gate can't leak in via
-      // rule-merge. This is load-bearing: renovate has no release timestamp
+      // NEVER add a minimumReleaseAge here: renovate has no release timestamp
       // for ghcr.io/rwlove/* images, so ANY age gate is unsatisfiable and
       // (internalChecksFilter=strict) renovate WITHHOLDS the update entirely —
       // no branch, no PR, stuck pendingChecks forever. That is exactly what a

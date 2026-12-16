@@ -1,0 +1,80 @@
+---
+# promtool unit tests for SwitchPortDiscards / SwitchPortDiscardsHigh.
+# Run via tools/test-prometheusrules.sh. Series step is 1m; counters are
+# written as `start+rate*60xN` (per-minute increments).
+rule_files:
+  - rules.generated.yaml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      # congested-lowratio: 20000 pps, 60 disc/s = 0.3% (switch-10 LAG1 style)
+      - series: "ifOperStatus{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"congested-lowratio\"}"
+        values: "1x60"
+      - series: "ifHCOutUcastPkts{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"congested-lowratio\"}"
+        values: "0+1200000x60"
+      - series: "ifOutDiscards{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"congested-lowratio\"}"
+        values: "0+3600x60"
+      # lossy: 2000 pps, 40 disc/s = 2%
+      - series: "ifOperStatus{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"lossy\"}"
+        values: "1x60"
+      - series: "ifHCOutUcastPkts{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"lossy\"}"
+        values: "0+120000x60"
+      - series: "ifHCOutMulticastPkts{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"lossy\"}"
+        values: "0+0x60"
+      - series: "ifHCOutBroadcastPkts{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"lossy\"}"
+        values: "0+0x60"
+      - series: "ifOutDiscards{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"lossy\"}"
+        values: "0+2400x60"
+      # idle: 5 pps, 1 disc/s (20% ratio, below the 100 pps / 5 disc/s floors)
+      - series: "ifOperStatus{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"idle\"}"
+        values: "1x60"
+      - series: "ifHCOutUcastPkts{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"idle\"}"
+        values: "0+300x60"
+      - series: "ifHCOutMulticastPkts{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"idle\"}"
+        values: "0+0x60"
+      - series: "ifHCOutBroadcastPkts{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"idle\"}"
+        values: "0+0x60"
+      - series: "ifOutDiscards{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"idle\"}"
+        values: "0+60x60"
+      # nocounters: no packet series at all, 400 disc/s -> only the backstop fires
+      - series: "ifOperStatus{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"nocounters\"}"
+        values: "1x60"
+      - series: "ifInDiscards{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"nocounters\"}"
+        values: "0+0x60"
+      - series: "ifOutDiscards{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"nocounters\"}"
+        values: "0+24000x60"
+      # lossy-down: lossy ratio but link down
+      - series: "ifOperStatus{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"lossy-down\"}"
+        values: "2x60"
+      - series: "ifHCOutUcastPkts{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"lossy-down\"}"
+        values: "0+120000x60"
+      - series: "ifHCOutMulticastPkts{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"lossy-down\"}"
+        values: "0+0x60"
+      - series: "ifHCOutBroadcastPkts{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"lossy-down\"}"
+        values: "0+0x60"
+      - series: "ifOutDiscards{job=\"snmp-exporter-omada-switches\",target=\"sw\",ifName=\"lossy-down\"}"
+        values: "0+2400x60"
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: SwitchPortDiscards
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              target: sw
+              ifName: lossy
+              direction: outbound
+            exp_annotations:
+              description: "Port lossy on sw is discarding 2% of its outbound packets (30m sustained). A loss ratio this high hurts TCP throughput and points at sustained congestion, a speed/duplex mismatch, or a failing link, not a microburst."
+              summary: "Switch port sw/lossy is dropping outbound packets."
+      - eval_time: 50m
+        alertname: SwitchPortDiscardsHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: snmp-exporter-omada-switches
+              target: sw
+              ifName: nocounters
+            exp_annotations:
+              description: "Port nocounters on sw is discarding 400 packets/s (RX+TX) for 15m, far above normal congestion. Backstop for SwitchPortDiscards (works without packet counters)."
+              summary: "Switch port sw/nocounters is discarding packets at a very high rate."

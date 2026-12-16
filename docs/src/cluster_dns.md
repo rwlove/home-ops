@@ -161,7 +161,10 @@ sum(rate(hubble_dns_queries_total{source_namespace="databases",
 
 Baseline before the rollout: about 3,358 per hour (28 primaries archiving
 to the object store, each retrying the name through the search path). Final
-1h number after the rollout: TBD (#177).
+1h number after the rollout (2026-12-16, 15:16-16:16 ET): 0 per hour, from
+3,350 per hour on the same query just before. The primaries still resolve
+the full name directly (about 815 successful lookups per hour), so backups
+are unaffected.
 
 ## Finding which workloads cause extra lookups
 

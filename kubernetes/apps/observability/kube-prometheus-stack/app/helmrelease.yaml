@@ -104,18 +104,34 @@ spec:
       serviceMonitor:
         metricRelabelings:
           # Drop high cardinality labels
+          # (apiserver|etcd|rest_client)_request_duration_seconds_bucket and
+          # apiserver_request_slo_duration_seconds_bucket stay dropped (no rule
+          # or dashboard reads them). apiserver_request_sli_duration_seconds_bucket
+          # is NOT in this list any more: see the le-filtered drop below.
           - action: drop
-            regex: (apiserver|etcd|rest_client)_request(|_sli|_slo)_duration_seconds_bucket
+            regex: (apiserver|etcd|rest_client)_request(|_slo)_duration_seconds_bucket
             sourceLabels: ["__name__"]
+          # SLI latency buckets: keep only the le values the upstream
+          # kube-apiserver burnrate/availability/histogram rules select
+          # (read: le=1 resource scope, le=5 namespace, le=30 cluster; write:
+          # le=1; le=+Inf for the count). Verified 2026-12-16 against the
+          # rendered kube-prometheus-stack 96.2.2 rules. Every other le is
+          # dropped for cardinality (~3.1k series kept across the 3 apiservers
+          # instead of ~19k). If the chart bump changes the le selectors in
+          # kube-prometheus-stack-kube-apiserver-{burnrate,availability}.rules,
+          # this list must follow or KubeAPIErrorBudgetBurn goes silently empty.
           - action: drop
-            regex: (apiserver_response_sizes_bucket|apiserver_watch_events_sizes_bucket|apiserver_request_total)
-            sourceLabels: ["__name__"]
+            regex: apiserver_request_sli_duration_seconds_bucket;(0\.05|0\.1|0\.2|0\.4|0\.6|0\.8|1\.25|1\.5|2|3|4|6|8|10|15|20|45|60)
+            sourceLabels: ["__name__", "le"]
+          # apiserver_request_total (~1.9k series across the 3 apiservers) is
+          # kept since 2026-12-16. It was dropped 2025-02-06 (remove-alerts /
+          # fix-alerts) to quiet the upstream apiserver SLO alerts, but that
+          # also left no visibility into apiserver 429/5xx and made
+          # KubeAPIErrorBudgetBurn / KubeAPITerminatedRequests permanently
+          # empty. Those alerts are evaluated again; tune the alert, don't drop
+          # the metric. Still dropped: the two size histograms below, unused.
           - action: drop
-            regex: code_verb:apiserver_request_total:increase1h[30d]
-            sourceLabels: ["__name__"]
-          - action: drop
-            regex: ".*apiserver_request_total.*"
-
+            regex: (apiserver_response_sizes_bucket|apiserver_watch_events_sizes_bucket)
             sourceLabels: ["__name__"]
           # Drop high-cardinality apiserver histograms unused by any dashboard
           # or recording/alerting rule (verified 2026-10-25: 0 rule refs).

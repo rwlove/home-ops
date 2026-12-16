@@ -46,6 +46,12 @@ current is worse than no mirror, because it's trusted at face value.
      (`"<live name> (Omada profile: <live profile>)"`), `untagged_vlan` (map profile → VLAN:
      `All`→Default, `Security`→Security, `IOT`→IOT, `Guest`→Guest), and the `omada_profile`
      custom field to the live value.
+   - Set `mode` from the profile too. `All` is a trunk: native Default untagged plus the other
+     VLANs tagged, so `mode: tagged`, `untagged_vlan` Default, `tagged_vlans` 20/30/40 (the
+     LAG1 convention on `switch-core` and `switch-10`). The single-VLAN profiles stay
+     `mode: access`. Until 2026-12-16 every `All` port was recorded as access with no tagged
+     VLANs, which hid the tagged VLANs a node like spark uses; the network-drift sync does not
+     write `mode`, so nothing else catches it.
    - If no NetBox Interface record exists for that port yet, create one rather than leaving
      the gap (same pattern as the `switch-core` Port18 backfill).
 2. This is in addition to — not instead of — the existing netop-foothold DNS/DHCP
@@ -54,7 +60,8 @@ current is worse than no mirror, because it's trusted at face value.
    that aren't DNS/DHCP changes (e.g. a pure profile/VLAN move with no new reservation) still
    need the NetBox Interface side reconciled even though the foothold script doesn't touch them.
 3. Scope: this applies to switches where the Omada-profile mirror pattern is already adopted
-   (`switch-core`, `switch-poe` today). Extending the pattern to the other switches
+   (`switch-core`, `switch-poe`; the 2026-12-16 trunk-mode sweep found `All`-profile port
+   descriptions on `switch-basement`, `switch-office`, `switch-familyroom` and `switch-10` too). Extending the pattern to the other switches
    (`switch-basement`, `switch-office`, `switch-familyroom`, `switch-10`) is a separate,
    larger modeling decision — not implied by this rule, but a natural next step once those
    switches carry equivalent custom-named ports worth mirroring.

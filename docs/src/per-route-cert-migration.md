@@ -533,7 +533,7 @@ from each of:
 
 - `kubernetes/apps/network/envoy-gateway/config/external.yaml`
 - `kubernetes/apps/network/envoy-gateway/config/internal.yaml`
-- `kubernetes/apps/istio-system/gateway/gateway.yaml`
+- `kubernetes/apps/istio-system/gateway/gateway.yaml` (since removed with the istio Gateway; skip)
 - `kubernetes/apps/mcp-system/mcp-gateway/app/gateway.yaml`
 
 ### 4.3 Delete the wildcard Certificate manifest

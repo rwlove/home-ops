@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://github.com/rwlove/home-ops/blob/870b6ed06e5700d2c0766d712f134da86de39b2e/docs/assets/Cosmo.jpg?raw=true" width="160px" height="160px" alt="Cosmo"/>
+<img src="https://raw.githubusercontent.com/rwlove/home-ops/870b6ed06e5700d2c0766d712f134da86de39b2e/docs/assets/Cosmo.jpg" width="160px" height="160px" alt="Cosmo"/>
 
 # Lovenet Home Operations Repository
 

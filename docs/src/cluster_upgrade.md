@@ -756,6 +756,10 @@ ssh root@<node> 'set -eu
 
 `worker7 → worker3 → worker2 → worker6 → worker5 → worker1 → worker8`.
 
+These are pre-rename names. After the 2026-12 renames, old worker4 is now
+worker1, old worker7 is now worker4, and old worker8 (the P40 VM) is now
+worker7. Map the order with `kubectl get nodes` before reusing it.
+
 The hardware-pinned ones go last so we don't suspend their workloads
 longer than necessary.
 

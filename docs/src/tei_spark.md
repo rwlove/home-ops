@@ -133,9 +133,9 @@ Expected: `"health": "up"`, scrapeUrl on port 3000.
 | #11893 | PR-2 — unsuspend; first pod up, smoke test against v2-m3 passes |
 | #11898 | PR-2.1 — fix `/metrics` port wiring (was scraping wrong port) |
 | #11906 | PR-4 — PrometheusRule (pod-down + error-rate alerts) |
-| _pending_ | PR-3 — Open WebUI cutover to `RAG_RERANKING_ENGINE: external`; window-gated to Tue 2026-05-26 02:00 ET |
+| #12091 | PR-3 — Open WebUI cutover to `RAG_RERANKING_ENGINE: external` (2026-05-26) |
 
-Before PR-3 lands, TEI is dark capacity — no consumer routes to it, alerts are inert. Soak metrics on the Spark side (POWER_USAGE baseline, pod memory) can still be observed during this window.
+Open WebUI is TEI's live consumer, so the PR-4 alerts are active.
 
 ## Common failure modes (anticipated; populate as encountered)
 

@@ -113,7 +113,7 @@ shown above because neither currently does anything.
 | Khoj UI | Browser → gateway extAuth (Authelia) → khoj | Khoj's own embedding pipeline; chat via ollama P40 |
 | AlertManager firing alert (`severity=critical`) | Webhook receiver | Pushover directly — no Windmill hop, no AI investigation step (the `windmill-investigate` route/receiver and `alertmanager-holmesgpt-notify.ts` were removed 2026-07-06) |
 | Cron — RAG ingest/tombstone, self-watch | Windmill scheduled trigger | The 7 surviving `.ts` workflows under `kubernetes/apps/home/windmill/workflows/` (paperless→Qdrant+LightRAG unified in `paperless-rag-fanout` since 2026-07-20) — see [Workflow Automation](workflow_automation.md) |
-| Cron — Renovate PR triage / cost commentary | Kubernetes CronJob | `claude-runner` (`kubernetes/apps/automation/claude-runner/app/cronjob-*.yaml`) |
+| Cron — Renovate PR digest | Kubernetes CronJob (local model) | `local-cron` `renovate-pr-digest` (`kubernetes/apps/ai/local-cron/app/cronjob-renovate-pr-digest.yaml`). `claude-runner`, the former Claude-based triage runner, was retired in #14043. |
 
 **Removed 2026-07-06, no longer ingress surfaces:** Zulip DM to the
 Triager bot (`zulip-triager-webhook.ts` deleted) and operator taps on

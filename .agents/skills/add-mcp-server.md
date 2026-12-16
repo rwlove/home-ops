@@ -12,7 +12,6 @@ when adding to `mcp-system/`.
 
 Canonical references in the repo:
 
-- `kubernetes/apps/mcp-system/mealie-mcp/`
 - `kubernetes/apps/mcp-system/paperless-mcp/`
 - `kubernetes/apps/mcp-system/grafana-mcp/`
 - `kubernetes/apps/mcp-system/music-assistant-mcp/` — the **cross-namespace**

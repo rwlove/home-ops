@@ -79,7 +79,7 @@ later upside.**
                          └──────────────────────────────────────────┘
 ```
 
-- **`ollama-spark`** — `kubernetes/apps/ai/ollama-spark/`, one GPU slice,
+- **`ollama-spark`** — `kubernetes/apps/ai/ollama-spark/` (since removed), one GPU slice,
   serves the reasoning/driver model, the coder, **the embedders**, and vision.
 - **`tei-spark`** — already on the Spark for reranking (see
   [tei_spark.md](tei_spark.md)); proves TEI works here and that the GB10 is

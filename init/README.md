@@ -28,7 +28,7 @@ Everything is driven from the **laptop** now — the repo no longer needs a chec
 
 ### First bring-up (or rebuild)
 
-1. (Optional) Edit the kube-vip constants (`VIP` / `VIP_INTERFACE`) in `init/create-cluster.sh` if they differ from `192.168.6.1` / `enp0s31f6`.
+1. (Optional) Edit the kube-vip constants (`VIP` / `VIP_INTERFACE`) in `init/create-cluster.sh` if they differ from `192.168.6.1` / `enp1s0`.
 2. On the laptop: `export SECRET_DOMAIN=...; just cluster create` (or `./init/create-cluster.sh`).
 3. On the laptop, once Flux reconciles the in-cluster kube-vip DaemonSet (a few minutes): `ssh root@master1 rm /etc/kubernetes/manifests/kube-vip.yaml` (the static pod is now redundant and will fight for the VIP). The script prints this reminder on completion.
 

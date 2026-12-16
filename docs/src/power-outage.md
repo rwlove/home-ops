@@ -13,7 +13,7 @@ ssh root@master1.${SECRET_DOMAIN}
 ip addr add 192.168.6.1/32 dev $(ip -br -4 route show default | awk '{print $5}')
 ```
 
-The interface auto-detection picks whatever holds the default route — currently `enp0s31f6` on master1, but the detection makes this resilient to NIC swaps and OS rebuilds.
+The interface auto-detection picks whatever holds the default route — currently `enp1s0` on every control-plane node, but the detection makes this resilient to NIC swaps and OS rebuilds.
 
 Confirm it stuck:
 

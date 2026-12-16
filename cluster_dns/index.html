@@ -1777,6 +1777,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="CoreDNS server blocks">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#removing-a-lan-dns-record" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Removing a LAN DNS record
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2803,6 +2820,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="CoreDNS server blocks">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#removing-a-lan-dns-record" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Removing a LAN DNS record
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2917,7 +2951,20 @@ bare LAN hostnames through it.</p>
      is down, external lookups keep working but LAN names and LAN reverse
      lookups fail. CoreDNS fails over on connection errors and failed health
      checks, not on a SERVFAIL from a gateway that is still reachable.</li>
+<li><strong>Stale positive answers win over cached failures.</strong> The cache runs
+     <code>serve_stale</code> (1h default) with <code>serve_stale_policy prefer_positive</code>.
+     During an upstream blip, a cached SERVFAIL or NXDOMAIN cannot displace
+     the last good answer while that answer is inside the stale window. Block 1
+     does not do this, so a deleted Service stops resolving at once.</li>
 </ol>
+<h3 id="removing-a-lan-dns-record">Removing a LAN DNS record<a class="headerlink" href="#removing-a-lan-dns-record" title="Permanent link">&para;</a></h3>
+<p>Because of <code>prefer_positive</code>, a record removed upstream can keep resolving
+inside the cluster for up to its TTL plus 1h. The stale window starts when the
+TTL expires. Don't count a removal as verified from inside the cluster until
+that window has passed. To flush it now, restart CoreDNS: the cache plugin
+has no per-name purge.</p>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>rollout<span class="w"> </span>restart<span class="w"> </span>deploy/coredns
+</span></code></pre></div>
 <h2 id="where-coredns-runs">Where CoreDNS runs<a class="headerlink" href="#where-coredns-runs" title="Permanent link">&para;</a></h2>
 <p>CoreDNS runs on <strong>bare-metal nodes only</strong> (<code>feature.node.kubernetes.io/virtual-machine: "false"</code>,
 set from the CPUID hypervisor flag by an NFD rule), spread one replica per node.
@@ -2983,12 +3030,12 @@ the internet <em>before</em> the cluster, and a registered internet name would w
 <code>source_namespace</code>, <code>source_pod</code> and <code>ips_returned</code>. It covers A queries
 from pods whose traffic passes through the Cilium DNS proxy. A search-suffix
 miss is a query that returned no IPs and ends in a search suffix:</p>
-<div class="language-promql highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="k">topk</span><span class="o">(</span><span class="mi">15</span><span class="p">,</span><span class="w"> </span><span class="k">sum</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">source_namespace</span><span class="p">,</span><span class="w"> </span><span class="nv">workload</span><span class="o">)</span><span class="w"> </span><span class="o">(</span>
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span><span class="kr">label_replace</span><span class="o">(</span>
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">    </span><span class="kr">rate</span><span class="o">(</span><span class="nv">hubble_dns_queries_total</span><span class="p">{</span><span class="nl">ips_returned</span><span class="o">=</span><span class="p">"</span><span class="s">0</span><span class="p">",</span>
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">      </span><span class="nl">query</span><span class="o">=~</span><span class="p">"</span><span class="s">.+\\..+\\.(svc\\.cluster\\.local|cluster\\.local|&lt;lan-domain&gt;)\\.</span><span class="p">"}[</span><span class="s">1h</span><span class="p">]</span><span class="o">)</span><span class="p">,</span>
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">    </span><span class="p">"</span><span class="s">workload</span><span class="p">",</span><span class="w"> </span><span class="p">"</span><span class="s">$1</span><span class="p">",</span><span class="w"> </span><span class="p">"</span><span class="s">source_pod</span><span class="p">",</span><span class="w"> </span><span class="p">"</span><span class="s">(.+?)(-[a-z0-9]{8,10})?(-[a-z0-9]{5}|-[0-9]+)?$</span><span class="p">"</span><span class="o">)</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="o">)</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mi">3600</span><span class="o">)</span>
+<div class="language-promql highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="k">topk</span><span class="o">(</span><span class="mi">15</span><span class="p">,</span><span class="w"> </span><span class="k">sum</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">source_namespace</span><span class="p">,</span><span class="w"> </span><span class="nv">workload</span><span class="o">)</span><span class="w"> </span><span class="o">(</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="kr">label_replace</span><span class="o">(</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">    </span><span class="kr">rate</span><span class="o">(</span><span class="nv">hubble_dns_queries_total</span><span class="p">{</span><span class="nl">ips_returned</span><span class="o">=</span><span class="p">"</span><span class="s">0</span><span class="p">",</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">      </span><span class="nl">query</span><span class="o">=~</span><span class="p">"</span><span class="s">.+\\..+\\.(svc\\.cluster\\.local|cluster\\.local|&lt;lan-domain&gt;)\\.</span><span class="p">"}[</span><span class="s">1h</span><span class="p">]</span><span class="o">)</span><span class="p">,</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">    </span><span class="p">"</span><span class="s">workload</span><span class="p">",</span><span class="w"> </span><span class="p">"</span><span class="s">$1</span><span class="p">",</span><span class="w"> </span><span class="p">"</span><span class="s">source_pod</span><span class="p">",</span><span class="w"> </span><span class="p">"</span><span class="s">(.+?)(-[a-z0-9]{8,10})?(-[a-z0-9]{5}|-[0-9]+)?$</span><span class="p">"</span><span class="o">)</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="o">)</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mi">3600</span><span class="o">)</span>
 </span></code></pre></div>
 <p>Cluster-wide context:</p>
 <ul>

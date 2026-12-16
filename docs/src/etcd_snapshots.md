@@ -197,7 +197,10 @@ Nothing here needs the Kubernetes API.
    ```
 
    Expect a hash, revision, key count and size, exit 0.
-5. **Restore** follows the standard etcd disaster recovery procedure: stop the
+5. **Restore** with an `etcdutl` on the same minor as the control plane's etcd
+   (`kubectl -n kube-system get pods -l component=etcd -o
+   jsonpath='{.items[0].spec.containers[0].image}'`; the CronJob image is held
+   to that minor). It follows the standard etcd disaster recovery procedure: stop the
    kube-apiserver and etcd static pods on each control-plane node, move aside
    `/var/lib/etcd`, then `etcdutl snapshot restore etcd.db --data-dir
    /var/lib/etcd` (with the member name and `--initial-cluster` flags matching

@@ -341,6 +341,19 @@
       schedule: ["after 2am and before 5am"],
     },
     {
+      // comfyui-mcp is rebuilt (rwlove/containers) for every upstream npm
+      // release, ~4 patch bumps per 12h (v0.52.210 -> 214). The Deployment is
+      // strategy Recreate with 1 replica, so each merge blips the comfyui
+      // tools (dali only) for the pod restart. Batch the patch bumps into one
+      // weekly overnight window; minor/major keep the default schedule, and
+      // automerge behaviour is unchanged (first-party rule in autoMerge.json5).
+      description: "comfyui-mcp: batch patch bumps into one weekly overnight window (Recreate rollout blips the comfyui tools)",
+      matchDatasources: ["docker"],
+      matchPackageNames: ["ghcr.io/rwlove/comfyui-mcp"],
+      matchUpdateTypes: ["patch"],
+      schedule: ["after 2am and before 5am on monday"],
+    },
+    {
       // gluetun is the VPN kill-switch sidecar in every downloads app
       // (#11829). One bump moves all five at once, and its baked relay list
       // must still contain each app's relay with the entry IP pinned in that

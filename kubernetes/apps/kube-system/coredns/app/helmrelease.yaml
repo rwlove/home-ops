@@ -138,9 +138,15 @@ spec:
               policy sequential
             name: forward
             parameters: . 192.168.1.1 192.168.6.66
+          # prefer_positive (CoreDNS >= 1.14.7): during an upstream blip a
+          # cached SERVFAIL/NXDOMAIN can't displace a last-known-good answer
+          # still inside the serve_stale window (1h). Cost: a record deleted
+          # upstream keeps resolving for up to that hour. This block only;
+          # cluster.local stays exact so a deleted Service stops resolving.
           - configBlock: |-
               prefetch 20
               serve_stale
+              serve_stale_policy prefer_positive
             name: cache
           - name: loop
           - name: reload

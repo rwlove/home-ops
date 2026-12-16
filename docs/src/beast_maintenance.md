@@ -100,9 +100,14 @@ rescaled by their operator. Leave them out of the scale-to-zero list.
 
 ### Pods stuck in `PodInitializing` or `ImagePullBackOff` after moving
 
-**Cause:** image pulls through zot hang for a while right after zot itself
-moves. A single-replica workload such as the VPN pod can be down for 10+
-minutes.
+**Cause:** zot did not hold the image. Before 2026-12-16 its retention
+policy deleted every image pulled by digest about a day after caching it
+(see "ZOT re-downloads images it should already hold" in the failure-mode
+runbooks). zot then downloaded the whole image again while cri-o waited,
+and cri-o does not fall back to the upstream registry once zot has served
+the image index. Its start-up scrub also saturated the 1GbE node it moved
+to; scrub is now off. A single-replica workload such as the VPN pod can be
+down for 10+ minutes.
 
 **Do:** on the node the pod landed on, `crictl pull <image>` (ssh by FQDN).
 The pod starts on its next retry.

@@ -44,6 +44,7 @@ CoreDNS answers from three server blocks; the most specific zone wins.
      During an upstream blip, a cached SERVFAIL or NXDOMAIN cannot displace
      the last good answer while that answer is inside the stale window. Block 1
      does not do this, so a deleted Service stops resolving at once.
+     CoreDNS SERVFAIL responses stayed at 0 across the change on 2026-12-16.
 
 ### Removing a LAN DNS record
 
@@ -113,13 +114,54 @@ Instead:
   existing `dnsConfig` and skipping a pod that already sets `ndots`. It
   applies only when an instance pod is (re)created, and `failurePolicy:
   Ignore` means a policy fault admits the pod unmutated. To undo it, delete
-  the binding; existing pods keep their setting until recreated.
+  the binding; existing pods keep their setting until recreated. Confirmed
+  on 82 of 82 instance pods across the CNPG clusters in `databases` on
+  2026-12-16 (after the rollout below).
 - **The extra search-suffix lookups for external names** are answered
   inside the cluster or the LAN, never by the internet.
 - **If you change a host in an app UI to the dotted form**, also change any
   setting keyed on that exact host string. Example: a media library
   manager's Remote Path Mapping must match its download client's host text,
   or imports stall.
+
+## Rolling `ndots:3` onto CNPG instance pods
+
+The admission policy only mutates pods at creation, so existing instance
+pods need recycling once. `kubectl cnpg restart <cluster>` is not reliable
+for this: on one cluster it recycled a single pod and then stopped (the
+Cluster's restart annotation was gone afterwards, probably removed by Flux
+drift correction; tracked separately). Recycle explicitly, one cluster at a
+time:
+
+1. Wait until the cluster is `Cluster in healthy state` with every instance
+   ready.
+2. Delete each replica pod lacking `ndots:3`, one at a time, waiting for
+   healthy and all-ready between deletes.
+3. `kubectl cnpg promote <cluster> <updated-replica>`, wait for healthy.
+4. Delete the old primary pod and wait for healthy.
+5. Gate before moving on: every instance pod has `ndots:3`, `Working WAL
+   archiving: OK` and `WALs waiting to be archived: 0` in `kubectl cnpg
+   status`, and replicas show `streaming`. Stop at the first cluster that
+   fails a gate.
+
+Do a low-value multi-instance cluster first, and the clusters behind
+user-facing apps last (only if they have two or more instances, so it is a
+switchover rather than an outage). A pod delete is safe: the operator
+recreates the pod on its existing volumes.
+
+Measure it with the garage-suffix misses, not the raw `ips_returned="0"`
+count. Every instance pod also shows about 120 per hour of empty answers
+for its own valid `-rw` service name, which `ndots` does not change:
+
+```promql
+sum(rate(hubble_dns_queries_total{source_namespace="databases",
+  source_pod=~"postgres-.*-[0-9]+",ips_returned="0",
+  query=~"garage\\.storage\\.svc\\.cluster\\.local\\..+"}[1h])) * 3600
+```
+
+Baseline before the rollout: about 3,358 per hour (28 primaries archiving
+to the object store, each retrying the name through the search path). Final
+1h number after the rollout: TBD (#177).
 
 ## Finding which workloads cause extra lookups
 

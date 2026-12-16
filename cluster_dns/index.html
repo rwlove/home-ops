@@ -1819,6 +1819,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#rolling-ndots3-onto-cnpg-instance-pods" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rolling ndots:3 onto CNPG instance pods
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#finding-which-workloads-cause-extra-lookups" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2862,6 +2873,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#rolling-ndots3-onto-cnpg-instance-pods" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rolling ndots:3 onto CNPG instance pods
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#finding-which-workloads-cause-extra-lookups" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2955,7 +2977,8 @@ bare LAN hostnames through it.</p>
      <code>serve_stale</code> (1h default) with <code>serve_stale_policy prefer_positive</code>.
      During an upstream blip, a cached SERVFAIL or NXDOMAIN cannot displace
      the last good answer while that answer is inside the stale window. Block 1
-     does not do this, so a deleted Service stops resolving at once.</li>
+     does not do this, so a deleted Service stops resolving at once.
+     CoreDNS SERVFAIL responses stayed at 0 across the change on 2026-12-16.</li>
 </ol>
 <h3 id="removing-a-lan-dns-record">Removing a LAN DNS record<a class="headerlink" href="#removing-a-lan-dns-record" title="Permanent link">&para;</a></h3>
 <p>Because of <code>prefer_positive</code>, a record removed upstream can keep resolving
@@ -3017,7 +3040,9 @@ the internet <em>before</em> the cluster, and a registered internet name would w
   existing <code>dnsConfig</code> and skipping a pod that already sets <code>ndots</code>. It
   applies only when an instance pod is (re)created, and <code>failurePolicy:
   Ignore</code> means a policy fault admits the pod unmutated. To undo it, delete
-  the binding; existing pods keep their setting until recreated.</li>
+  the binding; existing pods keep their setting until recreated. Confirmed
+  on 82 of 82 instance pods across the CNPG clusters in <code>databases</code> on
+  2026-12-16 (after the rollout below).</li>
 <li><strong>The extra search-suffix lookups for external names</strong> are answered
   inside the cluster or the LAN, never by the internet.</li>
 <li><strong>If you change a host in an app UI to the dotted form</strong>, also change any
@@ -3025,17 +3050,50 @@ the internet <em>before</em> the cluster, and a registered internet name would w
   manager's Remote Path Mapping must match its download client's host text,
   or imports stall.</li>
 </ul>
+<h2 id="rolling-ndots3-onto-cnpg-instance-pods">Rolling <code>ndots:3</code> onto CNPG instance pods<a class="headerlink" href="#rolling-ndots3-onto-cnpg-instance-pods" title="Permanent link">&para;</a></h2>
+<p>The admission policy only mutates pods at creation, so existing instance
+pods need recycling once. <code>kubectl cnpg restart &lt;cluster&gt;</code> is not reliable
+for this: on one cluster it recycled a single pod and then stopped (the
+Cluster's restart annotation was gone afterwards, probably removed by Flux
+drift correction; tracked separately). Recycle explicitly, one cluster at a
+time:</p>
+<ol>
+<li>Wait until the cluster is <code>Cluster in healthy state</code> with every instance
+   ready.</li>
+<li>Delete each replica pod lacking <code>ndots:3</code>, one at a time, waiting for
+   healthy and all-ready between deletes.</li>
+<li><code>kubectl cnpg promote &lt;cluster&gt; &lt;updated-replica&gt;</code>, wait for healthy.</li>
+<li>Delete the old primary pod and wait for healthy.</li>
+<li>Gate before moving on: every instance pod has <code>ndots:3</code>, <code>Working WAL
+   archiving: OK</code> and <code>WALs waiting to be archived: 0</code> in <code>kubectl cnpg
+   status</code>, and replicas show <code>streaming</code>. Stop at the first cluster that
+   fails a gate.</li>
+</ol>
+<p>Do a low-value multi-instance cluster first, and the clusters behind
+user-facing apps last (only if they have two or more instances, so it is a
+switchover rather than an outage). A pod delete is safe: the operator
+recreates the pod on its existing volumes.</p>
+<p>Measure it with the garage-suffix misses, not the raw <code>ips_returned="0"</code>
+count. Every instance pod also shows about 120 per hour of empty answers
+for its own valid <code>-rw</code> service name, which <code>ndots</code> does not change:</p>
+<div class="language-promql highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="k">sum</span><span class="o">(</span><span class="kr">rate</span><span class="o">(</span><span class="nv">hubble_dns_queries_total</span><span class="p">{</span><span class="nl">source_namespace</span><span class="o">=</span><span class="p">"</span><span class="s">databases</span><span class="p">",</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="nl">source_pod</span><span class="o">=~</span><span class="p">"</span><span class="s">postgres-.*-[0-9]+</span><span class="p">",</span><span class="nl">ips_returned</span><span class="o">=</span><span class="p">"</span><span class="s">0</span><span class="p">",</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span><span class="nl">query</span><span class="o">=~</span><span class="p">"</span><span class="s">garage\\.storage\\.svc\\.cluster\\.local\\..+</span><span class="p">"}[</span><span class="s">1h</span><span class="p">]</span><span class="o">))</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mi">3600</span>
+</span></code></pre></div>
+<p>Baseline before the rollout: about 3,358 per hour (28 primaries archiving
+to the object store, each retrying the name through the search path). Final
+1h number after the rollout: TBD (#177).</p>
 <h2 id="finding-which-workloads-cause-extra-lookups">Finding which workloads cause extra lookups<a class="headerlink" href="#finding-which-workloads-cause-extra-lookups" title="Permanent link">&para;</a></h2>
 <p><code>hubble_dns_queries_total</code> (Cilium Hubble metrics) carries the query name,
 <code>source_namespace</code>, <code>source_pod</code> and <code>ips_returned</code>. It covers A queries
 from pods whose traffic passes through the Cilium DNS proxy. A search-suffix
 miss is a query that returned no IPs and ends in a search suffix:</p>
-<div class="language-promql highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="k">topk</span><span class="o">(</span><span class="mi">15</span><span class="p">,</span><span class="w"> </span><span class="k">sum</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">source_namespace</span><span class="p">,</span><span class="w"> </span><span class="nv">workload</span><span class="o">)</span><span class="w"> </span><span class="o">(</span>
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="kr">label_replace</span><span class="o">(</span>
-</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">    </span><span class="kr">rate</span><span class="o">(</span><span class="nv">hubble_dns_queries_total</span><span class="p">{</span><span class="nl">ips_returned</span><span class="o">=</span><span class="p">"</span><span class="s">0</span><span class="p">",</span>
-</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">      </span><span class="nl">query</span><span class="o">=~</span><span class="p">"</span><span class="s">.+\\..+\\.(svc\\.cluster\\.local|cluster\\.local|&lt;lan-domain&gt;)\\.</span><span class="p">"}[</span><span class="s">1h</span><span class="p">]</span><span class="o">)</span><span class="p">,</span>
-</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">    </span><span class="p">"</span><span class="s">workload</span><span class="p">",</span><span class="w"> </span><span class="p">"</span><span class="s">$1</span><span class="p">",</span><span class="w"> </span><span class="p">"</span><span class="s">source_pod</span><span class="p">",</span><span class="w"> </span><span class="p">"</span><span class="s">(.+?)(-[a-z0-9]{8,10})?(-[a-z0-9]{5}|-[0-9]+)?$</span><span class="p">"</span><span class="o">)</span>
-</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="o">)</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mi">3600</span><span class="o">)</span>
+<div class="language-promql highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="k">topk</span><span class="o">(</span><span class="mi">15</span><span class="p">,</span><span class="w"> </span><span class="k">sum</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">source_namespace</span><span class="p">,</span><span class="w"> </span><span class="nv">workload</span><span class="o">)</span><span class="w"> </span><span class="o">(</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span><span class="kr">label_replace</span><span class="o">(</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">    </span><span class="kr">rate</span><span class="o">(</span><span class="nv">hubble_dns_queries_total</span><span class="p">{</span><span class="nl">ips_returned</span><span class="o">=</span><span class="p">"</span><span class="s">0</span><span class="p">",</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">      </span><span class="nl">query</span><span class="o">=~</span><span class="p">"</span><span class="s">.+\\..+\\.(svc\\.cluster\\.local|cluster\\.local|&lt;lan-domain&gt;)\\.</span><span class="p">"}[</span><span class="s">1h</span><span class="p">]</span><span class="o">)</span><span class="p">,</span>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">    </span><span class="p">"</span><span class="s">workload</span><span class="p">",</span><span class="w"> </span><span class="p">"</span><span class="s">$1</span><span class="p">",</span><span class="w"> </span><span class="p">"</span><span class="s">source_pod</span><span class="p">",</span><span class="w"> </span><span class="p">"</span><span class="s">(.+?)(-[a-z0-9]{8,10})?(-[a-z0-9]{5}|-[0-9]+)?$</span><span class="p">"</span><span class="o">)</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="o">)</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mi">3600</span><span class="o">)</span>
 </span></code></pre></div>
 <p>Cluster-wide context:</p>
 <ul>

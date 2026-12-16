@@ -3333,9 +3333,23 @@ still emails on the next run.</p>
 namespace is new to the probe, add a <code>config-&lt;namespace&gt;</code> pod-list Role and
 its Flux Kustomization in <code>mcp-conformance/ks.yaml</code>. The unit test
 <code>UpstreamManifest</code> fails until both exist.</p>
+<p><strong>Every backend: the previous-run gate.</strong> A failing canary emails only if
+the same backend also failed on the previous run (15 minutes earlier). That
+covers any backend, with nothing to configure: an app that restarts in place,
+a pod rescheduled to another node, or a slow cold start. The <code>upstream</code> hold
+can't see an in-place restart, because the pod keeps its age. On 2026-12-16
+Home Assistant restarted itself at 12:59 ET. The 13:00 canary caught its MCP
+component still loading and sent an email, then passed two minutes later.
+The first failing run logs <code>HELD &lt;backend&gt; ... first failing run</code>. The
+failing set lives in the <code>mcp-system/mcp-conformance-state</code> ConfigMap. Flux
+creates it once and the probe owns its data. If the probe can't read the
+ConfigMap, it emails straight away, the same as before the gate existed.
+Deleting the ConfigMap only resets the gate. The cost is that a real outage
+emails about 15 minutes later.</p>
 <p><strong>How to confirm.</strong></p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>mcp-system<span class="w"> </span>logs<span class="w"> </span>job/&lt;latest-mcp-conformance-job&gt;<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>HELD
 </span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>&lt;namespace&gt;<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>&lt;selector&gt;<span class="w">   </span><span class="c1"># pod age vs the email time</span>
+</span><span id="__span-13-3"><a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>mcp-system<span class="w"> </span>get<span class="w"> </span>configmap<span class="w"> </span>mcp-conformance-state<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.check-b\.json}'</span>
 </span></code></pre></div>
 <h2 id="stalled-helmrelease-with-missingrollbacktarget">Stalled HelmRelease with <code>MissingRollbackTarget</code><a class="headerlink" href="#stalled-helmrelease-with-missingrollbacktarget" title="Permanent link">&para;</a></h2>
 <p><strong>Symptom.</strong> A HelmRelease shows <code>Ready=False</code> with condition

@@ -267,6 +267,34 @@ kubectl -n longhorn-system get pods -l longhorn.io/component=instance-manager \
   -o custom-columns=NODE:.spec.nodeName,CPU:.spec.containers[0].resources.requests.cpu
 ```
 
+### After an engine upgrade: retire the old instance managers
+
+A Longhorn bump that ships a new engine image is not done when every
+engine reports the new image. A live engine upgrade swaps the binary, but
+the engine **process** stays in the old instance manager until its volume
+detaches. The old instance manager survives indefinitely, and its PDB can
+block a node drain. After every upgrade, check that no instance manager on an
+old image still hosts engines:
+
+```sh
+# Instance managers by image, with their engine count (expect one image)
+kubectl -n longhorn-system get instancemanagers.longhorn.io -o json \
+  | jq -r '.items[] | "\(.spec.nodeID) \(.spec.image) engines=\(.status.instanceEngines|length)"'
+# Which volumes' engines live in a given instance manager
+kubectl -n longhorn-system get engines.longhorn.io -o json \
+  | jq -r '.items[] | select(.status.instanceManagerName=="<im-name>") | .spec.volumeName'
+```
+
+To move a volume, restart its workload so the volume detaches and
+reattaches into the current instance manager. A rollout restart is not
+enough if the new pod comes back on the **same node**, which always happens
+for a node-pinned workload (e.g. `zwave-js-ui` and its USB stick). The
+VolumeAttachment is per node, so the volume never detaches. Instead, scale
+the workload to 0, wait for
+`kubectl -n longhorn-system get volumes.longhorn.io <vol> -o jsonpath='{.status.state}'`
+to read `detached`, then scale it back. Once the old instance manager hosts
+nothing, Longhorn removes it within seconds.
+
 ### Capacity
 
 ```bash

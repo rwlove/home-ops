@@ -39,6 +39,23 @@ CoreDNS answers from three server blocks; the most specific zone wins.
      is down, external lookups keep working but LAN names and LAN reverse
      lookups fail. CoreDNS fails over on connection errors and failed health
      checks, not on a SERVFAIL from a gateway that is still reachable.
+   - **Stale positive answers win over cached failures.** The cache runs
+     `serve_stale` (1h default) with `serve_stale_policy prefer_positive`.
+     During an upstream blip, a cached SERVFAIL or NXDOMAIN cannot displace
+     the last good answer while that answer is inside the stale window. Block 1
+     does not do this, so a deleted Service stops resolving at once.
+
+### Removing a LAN DNS record
+
+Because of `prefer_positive`, a record removed upstream can keep resolving
+inside the cluster for up to its TTL plus 1h. The stale window starts when the
+TTL expires. Don't count a removal as verified from inside the cluster until
+that window has passed. To flush it now, restart CoreDNS: the cache plugin
+has no per-name purge.
+
+```sh
+kubectl -n kube-system rollout restart deploy/coredns
+```
 
 ## Where CoreDNS runs
 

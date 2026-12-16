@@ -20,7 +20,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/nodes.sh"
 # kube-vip static-pod params — keep in sync with init/kube-vip.sh, which is the
 # standalone generator used by promote_worker_to_control_plane.md.
 VIP="192.168.6.1"
-VIP_INTERFACE="enp0s31f6"
+VIP_INTERFACE="enp1s0"
 # renovate: datasource=docker depName=ghcr.io/kube-vip/kube-vip
 KUBE_VIP_VERSION="v1.3.2"
 

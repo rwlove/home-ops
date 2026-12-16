@@ -251,7 +251,7 @@ kube-vip moves the VIP to a survivor within ~17 s if master1 held it.
    copy the specific files — don't blindly overwrite `/etc`):
    - `etc/NetworkManager/system-connections/vlan-*.nmconnection` →
      `/etc/NetworkManager/system-connections/` (mode 600), then
-     `nmcli con reload && nmcli con up vlan-enp0s31f6.20 && nmcli con up vlan-enp0s31f6.40`
+     `nmcli con reload && nmcli con up vlan-enp1s0.20 && nmcli con up vlan-enp1s0.40`
    - `etc/yum.repos.d/isv_cri-o_stable_v1.36.repo`, `kubernetes-1.36.repo`
    - `etc/containers/registries.conf` + `registries.conf.d/`,
      `etc/crio/crio.conf.d/10-crio.conf`

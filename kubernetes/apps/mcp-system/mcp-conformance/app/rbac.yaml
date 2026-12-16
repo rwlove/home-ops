@@ -89,3 +89,32 @@ subjects:
   - kind: ServiceAccount
     name: mcp-conformance
     namespace: mcp-system
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/role-rbac-v1.json
+#
+# Previous-run gate (2026-12-16): read and patch ONE ConfigMap, the probe's
+# own state (./configmap-state.yaml). resourceNames-scoped; no create, no
+# other ConfigMaps, no secrets.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mcp-conformance-state
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["mcp-conformance-state"]
+    verbs: ["get", "patch"]
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/rolebinding-rbac-v1.json
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mcp-conformance-state
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mcp-conformance-state
+subjects:
+  - kind: ServiceAccount
+    name: mcp-conformance
+    namespace: mcp-system

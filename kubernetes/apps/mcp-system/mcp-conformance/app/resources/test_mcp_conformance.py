@@ -656,6 +656,96 @@ class HoldRollingUpstreams(unittest.TestCase):
         self.assertEqual(list(failures), ["grocy-tools"])
 
 
+def _state_cm(state):
+    return {"data": {m.STATE_KEY: json.dumps(state)}}
+
+
+class PreviousRunGate(unittest.TestCase):
+    """2026-12-16: Home Assistant restarted itself at 12:59:49 ET (17:59:49Z) inside
+    an hours-old pod; the 18:00Z canary failed twice 5s apart while ha_mcp_tools was
+    still loading and emailed. It passed two minutes later."""
+
+    NOW = _ts("2026-12-16T18:00:30Z")
+
+    def _failures(self):
+        return {
+            "ha-tools": {"tool": "ha_list_floors_areas", "consumers": ["laptop"], "errors": ["not registered"]},
+            "grocy-tools": {"tool": "grocy_get_chores", "consumers": ["kagent"], "errors": ["503"]},
+        }
+
+    def _load(self, cm=None, error=None):
+        with mock.patch.object(m, "k8s_get", side_effect=error, return_value=cm), \
+                mock.patch.object(m, "log") as log:
+            return m.load_previous_failures(self.NOW), log
+
+    def test_previous_run_failures_are_loaded(self):
+        prev, _ = self._load(_state_cm({"run": self.NOW - 900, "failing": ["grocy-tools"]}))
+        self.assertEqual(prev, ({"grocy-tools"}, self.NOW - 900))
+
+    def test_stale_previous_run_does_not_count(self):
+        prev, _ = self._load(_state_cm({"run": self.NOW - m.STATE_MAX_AGE_S - 1, "failing": ["grocy-tools"]}))
+        self.assertEqual(prev, (set(), None))
+
+    def test_empty_configmap_is_no_previous_run(self):
+        prev, _ = self._load({"metadata": {"name": m.STATE_CONFIGMAP}})
+        self.assertEqual(prev, (set(), None))
+
+    def test_unreadable_state_disables_the_gate(self):
+        prev, log = self._load(error=PermissionError("403"))
+        self.assertIsNone(prev)
+        self.assertIn("without the gate", log.call_args[0][0])
+
+    def test_first_failure_is_held_sustained_one_reports(self):
+        failures = self._failures()
+        with mock.patch.object(m, "log") as log:
+            m.hold_first_failures(failures, ({"grocy-tools"}, self.NOW - 900))
+        self.assertEqual(list(failures), ["grocy-tools"])
+        self.assertEqual(failures["grocy-tools"]["previous_run"], self.NOW - 900)
+        self.assertIn("HELD ha", log.call_args[0][0])
+
+    def test_no_previous_run_holds_everything(self):
+        failures = self._failures()
+        with mock.patch.object(m, "log"):
+            m.hold_first_failures(failures, (set(), None))
+        self.assertEqual(failures, {})
+
+    def test_unreadable_state_reports_everything(self):
+        failures = self._failures()
+        m.hold_first_failures(failures, None)
+        self.assertEqual(sorted(failures), ["grocy-tools", "ha-tools"])
+
+    def test_save_writes_sorted_failing_set(self):
+        with mock.patch.object(m, "k8s_merge_patch") as patch:
+            m.save_failures({"ha-tools": {}, "grocy-tools": {}}, self.NOW)
+        path, body = patch.call_args[0]
+        self.assertTrue(path.endswith("/namespaces/mcp-system/configmaps/mcp-conformance-state"))
+        self.assertEqual(json.loads(body["data"][m.STATE_KEY]),
+                         {"run": int(self.NOW), "failing": ["grocy-tools", "ha-tools"]})
+
+    def test_save_error_is_logged_not_raised(self):
+        with mock.patch.object(m, "k8s_merge_patch", side_effect=PermissionError("403")), \
+                mock.patch.object(m, "log") as log:
+            m.save_failures({"ha-tools": {}}, self.NOW)
+        self.assertIn("could not save", log.call_args[0][0])
+
+    def test_email_says_it_also_failed_last_run(self):
+        f = self._failures()["grocy-tools"]
+        f["previous_run"] = self.NOW - 900
+        with mock.patch.object(m, "backend_health", return_value=None):
+            body = m.render_call_failures({"grocy-tools": f}, now=self.NOW)[0]
+        self.assertIn("failed twice, 5s apart, and also failed on the previous run 15 min earlier", body)
+
+    def test_state_rbac_and_configmap_are_wired(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "rbac.yaml")) as f:
+            rbac = f.read()
+        with open(os.path.join(here, "..", "configmap-state.yaml")) as f:
+            cm = f.read()
+        self.assertIn('resourceNames: ["%s"]' % m.STATE_CONFIGMAP, rbac)
+        self.assertIn("name: %s" % m.STATE_CONFIGMAP, cm)
+        self.assertIn("kustomize.toolkit.fluxcd.io/ssa: IfNotPresent", cm)
+
+
 class UpstreamManifest(unittest.TestCase):
     def test_every_upstream_namespace_has_pod_list_rbac(self):
         root = os.path.join(os.path.dirname(__file__), "..", "..")

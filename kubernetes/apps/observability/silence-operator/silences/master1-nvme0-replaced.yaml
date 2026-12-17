@@ -1,0 +1,22 @@
+---
+# yaml-language-server: $schema=https://k8s-schemas.home-operations.com/observability.giantswarm.io/silence_v1alpha2.json
+#
+# SmartDeviceDisappeared keeps firing for 3 days after a disk is removed,
+# because the rule reads last_over_time(smartctl_device[3d]). master1's
+# nvme0 was replaced on purpose: the old 1TB drive was last scraped
+# 2026-12-15 16:44 UTC, so the alert would stop by itself at 2026-12-18
+# 16:44 UTC. This silence covers only that drive's serial, so it can't hide
+# the new drive or any other disk, and it ends shortly after.
+#
+# Delete this file once endsAt has passed.
+apiVersion: observability.giantswarm.io/v1alpha2
+kind: Silence
+metadata:
+  name: master1-nvme0-replaced
+spec:
+  endsAt: "2026-12-18T18:00:00Z"
+  matchers:
+    - name: alertname
+      value: SmartDeviceDisappeared
+    - name: serial_number
+      value: "110101000500"

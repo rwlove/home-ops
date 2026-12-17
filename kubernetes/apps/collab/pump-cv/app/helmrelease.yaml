@@ -306,3 +306,20 @@ spec:
                     protocol: TCP
           # Intra-ns pump-api:8851 (PUMP_API_BASE_URL) is covered by baseline
           # allow-intra-namespace.
+
+  # TODO: move to controllers.pump-cv.pod.securityContext once the app-template
+  # values schema accepts seLinuxChangePolicy (5.4.0 rejects it).
+  # /clips is CephFS RWX shared by pump and pump-cv, and the CephFS CSI
+  # driver opts in to SELinuxMount. Keep recursive relabeling so the two
+  # pods cannot collide on a mount context if they share a node once
+  # SELinuxMount is on by default (k8s 1.37). Inert on 1.36. See #14756.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: Deployment
+              name: pump-cv
+            patch: |
+              - op: add
+                path: /spec/template/spec/securityContext/seLinuxChangePolicy
+                value: Recursive

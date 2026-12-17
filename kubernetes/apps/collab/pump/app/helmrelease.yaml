@@ -384,3 +384,20 @@ spec:
               - ports:
                   - port: "8080"
                     protocol: TCP
+
+  # TODO: move to controllers.pump.pod.securityContext once the app-template
+  # values schema accepts seLinuxChangePolicy (5.4.0 rejects it).
+  # /clips is CephFS RWX shared by pump and pump-cv, and the CephFS CSI
+  # driver opts in to SELinuxMount. Keep recursive relabeling so the two
+  # pods cannot collide on a mount context if they share a node once
+  # SELinuxMount is on by default (k8s 1.37). Inert on 1.36. See #14756.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: StatefulSet
+              name: pump
+            patch: |
+              - op: add
+                path: /spec/template/spec/securityContext/seLinuxChangePolicy
+                value: Recursive

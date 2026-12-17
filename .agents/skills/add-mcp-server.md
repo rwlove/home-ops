@@ -283,9 +283,11 @@ Add both ks.yaml entries (the app and the registration) to
 The default pattern above assumes a dedicated MCP-server Deployment **in
 mcp-system** whose bjw-s `route:` points at its own same-namespace
 Service. Some backends instead serve their MCP endpoint from another
-namespace — e.g. `music-assistant`, where the app's FastMCP plugin mounts
-`/mcp` straight onto MA's own webserver in `media`. There is no container
-in mcp-system; you register the existing Service.
+namespace and that is registered without a dedicated server container, by
+pointing at the app's existing Service. (music-assistant used to be this
+shape; since MA's builtin MCP server requires a token on every request it
+now sits behind a token-injecting nginx front in mcp-system, the
+windmill-mcp pattern — see Auth below.)
 
 This is the **only** shape that needs the two things below. In-namespace
 backends get them for free from `allow-intra-namespace`.
@@ -338,5 +340,11 @@ The gateway forwards a broker Bearer and the fleet strips it at the
 HTTPRoute (`RequestHeaderModifier` remove `Authorization`). If the backend
 enforces its own auth, either disable it (rely on the CNP + the fact the
 mount is only reachable by the two gateway pods) or inject a real token —
-do **not** put a token literal in the HTTPRoute. music-assistant runs the
-FastMCP plugin with `require_auth: false`.
+do **not** put a token literal in the HTTPRoute. The MCPServerRegistration
+`credentialRef` is **not** a substitute: it covers broker discovery only
+and is never applied to client `tools/call`. Inject the token with an
+nginx front (`windmill-mcp`, `music-assistant-mcp`): ExternalSecret →
+env → envsubst template → `proxy_set_header Authorization`. For a
+backend in another namespace the front is a same-namespace Service, so
+the HTTPRoute backendRef needs no ReferenceGrant and only the front needs
+an egress CNP plus an ingress rule in the backend's own policy.

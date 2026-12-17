@@ -32,7 +32,6 @@ ALLOWLIST=(
   homebox-tools
   litellm-tools           # same mcp-openapi-proxy image as tim/vikunja; 14-day flat-memory check pending (added 2026-12-12)
   lloyd-tools
-  music-assistant-tools   # upstream server
   omada-tools             # upstream leak, accepted
   tim-tools
   vikunja-tools

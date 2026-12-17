@@ -16,8 +16,8 @@ _Production-grade Kubernetes for a household._
 
 <br/>
 
-![apps](https://img.shields.io/badge/apps-231-blue?style=for-the-badge)
-![helmreleases](https://img.shields.io/badge/HelmReleases-219-326CE5?style=for-the-badge&logo=helm&logoColor=white)
+![apps](https://img.shields.io/badge/apps-230-blue?style=for-the-badge)
+![helmreleases](https://img.shields.io/badge/HelmReleases-218-326CE5?style=for-the-badge&logo=helm&logoColor=white)
 ![nodes](https://img.shields.io/badge/k8s_nodes-11-326CE5?style=for-the-badge&logo=kubernetes&logoColor=white)
 ![cnpg](https://img.shields.io/badge/Postgres_clusters-28-336791?style=for-the-badge&logo=postgresql&logoColor=white)
 ![secrets](https://img.shields.io/badge/secrets-83-0572EC?style=for-the-badge&logo=1password&logoColor=white)
@@ -168,7 +168,7 @@ Worker nodes attach to **iot** and **sec** VLANs via Multus for direct camera an
 | **Music Assistant** + **Gonic** | Multi-room music control + Subsonic API |
 | **RomM** | Retro game library (~10k ROMs) |
 | **Beets** | Music library tagging |
-| **mediacorrector / videodupfinder / medialyze** | Custom video tooling |
+| **mediacorrector / videodupfinder** | Custom video tooling |
 | **Theme Park** | Consistent UI theming across apps |
 
 </details>

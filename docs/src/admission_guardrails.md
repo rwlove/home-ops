@@ -5,10 +5,14 @@ guard the changes that would widen the cluster's attack surface. They live in
 `kubernetes/flux/meta/vap-*.yaml`, delivered by `cluster-config` alongside the
 [Pod Security default](pod_security_default.md) policy.
 
-**Status (2026-12-13).** `restrict-cluster-admin-bindings`,
+**Status (2026-12-17).** `restrict-cluster-admin-bindings`,
 `restrict-external-gateway-routes` and `restrict-loadbalancer-services` are
-`validationActions: [Deny, Audit]`: a violating request is rejected and
-recorded in the API server audit log. `restrict-privileged-workloads` is still
+`validationActions: [Deny, Audit]` since 2026-12-17 (#17147): a violating
+request is rejected and recorded in the API server audit log. The flip went in
+after a Warn+Audit soak (2026-12-10 to 12-17, including the 12-16 node drains)
+with zero violations. A server-side dry-run of one deliberate violation per
+policy was denied. A Flux-applied violation shows up as a failed
+Kustomization apply naming the policy. `restrict-privileged-workloads` is still
 `[Warn, Audit]` (nothing rejected; see [Flipping to Deny](#flipping-to-deny)),
 flipped last because it sees the most pod churn.
 

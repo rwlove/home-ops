@@ -717,10 +717,16 @@ def prefix_presence_findings(vanished):
             cause = unhealthy_cause(name, health)
             look = health["look"]
         else:
-            cause = ("the gateway dropped the registration during discovery -- known cause is a "
-                     "single-entry supportedProtocolVersions on the MCPServerRegistration "
+            cause = ("the gateway dropped the registration during discovery, and the broker log "
+                     "says why. Known causes: the backend refused the broker's initialize "
+                     "(Unauthorized: a missing or expired credential, or an app upgrade that "
+                     "changed its MCP endpoint, home-ops#17320), or a single-entry "
+                     "supportedProtocolVersions on the MCPServerRegistration "
                      "(home-ops#15975/#16001).")
-            look = "kubectl -n mcp-system get mcpserverregistration %s -o yaml" % b["registration"]
+            look = ("kubectl -n mcp-system logs deploy/mcp-gateway --since=1h | "
+                    "grep 'upstream connection failure' | grep %s; "
+                    "kubectl -n mcp-system get mcpserverregistration %s -o yaml"
+                    % (b["registration"], b["registration"]))
         findings.append(
             "%s TOOLS HAVE DISAPPEARED\n"
             "  What's broken: none of the %s tools (%s*) show up in the gateway's tool list, "

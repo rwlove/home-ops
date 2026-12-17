@@ -18,7 +18,9 @@ waiting:
      an item naming HA entities is answered from live HA state first
      (ha_verify.recheck_verdict). An item that names
      a Prometheus alert (`<namespace>/<AlertName>`, or an alert name anywhere in
-     its description) is answered from live ALERTS (item_verdict); only the
+     its description) is answered from live ALERTS (item_verdict), with
+     instances Alertmanager silences or inhibits counted as acknowledged
+     (ALERTMANAGER_URL; a "silenced" verdict is not mailed); only the
      rest go back to the agent (fresh session): `[key] STILL PRESENT` / `[key] CLEARED`. An LLM re-diagnosis of a
      named alert read broad logs and overflowed the model's context
      (2026-12-06), so the deterministic path comes first.
@@ -234,12 +236,21 @@ def alert_ref(item):
     return None
 
 
-def alert_verdict(ref, query):
+def alert_verdict(ref, query, live=None):
     """Answer a named alert from live ALERTS. `query(expr)` returns a list of
     (labels, value). "present" / "cleared", or None when this can't tell (not
     an alert Prometheus has seen recently, or the named instance isn't
     identifiable among the firing series), so the caller re-asks the agent.
-    A None namespace matches the alert in any namespace."""
+    A None namespace matches the alert in any namespace.
+
+    ALERTS never reflects Alertmanager silences or inhibitions, so a firing
+    alert Rob already silenced came back "present" and was mailed (2026-12-17:
+    a deliberately removed disk, three active silences, two triage mails).
+    `live(name)`, when given, returns the label sets of that alert's instances
+    Alertmanager does NOT suppress, or None when Alertmanager couldn't be
+    asked. If every firing instance in scope is suppressed the verdict is
+    "silenced" (not mailed). None from `live` keeps the ALERTS-only verdict:
+    a broken lookup mails, it never hides."""
     ns, name, suffix = ref
     sel = 'alertname="%s"' % name   # callers limit name to [A-Za-z0-9]
     if not query("count(max_over_time(ALERTS{%s}[6h]))" % sel):
@@ -248,9 +259,18 @@ def alert_verdict(ref, query):
               if ns is None or m.get("namespace") in (None, ns)]
     if not firing:
         return "cleared"   # resolved or back to pending
-    if suffix and not any(suffix.lower() in str(v).lower()
-                          for m in firing for v in m.values()):
+
+    def named(rows):
+        return [m for m in rows if not suffix or any(
+            suffix.lower() in str(v).lower() for v in m.values())]
+
+    if not named(firing):
         return None
+    unsuppressed = live(name) if live else None
+    if unsuppressed is not None and not named(
+            [m for m in unsuppressed
+             if ns is None or m.get("namespace") in (None, ns)]):
+        return "silenced"
     return "present"
 
 
@@ -330,26 +350,30 @@ _KEY_NS = re.compile(r"^([a-z0-9][a-z0-9-]{0,62})/")
 MAX_ALERT_WORDS = 4
 
 
-def item_verdict(item, query):
+def item_verdict(item, query, live=None):
     """Verdict for one RECHECK item from live ALERTS, or None (ask the agent).
 
     An item that names `<namespace>/<AlertName>` is answered by alert_verdict.
     Otherwise every alert-like word in the description is tried, scoped to the
     key's namespace when it has one. Words Prometheus has not seen as an alert
-    are ignored. If any of the remaining alerts is firing the item is
-    "present", if all have cleared it is "cleared", and with none left it's
-    None."""
+    are ignored. If any of the remaining alerts is firing (and not suppressed
+    in Alertmanager, see alert_verdict's `live`) the item is "present". If
+    none is, it is "cleared" when any of them cleared, else "silenced". With
+    none left it's None."""
     ref = alert_ref(item)
     if ref:
-        return alert_verdict(ref, query)
+        return alert_verdict(ref, query, live)
     m = _KEY_NS.match(item.get("key", ""))
     ns = m.group(1) if m else None
     names = []
     for w in _ALERT_WORD.findall(item.get("desc", "")):
         if w not in names:
             names.append(w)
-    verdicts = [v for v in (alert_verdict((ns, w, None), query)
+    verdicts = [v for v in (alert_verdict((ns, w, None), query, live)
                             for w in names[:MAX_ALERT_WORDS]) if v]
     if not verdicts:
         return None
-    return "present" if "present" in verdicts else "cleared"
+    for v in ("present", "cleared"):
+        if v in verdicts:
+            return v
+    return "silenced"

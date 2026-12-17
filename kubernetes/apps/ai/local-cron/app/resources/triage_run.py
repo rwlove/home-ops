@@ -67,6 +67,7 @@ import os
 import re
 import sys
 import time
+import urllib.parse
 import urllib.request
 
 import a2a_client
@@ -553,6 +554,39 @@ def _prom_query():
     return lambda expr: observability_verify._query(url, expr)
 
 
+def _alertmanager_active(url, name, timeout=10):
+    """Label sets of `name`'s instances Alertmanager does not suppress (neither
+    silenced nor inhibited). Raises on any transport or shape error."""
+    params = urllib.parse.urlencode({
+        "active": "true", "silenced": "false", "inhibited": "false",
+        "filter": 'alertname="%s"' % name})
+    with urllib.request.urlopen(url + "/api/v2/alerts?" + params,
+                                timeout=timeout) as r:
+        data = json.loads(r.read().decode("utf-8", "replace"))
+    if not isinstance(data, list):
+        raise ValueError("alertmanager returned %s" % type(data).__name__)
+    return [a.get("labels") or {} for a in data
+            if (a.get("status") or {}).get("state") != "suppressed"]
+
+
+def _alertmanager_live():
+    """Suppression lookup for the recheck (recheck.alert_verdict's `live`), or
+    None without ALERTMANAGER_URL. A failed lookup logs and returns None for
+    that alert, so its verdict falls back to ALERTS alone and still mails."""
+    url = os.environ.get("ALERTMANAGER_URL", "").rstrip("/")
+    if not url:
+        return None
+
+    def live(name):
+        try:
+            return _alertmanager_active(url, name)
+        except Exception as e:  # noqa: BLE001 -- fail open, never hide
+            log("recheck: alertmanager query failed (%s) — silences not "
+                "applied" % type(e).__name__)
+            return None
+    return live
+
+
 def _ha_verdict(item, since):
     if since is None or os.environ.get("HA_VERIFY") != "true":
         return None
@@ -619,7 +653,8 @@ def run_recheck(items, delay, per_call, since=None):
     if history is None:
         log("recheck: history unavailable — recurrence not counted this run")
 
-    counts = {"cleared": 0, "present": 0, "recurring": 0, "inconclusive": 0}
+    counts = {"cleared": 0, "present": 0, "silenced": 0, "recurring": 0,
+              "inconclusive": 0}
     recurring_keys = set()
     for it in items:
         n = recheck.prior_flags(history, it["key"], run, days) or 0
@@ -642,6 +677,7 @@ def run_recheck(items, delay, per_call, since=None):
         # ALERTS; only the rest are re-asked.
         verdicts, ask = {}, []
         query = _prom_query()
+        live = _alertmanager_live()
         n_ha = 0
         for it in items:
             v = _ha_verdict(it, since)
@@ -649,7 +685,7 @@ def run_recheck(items, delay, per_call, since=None):
                 n_ha += 1
             elif query:
                 try:
-                    v = recheck.item_verdict(it, query)
+                    v = recheck.item_verdict(it, query, live)
                 except Exception as e:  # noqa: BLE001 -- fall back to the agent
                     log("recheck: alert query failed (%s)" % type(e).__name__)
             if v:
@@ -681,6 +717,9 @@ def run_recheck(items, delay, per_call, since=None):
             _record(entity, it["key"], kind, run)
             if v == "present":
                 present.append(it)
+        if counts["silenced"]:
+            log("recheck: %d item(s) not mailed — every firing instance is "
+                "silenced or inhibited in Alertmanager" % counts["silenced"])
         if counts["inconclusive"]:
             log("recheck: %d inconclusive item(s) not mailed — the next sweep "
                 "covers a real problem" % counts["inconclusive"])
@@ -688,7 +727,7 @@ def run_recheck(items, delay, per_call, since=None):
     mail = [(it, "recurring" if it["key"] in recurring_keys else "present")
             for it in present]
     log("RECHECK_RESULT cleared=%(cleared)d present=%(present)d "
-        "recurring=%(recurring)d inconclusive=%(inconclusive)d agent=" % counts
+        "silenced=%(silenced)d recurring=%(recurring)d inconclusive=%(inconclusive)d agent=" % counts
         + AGENT_NAME)
     return mail, counts
 

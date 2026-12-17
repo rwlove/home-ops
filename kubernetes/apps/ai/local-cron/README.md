@@ -273,8 +273,15 @@ empty PROBLEM body, every item cleared or inconclusive, a model/transport
 error, an overflow, a malformed or ungrounded reply) sends nothing: errors
 surface through `TRIAGE_RESULT=` and the `CronJobLastRunFailed` /
 `KagentTriage*` alerts, never mail. If memory-mcp is unreachable the
-recurrence count is skipped and the re-check still runs. The log carries
-`RECHECK_RESULT cleared= present= recurring= inconclusive=`, and a run that
+recurrence count is skipped and the re-check still runs. An item naming a
+Prometheus alert is answered from live `ALERTS`, and, with `ALERTMANAGER_URL`
+set (all six triage crons), from Alertmanager's `/api/v2/alerts` too: when
+every firing instance in scope is silenced or inhibited, the verdict is
+`silenced` and nothing is mailed (`ALERTS` never reflects silences, so a
+silenced alert used to mail on every sweep). A failed Alertmanager lookup logs
+`alertmanager query failed` and falls back to `ALERTS` alone, so it mails
+rather than hides. The log carries
+`RECHECK_RESULT cleared= present= silenced= recurring= inconclusive=`, and a run that
 found items but mailed none ends `TRIAGE_RESULT=cleared`. A cron that turns this on
 needs `activeDeadlineSeconds` raised by the delay plus one re-check call
 (all six: 3300). Tests:

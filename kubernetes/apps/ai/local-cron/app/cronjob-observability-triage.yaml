@@ -90,6 +90,12 @@ spec:
                   value: "true"
                 - name: PROM_URL
                   value: http://kube-prometheus-stack-prometheus.observability.svc.cluster.local:9090
+                # Recheck: an alert whose firing instances are all silenced or
+                # inhibited in Alertmanager is acknowledged, not mailed
+                # (Prometheus ALERTS never shows silences). A failed lookup
+                # falls back to ALERTS alone.
+                - name: ALERTMANAGER_URL
+                  value: http://kube-prometheus-stack-alertmanager.observability.svc.cluster.local:9093
                 # Recheck (resources/recheck.py): every finding, PROBLEM and
                 # RECHECK, is recorded in memory-mcp and re-checked after this
                 # many seconds; only what persists (or recurs 3x in 7 days) is
@@ -102,12 +108,12 @@ spec:
                     are currently firing (ALERTS{alertstate="firing"}). A pending
                     alert has not met its `for:` duration and is NOT a problem —
                     never report it, and never present a value from your own
-                    ad-hoc query as an alert's state. Before reporting any of
-                    them, cross-check against currently active Alertmanager
-                    silences per your silence-aware triage rule — an alert
-                    matching an active silence is already acknowledged and must
-                    NOT be reported as a problem again. Triage only the alerts
-                    that are firing and NOT silenced: for each, say whether it is
+                    ad-hoc query as an alert's state. ALERTS also lists alerts
+                    Rob has silenced; the runner drops those itself by asking
+                    Alertmanager, so do not try to filter silences (your
+                    grafana_alerting_silences_read reads Grafana's own
+                    Alertmanager, which holds none of them). Triage each firing
+                    alert: for each, say whether it is
                     a real signal or possibly transient, the likely cause, and the
                     single next step you would propose. A possibly transient one
                     goes under RECHECK:, not PROBLEM:.

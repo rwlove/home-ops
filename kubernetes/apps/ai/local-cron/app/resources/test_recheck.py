@@ -178,9 +178,11 @@ class Store:
 
 
 def run_main(replies, store=None, delay="900", tool_calls=3, states=None,
-             prom=None):
+             prom=None, am=None):
     """Run triage_run.main() with canned agent replies (one per call). `prom`
-    maps a PromQL expression to its result list (enables the alert path)."""
+    maps a PromQL expression to its result list (enables the alert path).
+    `am` maps an alert name to Alertmanager's unsuppressed label sets, or to
+    an exception it raises (enables the silence lookup)."""
     store = store or Store()
     calls, logs = [], []
 
@@ -190,8 +192,17 @@ def run_main(replies, store=None, delay="900", tool_calls=3, states=None,
         state = states[n] if states else "completed"
         return replies[n], state, {"session_id": "s", "task_id": "t"}
 
-    env = {"RECHECK_DELAY_SECONDS": delay, "PROM_URL": "http://prom" if prom else ""}
-    with mock.patch.object(triage_run.observability_verify, "_query",
+    def alertmanager(_url, name):
+        v = (am or {}).get(name, [])
+        if isinstance(v, Exception):
+            raise v
+        return v
+
+    env = {"RECHECK_DELAY_SECONDS": delay, "PROM_URL": "http://prom" if prom else "",
+           "ALERTMANAGER_URL": "http://am" if am is not None else ""}
+    with mock.patch.object(triage_run, "_alertmanager_active",
+                           side_effect=alertmanager), \
+            mock.patch.object(triage_run.observability_verify, "_query",
                            side_effect=lambda _u, e: (prom or {}).get(e, [])), \
             mock.patch.object(triage_run.a2a_client, "turn_tool_calls",
                               return_value=tool_calls), \
@@ -694,3 +705,136 @@ class AlertRecheck(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# A deliberately removed disk keeps SmartDeviceDisappeared firing for 3 days.
+# Rob silenced it, and both triage crons still mailed it (2026-12-17): the
+# recheck read Prometheus ALERTS, which never reflects silences. Bodies follow
+# those two mails; host and serial are placeholders.
+SMART_SEEN = 'count(max_over_time(ALERTS{alertname="SmartDeviceDisappeared"}[6h]))'
+SMART_FIRING = 'ALERTS{alertname="SmartDeviceDisappeared",alertstate="firing"}'
+SMART_LABELS = {"alertname": "SmartDeviceDisappeared", "device": "nvme0",
+                "instance": "node-a.example", "serial_number": "000111"}
+SMART_PROM = {SMART_SEEN: [({}, 1.0)], SMART_FIRING: [(SMART_LABELS, 1.0)]}
+INFRA_MAIL = ("PROBLEM:\n- `SmartDeviceDisappeared` alert firing for nvme0 on "
+              "node-a (1TB NVMe). Propose: read full smartctl output on node-a "
+              "to verify the device is physically present and healthy; if "
+              "absent, investigate the PCIe slot.")
+OBS_MAIL = ("PROBLEM:\n- **SmartDeviceDisappeared** — NVMe device nvme0 "
+            "(serial 000111) on node-a has disappeared. Next step: physical "
+            "inspection of node-a, confirm SMART data via smartctl -a.")
+
+
+class SilenceAwareRecheck(unittest.TestCase):
+    REF = ("demo-db", "ArchiveStalled", "app-c")
+    MINE = {SEEN: [({}, 1.0)],
+            FIRING: [({"namespace": "demo-db", "pod": "app-c-2"}, 1.0)]}
+
+    def test_all_firing_instances_suppressed_is_silenced(self):
+        self.assertEqual(recheck.alert_verdict(
+            self.REF, q(self.MINE), lambda _n: []), "silenced")
+
+    def test_lookup_failure_keeps_alerts_verdict(self):
+        self.assertEqual(recheck.alert_verdict(
+            self.REF, q(self.MINE), lambda _n: None), "present")
+        self.assertEqual(recheck.alert_verdict(self.REF, q(self.MINE)), "present")
+
+    def test_unsuppressed_instance_in_scope_is_present(self):
+        live = lambda _n: [{"namespace": "demo-db", "pod": "app-c-2"}]  # noqa: E731
+        self.assertEqual(recheck.alert_verdict(self.REF, q(self.MINE), live),
+                         "present")
+
+    def test_unsuppressed_instance_out_of_scope_does_not_count(self):
+        # Another namespace, or another instance than the one named.
+        other_ns = lambda _n: [{"namespace": "elsewhere", "pod": "app-c-2"}]  # noqa: E731
+        self.assertEqual(recheck.alert_verdict(self.REF, q(self.MINE), other_ns),
+                         "silenced")
+        other_pod = lambda _n: [{"namespace": "demo-db", "pod": "app-d-1"}]  # noqa: E731
+        self.assertEqual(recheck.alert_verdict(self.REF, q(self.MINE), other_pod),
+                         "silenced")
+        # With no instance named, any unsuppressed one in the namespace counts.
+        self.assertEqual(recheck.alert_verdict(
+            self.REF[:2] + (None,), q(self.MINE), other_pod), "present")
+
+    def test_cleared_alert_never_asks_alertmanager(self):
+        live = mock.Mock(return_value=[])
+        self.assertEqual(recheck.alert_verdict(
+            self.REF, q({SEEN: [({}, 1.0)]}), live), "cleared")
+        live.assert_not_called()
+
+    def test_item_verdict_mixes(self):
+        item = {"key": "auto-x", "desc": "ArchiveStalled and BackupLagging both fired"}
+        both = dict(self.MINE, **{
+            'count(max_over_time(ALERTS{alertname="BackupLagging"}[6h]))': [({}, 1.0)],
+            'ALERTS{alertname="BackupLagging",alertstate="firing"}': [({}, 1.0)]})
+        silenced_all = lambda _n: []  # noqa: E731
+        self.assertEqual(recheck.item_verdict(item, q(both), silenced_all), "silenced")
+        one_live = lambda n: [{}] if n == "BackupLagging" else []  # noqa: E731
+        self.assertEqual(recheck.item_verdict(item, q(both), one_live), "present")
+        cleared_and_silenced = {SEEN: [({}, 1.0)],
+                                'count(max_over_time(ALERTS{alertname="BackupLagging"}[6h]))': [({}, 1.0)],
+                                'ALERTS{alertname="BackupLagging",alertstate="firing"}': [({}, 1.0)]}
+        self.assertEqual(recheck.item_verdict(item, q(cleared_and_silenced),
+                                              silenced_all), "cleared")
+
+    def test_silenced_mails_nothing_infra(self):
+        _, mail, calls, logs, _, store = run_main(
+            [INFRA_MAIL], prom=SMART_PROM, am={"SmartDeviceDisappeared": []})
+        mail.assert_not_called()
+        self.assertEqual(len(calls), 1)          # answered without a re-ask
+        self.assertEqual(len(events(store, "silenced")), 1)
+        self.assertTrue(any("silenced or inhibited in Alertmanager" in m for m in logs))
+        self.assertTrue(any(m.startswith("RECHECK_RESULT") and "silenced=1" in m
+                            for m in logs))
+        self.assertIn("TRIAGE_RESULT=cleared agent=test", logs)
+
+    def test_silenced_mails_nothing_observability(self):
+        _, mail, _, _, _, _ = run_main(
+            [OBS_MAIL], prom=SMART_PROM, am={"SmartDeviceDisappeared": []})
+        mail.assert_not_called()
+
+    def test_control_without_alertmanager_still_mails(self):
+        # The pre-fix behaviour, kept when ALERTMANAGER_URL is unset.
+        _, mail, _, _, _, _ = run_main([INFRA_MAIL], prom=SMART_PROM)
+        mail.assert_called_once()
+
+    def test_unsilenced_instance_still_mails(self):
+        other = dict(SMART_LABELS, instance="node-b.example", serial_number="999")
+        prom = {SMART_SEEN: [({}, 1.0)],
+                SMART_FIRING: [(SMART_LABELS, 1.0), (other, 1.0)]}
+        _, mail, _, _, _, store = run_main(
+            [INFRA_MAIL], prom=prom, am={"SmartDeviceDisappeared": [other]})
+        mail.assert_called_once()
+        self.assertEqual(len(events(store, "present")), 1)
+
+    def test_alertmanager_error_fails_open(self):
+        _, mail, _, logs, _, _ = run_main(
+            [INFRA_MAIL], prom=SMART_PROM,
+            am={"SmartDeviceDisappeared": OSError("refused")})
+        mail.assert_called_once()
+        self.assertTrue(any("alertmanager query failed (OSError)" in m for m in logs))
+
+
+class AlertmanagerActive(unittest.TestCase):
+    def _call(self, payload):
+        resp = mock.MagicMock()
+        resp.__enter__.return_value.read.return_value = json.dumps(payload).encode()
+        with mock.patch.object(triage_run.urllib.request, "urlopen",
+                               return_value=resp) as op:
+            out = triage_run._alertmanager_active("http://am", "SmartDeviceDisappeared")
+        return out, op.call_args[0][0]
+
+    def test_query_and_filter(self):
+        out, url = self._call([
+            {"labels": {"instance": "a"}, "status": {"state": "active"}},
+            {"labels": {"instance": "b"}, "status": {"state": "suppressed"}},
+            {"labels": {"instance": "c"}, "status": {"state": "unprocessed"}}])
+        self.assertEqual(out, [{"instance": "a"}, {"instance": "c"}])
+        self.assertTrue(url.startswith("http://am/api/v2/alerts?"))
+        for part in ("active=true", "silenced=false", "inhibited=false",
+                     "filter=alertname%3D%22SmartDeviceDisappeared%22"):
+            self.assertIn(part, url)
+
+    def test_bad_shape_raises(self):
+        with self.assertRaises(ValueError):
+            self._call({"error": "nope"})

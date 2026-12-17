@@ -5,10 +5,12 @@ guard the changes that would widen the cluster's attack surface. They live in
 `kubernetes/flux/meta/vap-*.yaml`, delivered by `cluster-config` alongside the
 [Pod Security default](pod_security_default.md) policy.
 
-**All four bindings ship with `validationActions: [Warn, Audit]`.** Nothing is
-rejected yet: a violation prints a warning to the client and is recorded in the
-API server audit log. Flipping a binding to `Deny` is a separate, later change
-(see [Flipping to Deny](#flipping-to-deny)).
+**Status (2026-12-13).** `restrict-cluster-admin-bindings`,
+`restrict-external-gateway-routes` and `restrict-loadbalancer-services` are
+`validationActions: [Deny, Audit]`: a violating request is rejected and
+recorded in the API server audit log. `restrict-privileged-workloads` is still
+`[Warn, Audit]` (nothing rejected; see [Flipping to Deny](#flipping-to-deny)),
+flipped last because it sees the most pod churn.
 
 | Policy | Guards | Matches |
 |---|---|---|

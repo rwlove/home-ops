@@ -1,50 +1,20 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumnetworkpolicy_v2.json
 #
-# MA is the only gateway backend outside mcp-system, and BOTH gateway pods
-# open connections to it — for an in-namespace backend, allow-intra-namespace
-# would cover both, so this cross-namespace pair is unique to MA:
-#   - the broker (app.kubernetes.io/name=mcp-gateway) dials MA's ClusterIP
-#     directly for registration + the 60s health ping;
-#   - the istio data-plane pod (gateway.networking.k8s.io/gateway-name=
-#     mcp-gateway) reaches MA via this app's HTTPRoute on every tool
-#     invocation (confirmed by a Hubble policy-DROP of its SYN to
-#     media/music-assistant:8095 when only the broker was allowed).
-# Both need the egress hole. Paired with the two ingress rules in
-# music-assistant-allow (media) and the ReferenceGrant there.
+# The nginx front (this app) is the only mcp-system pod that talks to Music
+# Assistant: both gateway pods reach the front in-namespace
+# (allow-intra-namespace), so the old broker/istio cross-namespace egress
+# pair is gone. This is the single egress hole front -> MA; the matching
+# ingress rule is in music-assistant-allow (media/music-assistant HelmRelease).
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: music-assistant-mcp-broker-egress
+  name: music-assistant-mcp-allow
 spec:
   endpointSelector:
     matchLabels:
-      app.kubernetes.io/name: mcp-gateway
-  # Additive — default-deny is enabled by the namespace component.
-  enableDefaultDeny:
-    egress: false
-    ingress: false
-  egress:
-    - toEndpoints:
-        - matchLabels:
-            io.kubernetes.pod.namespace: media
-            app.kubernetes.io/name: music-assistant
-      toPorts:
-        - ports:
-            - port: "8095"
-              protocol: TCP
----
-# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumnetworkpolicy_v2.json
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: music-assistant-mcp-istio-egress
-spec:
-  endpointSelector:
-    matchLabels:
-      gateway.networking.k8s.io/gateway-name: mcp-gateway
-      gateway.istio.io/managed: istio.io-gateway-controller
-  # Additive — default-deny is enabled by the namespace component.
+      app.kubernetes.io/name: music-assistant-mcp
+  # Additive -- default-deny is enabled by the namespace component.
   enableDefaultDeny:
     egress: false
     ingress: false

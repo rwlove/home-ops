@@ -1,0 +1,54 @@
+# nginx reverse-proxy for music-assistant-mcp.
+#
+# Music Assistant's builtin MCP server (the `mcp_server` plugin, MA 2.11+) is a
+# stateless POST-only streamable-HTTP endpoint at /mcp on MA's own webserver.
+# It requires a Music Assistant token (a Bearer) on EVERY request, including
+# initialize. The mcp-gateway broker's credentialRef is applied to discovery
+# only and is never injected into client tools/call, so the token is injected
+# here instead, on every proxied request, from the MUSIC_ASSISTANT_TOKEN env
+# var (set from the music-assistant-mcp-secret ExternalSecret). Same pattern as
+# windmill-mcp and github-mcp. NOTE: never write the variable in dollar-brace
+# form in a comment -- nginx's envsubst expands it anywhere in this file and
+# would bake the real token into the rendered conf.
+#
+# The Authorization header from the caller (a gateway/Authelia bearer) is
+# replaced by proxy_set_header below, so no consumer token reaches MA. The
+# X-Remote-User-* headers are blanked so a caller can never present itself as
+# a Home Assistant ingress user (MA's ingress auth path).
+
+server {
+    listen 8080;
+    server_name _;
+
+    # /healthz -- simple liveness/readiness target. No auth, no proxy.
+    location = /healthz {
+        access_log off;
+        return 200 "ok\n";
+        default_type text/plain;
+    }
+
+    # /mcp -- broker entrypoint. Inject the Bearer and forward to MA.
+    location = /mcp {
+        proxy_pass http://music-assistant.media.svc.cluster.local:8095/mcp;
+
+        proxy_http_version 1.1;
+        proxy_set_header Host music-assistant.media.svc.cluster.local;
+        proxy_set_header Connection "";
+        # Flux postBuild substitution is disabled on this generated CM (see the
+        # kustomization's generatorOptions.annotations), so the token
+        # placeholder below passes through literally for nginx's envsubst to
+        # expand from the MUSIC_ASSISTANT_TOKEN env var at startup.
+        proxy_set_header Authorization "Bearer ${MUSIC_ASSISTANT_TOKEN}";
+        proxy_set_header X-Remote-User-ID "";
+        proxy_set_header X-Remote-User-Name "";
+        proxy_set_header X-Remote-User-Display-Name "";
+
+        # The MA endpoint answers with plain JSON (no SSE), but keep the
+        # streamable-HTTP-friendly settings the rest of the fleet uses.
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+        chunked_transfer_encoding on;
+    }
+}

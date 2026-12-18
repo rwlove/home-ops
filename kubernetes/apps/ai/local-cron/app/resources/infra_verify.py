@@ -141,6 +141,31 @@ prompt-steering) the claims are tested here.
    node, a node KSM doesn't know, or a conditional ("if ... =true") is KEPT,
    and so is a claim any named node actually held in the window.
 
+8. NVME ERROR-LOG CLAIMS (added 2026-12-18: a run emailed "Elevated NVMe
+   error logs across hosts: worker3 nvme0 (328), ... plan replacements" while
+   every drive had 0 media errors and no critical warning, and the counts had
+   not moved in a week). The NVMe error log is a lifetime ring of rejected
+   admin commands; on these drives it is "Invalid Field in Command" from
+   monitoring probes, not a fault. Truth is smartctl_exporter, per host over
+   NVME_WINDOW: num_err_log_entries growth (summed per host, because a reboot
+   can renumber nvme0/nvme1), max media_errors and max critical_warning. A
+   chunk whose FIRST sentence is an error-log claim is dropped (with a
+   following fix chunk) when every host it names -- every host when it names
+   none -- has 0 media errors, no critical warning and growth of at most
+   NVME_ERRLOG_GROWTH_MAX. A chunk that also names a real drive fault (media
+   errors, reallocation, wear, I/O error, PCIe/AER, ...), a node smartctl
+   doesn't report on, or a host missing from any query is KEPT.
+
+9. BENIGN TEMPERATURE READINGS (added 2026-12-18: a run emailed "storage host
+   CPU1 temp at 45C ... within non-critical thresholds but approaching its 87C
+   upper-critical mark. Next step: monitor"). A chunk whose headline is a
+   temperature reading is dropped (with a following fix chunk) when every
+   reading in it is below TEMP_BENIGN_C and it reports no OBSERVED thermal
+   fault (throttling, exceeded threshold, failed fan, ...). Figures next to
+   threshold words ("its 87C critical mark") are thresholds, not readings; a
+   figure after "up"/"rise" is a change and keeps the chunk. No Prometheus:
+   the reading being correct doesn't make it actionable.
+
 FAIL-SAFE DIRECTION: PROM_URL unset, Prometheus unreachable, an empty or
 unparseable result -> the body is returned UNCHANGED. A verify failure must
 never bury a real finding.
@@ -863,6 +888,120 @@ def _cond_pass(chunk, ctx_fn, log):
     return re.sub(r"[ \t]{2,}", " ", "".join(out)).strip(), changed
 
 
+# --- 8. NVMe error-log claims -------------------------------------------------
+NVME_WINDOW = "1d"
+NVME_ERRLOG_GROWTH_MAX = 5  # entries per day per host; fleet 7d growth was 0-3
+# Per host, not per device: a reboot can swap nvme0/nvme1, which makes a
+# per-device delta read +46 on one drive and -46 on the other.
+Q_NVME_GROWTH = ("sum by (instance) (smartctl_device_num_err_log_entries) - "
+                 "sum by (instance) (smartctl_device_num_err_log_entries offset %s)"
+                 % NVME_WINDOW)
+Q_NVME_MEDIA = ("max by (instance) (max_over_time(smartctl_device_media_errors[%s]))"
+                % NVME_WINDOW)
+Q_NVME_CRIT = ("max by (instance) (max_over_time(smartctl_device_critical_warning[%s]))"
+               % NVME_WINDOW)
+_ERRLOG = re.compile(r"(?i)error[ \t_-]*log|err_log|error[ \t]+(?:log[ \t]+)?entries")
+_NVME_SUBJ = re.compile(r"(?i)\bnvme\d*(?:n\d+)?\b|\bssds?\b|\bdrives?\b|\bdisks?\b|smart")
+# A real drive fault named alongside the error log keeps the chunk.
+_DRIVE_FAULT = re.compile(
+    r"(?i)media[ \t_-]*err|critical[ \t_-]*warning|realloc|uncorrect|"
+    r"available[ \t_-]*spare|percentage[ \t_-]*used|\bwear|smart[^.\n]{0,20}fail|"
+    r"\bfail(?:ed|ing|ure)\b|read[ \t-]only|i/o[ \t]+error|controller[ \t]+(?:reset|fault)|"
+    r"\btimeout|\baer\b|pcie")
+
+
+def _first_sentence(chunk):
+    return next((m.group(0) for m in _SENT.finditer(chunk) if m.group(0).strip()), "")
+
+
+def _needs_nvme_pass(chunk):
+    first = _first_sentence(chunk)
+    return bool(_ERRLOG.search(first) and _NVME_SUBJ.search(first))
+
+
+def _nvme_ctx(prom_url, series):
+    """{"growth": {host: n}, "media": {host: n}, "crit": {host: n}}, or None."""
+    if series is None and not prom_url:
+        return None
+    out = {}
+    for key, expr in (("growth", Q_NVME_GROWTH), ("media", Q_NVME_MEDIA),
+                      ("crit", Q_NVME_CRIT)):
+        out[key] = {_short(l.get("instance")): v
+                    for l, v in _series(prom_url, expr, series)
+                    if _short(l.get("instance"))}
+    return out if all(out.values()) else None
+
+
+def _nvme_fix(chunk, n):
+    """Reason string when the chunk's headline is an NVMe error-log claim and
+    every host it names (every host when it names none) has zero media
+    errors, no critical warning and a flat error-log count; else None."""
+    if not _needs_nvme_pass(chunk) or _DRIVE_FAULT.search(chunk):
+        return None
+    first = _first_sentence(chunk)
+    known = set(n["growth"])
+    hosts = _hosts_in(first, sorted(known))
+    if any(_short(re.sub(r"[ \t-]", "", m.group(0))) not in known
+           for m in _NODEISH.finditer(first)):
+        return None  # names a node smartctl doesn't report on
+    for h in hosts or sorted(known | set(n["media"]) | set(n["crit"])):
+        if (h not in n["growth"] or h not in n["media"] or h not in n["crit"]
+                or n["media"][h] != 0 or n["crit"][h] != 0
+                or n["growth"][h] > NVME_ERRLOG_GROWTH_MAX):
+            return None
+    return ("nvme error-log entries flat (<=%d/%s), 0 media errors, no critical "
+            "warning on %s" % (NVME_ERRLOG_GROWTH_MAX, NVME_WINDOW,
+                               ",".join(hosts) if hosts else "any host"))
+
+
+# --- 9. benign temperature readings ------------------------------------------
+TEMP_BENIGN_C = 60  # below every CPU/drive/inlet warning threshold in the rack
+_TEMP_WORD = re.compile(r"(?i)\btemp\w*|thermal|\binlet\b|\bexhaust\b")
+_TEMP_FIG = re.compile(
+    r"(?i)(?<![\w.])(?P<n>\d{1,3}(?:\.\d+)?)[ \t]*(?:°|º|deg(?:rees)?[ \t]*)?C\b")
+# A figure next to these words is a threshold, not a reading.
+_TEMP_THRESH_AFTER = re.compile(r"(?i)^[^.\n;,()]{0,25}?(?:mark|threshold|limit|critical|warning|max|trip)")
+_TEMP_THRESH_BEFORE = re.compile(
+    r"(?i)(?:threshold|limit|critical|warning|max(?:imum)?|trip|tjmax|approach\w*|"
+    r"toward|nearing|ceiling)[^.\n;,()]{0,20}$")
+# A figure after these words is a change, not a level: "up 20 C in an hour".
+_TEMP_DELTA_BEFORE = re.compile(r"(?i)(?:\bup|\brise|\brose|\brising|increase\w*|"
+                                r"\bjump\w*|\bspike\w*|\+)[^.\n;,()]{0,8}$")
+# OBSERVED faults only. "approaching its critical mark" is the model's own
+# speculation (2026-12-18), not an event, so it is deliberately absent.
+_TEMP_FAULT = re.compile(
+    r"(?i)overheat|throttl|thermal[ \t]+(?:shutdown|trip|event|runaway)|"
+    r"\bfail\w*|exceed\w*|\babove\b|\bover[ \t]+(?:the[ \t]+|its[ \t]+)?"
+    r"(?:threshold|limit|critical|warning)|\bfans?\b[^.\n]{0,30}"
+    r"(?:fail\w*|stopp\w*|stalled|\b0[ \t]*rpm|not[ \t]+spinning)|"
+    r"realloc|uncorrect|predict\w*|degrad\w*|alarm")
+_TAG = re.compile(r"(?i)^[\s*_>#-]*(?:PROBLEM|RECHECK)[*_]*:?[ \t]*")
+
+
+def benign_temperature(chunk):
+    """Reason string when a chunk's headline is a temperature reading and every
+    reading in the chunk is below TEMP_BENIGN_C with no observed thermal fault:
+    a normal reading is not something Robert can act on. No Prometheus: the
+    figure being right does not make it a finding."""
+    body = _TAG.sub("", chunk.lstrip())
+    head = _HEADLINE.match(body.lstrip(" \t-*")).group(1)
+    if not (_TEMP_WORD.search(head) and _TEMP_FIG.search(head)):
+        return None
+    if _TEMP_FAULT.search(body):
+        return None
+    readings = []
+    for m in _TEMP_FIG.finditer(body):
+        before, after = body[:m.start()], body[m.end():]
+        if _TEMP_DELTA_BEFORE.search(before):
+            return None
+        if _TEMP_THRESH_AFTER.search(after) or _TEMP_THRESH_BEFORE.search(before):
+            continue
+        readings.append(float(m.group("n")))
+    if not readings or max(readings) >= TEMP_BENIGN_C:
+        return None
+    return "temperature %.0fC below %dC, no thermal fault" % (max(readings), TEMP_BENIGN_C)
+
+
 def verify(body, log=None, query=None, series=None, today=None):
     """Drop chunks Prometheus positively contradicts (plus the fix chunk that
     follows each). Anything unconfirmed, and any failure, leaves the body
@@ -873,7 +1012,8 @@ def verify(body, log=None, query=None, series=None, today=None):
             return body
         chunks = longhorn_verify._split_chunks(body)
         if not any(_is_claim_any(c) or _needs_sentence_pass(c) or _needs_host_pass(c)
-                   or _needs_cond_pass(c) for c in chunks):
+                   or _needs_cond_pass(c) or _needs_nvme_pass(c) or benign_temperature(c)
+                   for c in chunks):
             return body
         q = _q(prom_url, query)
         cache = {}
@@ -895,6 +1035,25 @@ def verify(body, log=None, query=None, series=None, today=None):
                           if m.group(0).strip()), "")
             if is_no_bmc_by_design(first):
                 return "no-bmc-by-design"
+            # 9. a normal temperature reading (no Prometheus needed)
+            why = benign_temperature(chunk)
+            if why:
+                if log:
+                    log("infra-verify: chunk dropped (%s)" % why)
+                return "benign-temperature"
+            # 8. NVMe error-log entries with no drive fault behind them
+            if _needs_nvme_pass(chunk):
+                def nvme_build():
+                    n = _nvme_ctx(prom_url, series)
+                    if log:
+                        log("infra-verify: nvme hosts=%d" % (len(n["growth"]) if n else 0))
+                    return n
+                n = cached("nvme-ctx", nvme_build)
+                why = _nvme_fix(chunk, n) if n else None
+                if why:
+                    if log:
+                        log("infra-verify: chunk dropped (%s)" % why)
+                    return "nvme-errlog"
             # 1. missing-metrics claim. By-design no-BMC sentences don't count:
             # the sentence pass removes them in place, so the rest survives.
             claim = "".join(m.group(0) for m in _SENT.finditer(chunk)

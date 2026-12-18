@@ -859,3 +859,177 @@ class SeriesHttpPath(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# The 2026-12-18 06:26 email (verbatim but for the domain). Every drive had 0
+# media errors and no critical warning; the error-log counts were lifetime
+# "Invalid Field in Command" entries, flat for a week.
+NVME_EMAIL = (
+    "PROBLEM:\n"
+    "- UPS apc-ups-1500 battery overdue for replacement: recommended replace date "
+    "06/28/2025 (538 days past), last replaced 11/05/2020 (~6 years old). Schedule "
+    "battery replacement and verify runtime at current 25% load.\n"
+    "- Elevated NVMe error logs across hosts: worker3 nvme0 (328), worker1 nvme0 "
+    "(50), master1 nvme0 (46), master2 nvme3 (42), worker3 nvme1 (22). Query "
+    "nvme_error_log per drive and plan replacements for drives accumulating errors.\n"
+)
+NVME_HOSTS = ("master1", "master2", "worker1", "worker2", "worker3", "beast")
+
+
+def nvme_series(growth=None, media=None, crit=None, missing=(), fail=False):
+    """smartctl per-host truth: flat counts, 0 media errors, no warning, except
+    the {host: value} overrides. `missing` drops a host from the media query."""
+    growth, media, crit = growth or {}, media or {}, crit or {}
+    port = {"beast": ":9633"}
+
+    def s(expr):
+        table = {infra_verify.Q_NVME_GROWTH: growth, infra_verify.Q_NVME_MEDIA: media,
+                 infra_verify.Q_NVME_CRIT: crit}.get(expr)
+        if table is None:
+            return []
+        if fail:
+            raise OSError("prometheus down")
+        return [({"instance": h + ".example.com" + port.get(h, "")}, float(table.get(h, 0)))
+                for h in NVME_HOSTS
+                if not (expr == infra_verify.Q_NVME_MEDIA and h in missing)]
+    return s
+
+
+class NvmeErrorLog(unittest.TestCase):
+    """Section 8: an error-log count is not a drive fault."""
+
+    def v(self, body, **kw):
+        logs = []
+        out = infra_verify.verify(body, log=logs.append, query=prom(),
+                                  series=nvme_series(**kw), today=DEC7)
+        return out, logs
+
+    def test_dec18_bullet_is_dropped_keeping_the_ups_finding(self):
+        out, logs = self.v(NVME_EMAIL)
+        self.assertNotIn("NVMe", out)
+        self.assertNotIn("plan replacements", out)
+        self.assertIn("apc-ups-1500 battery overdue", out)
+        self.assertTrue(any("nvme error-log entries flat" in l for l in logs), logs)
+
+    def test_a_real_signal_on_any_named_host_keeps_it(self):
+        for kw in ({"growth": {"worker3": 40}}, {"media": {"master1": 2}},
+                   {"crit": {"worker1": 4}}, {"missing": ("master2",)}):
+            out, _ = self.v(NVME_EMAIL, **kw)
+            self.assertIn("Elevated NVMe error logs", out, kw)
+
+    def test_a_signal_on_an_unnamed_host_does_not(self):
+        out, _ = self.v(NVME_EMAIL, media={"worker2": 7})
+        self.assertNotIn("NVMe", out)
+
+    def test_no_host_named_means_every_host(self):
+        body = "PROBLEM:\n- NVMe error log entries rising across the fleet."
+        out, _ = self.v(body)
+        self.assertTrue(triage_run.is_empty_finding(out), out)
+        out, _ = self.v(body, growth={"beast": 30})
+        self.assertEqual(out, body)
+
+    def test_fix_chunk_after_it_goes_too(self):
+        body = ("PROBLEM:\n\n- worker3 nvme0 error log has 328 entries.\n\n"
+                "Next step: replace the worker3 drive.\n\n"
+                "- apc-ups-1500 battery overdue.")
+        out, _ = self.v(body)
+        self.assertNotIn("worker3", out)
+        self.assertIn("apc-ups-1500 battery overdue", out)
+
+    def test_unprovable_or_real_faults_are_kept(self):
+        for body, kw in (
+                ("PROBLEM:\n- worker3 nvme0: 328 error log entries and 3 media errors.", {}),
+                ("PROBLEM:\n- worker3 nvme0 error log shows I/O error on read.", {}),
+                ("PROBLEM:\n- worker9 nvme0 error log has 12 entries.", {}),
+                ("PROBLEM:\n- worker3 nvme0 error log has 328 entries.", {"fail": True}),
+                ("PROBLEM:\n- worker3 sdb has 8 reallocated sectors. Its nvme0 error "
+                 "log also has 328 entries.", {})):
+            out, _ = self.v(body, **kw)
+            self.assertEqual(out, body, (body, kw))
+
+
+# The 2026-12-18 00:26 email (verbatim). 45C is a normal CPU reading; the
+# "approaching 87C" is the model's own framing, not an event.
+TEMP_EMAIL = (
+    "PROBLEM:\n"
+    "- **UPS (1500VA) battery recommended replace date overdue** — UPS recommend "
+    "replace date label reads 06/28/2025 (~17 months ago). Next step: replace the "
+    "battery if self-test fails.\n"
+    "- **Dell storage host CPU1 temp at 45°C (CPU2 at 43°C)** — Both are "
+    "within non-critical thresholds but CPU1 is approaching its 87°C "
+    "upper-critical mark. Next step: monitor thermal trend over the next few days; "
+    "if sustained rise, check cooling (fan operation is nominal from iDrac).\n"
+)
+
+
+class BenignTemperature(unittest.TestCase):
+    """Section 9: a normal temperature reading is not actionable."""
+
+    def v(self, body):
+        logs = []
+        out = infra_verify.verify(body, log=logs.append, query=prom(),
+                                  series=series_stub(dates=LIVE_DATES), today=DEC7)
+        return out, logs
+
+    def test_dec18_bullet_is_dropped_keeping_the_ups_finding(self):
+        out, logs = self.v(TEMP_EMAIL)
+        self.assertNotIn("CPU1", out)
+        self.assertIn("UPS (1500VA) battery", out)
+        self.assertTrue(any("benign-temperature" in l for l in logs), logs)
+
+    def test_fix_chunk_after_it_goes_too(self):
+        body = ("PROBLEM:\n\n- worker4 inlet temp 31 C.\n\n"
+                "Next step: check the rack fans.\n\n- apc-ups-1500 battery overdue.")
+        out, _ = self.v(body)
+        self.assertNotIn("worker4", out)
+        self.assertNotIn("rack fans", out)
+        self.assertIn("apc-ups-1500 battery overdue", out)
+
+    def test_hot_faulted_or_changing_readings_are_kept(self):
+        for body in (
+                "PROBLEM:\n- worker2 CPU temp 91°C 1h peak (critical 100°C).",
+                "PROBLEM:\n- beast CPU1 temp 55C and throttling.",
+                "PROBLEM:\n- beast CPU1 temp 52C exceeds its 50C warning threshold.",
+                "PROBLEM:\n- beast inlet temp 35C, fan 3 failed.",
+                "PROBLEM:\n- worker3 temp 45C, up 20C in the last hour.",
+                "PROBLEM:\n- security-storage disk sdd at 61°C with no BMC.",
+                "PROBLEM:\n- worker5 disk sdb has 12 reallocated sectors; temp 38 C."):
+            out, _ = self.v(body)
+            self.assertEqual(out, body, body)
+
+    def test_only_a_threshold_figure_is_not_a_reading(self):
+        body = "PROBLEM:\n- beast CPU temp approaching its 87C critical mark."
+        out, _ = self.v(body)
+        self.assertEqual(out, body)
+
+
+class Dec18ThroughTheGate(unittest.TestCase):
+
+    def test_both_emails_keep_only_the_ups_finding(self):
+        from unittest import mock
+
+        def s(e):
+            return nvme_series()(e) or series_stub(dates=LIVE_DATES)(e)
+        with mock.patch.dict(os.environ, {"INFRA_VERIFY": "true", "PROM_URL": "http://p"}), \
+                mock.patch.object(infra_verify, "_series", lambda _u, e, _s: s(e)), \
+                mock.patch.object(infra_verify.cilium_verify, "_query",
+                                  lambda _u, e: prom()(e)):
+            for body, gone in ((NVME_EMAIL, "NVMe"), (TEMP_EMAIL, "CPU1")):
+                out = triage_run.gate_body(body)
+                self.assertNotIn(gone, out)
+                self.assertIn("UPS", out)
+
+
+class NvmeHostMissingFromGrowth(unittest.TestCase):
+
+    def test_fleet_claim_kept_when_a_host_has_no_growth_series(self):
+        base = nvme_series()
+
+        def s(e):
+            out = base(e)
+            if e == infra_verify.Q_NVME_GROWTH:
+                out = [r for r in out if not r[0]["instance"].startswith("beast")]
+            return out
+        body = "PROBLEM:\n- NVMe error log entries rising across the fleet."
+        out = infra_verify.verify(body, query=prom(), series=s, today=DEC7)
+        self.assertEqual(out, body)

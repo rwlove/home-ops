@@ -82,7 +82,15 @@ persona):
   chunk, when that status never held on any named node; an unknown node, an
   unexported condition or a conditional sentence is kept. The prompt reads
   conditions from that series rather than full node objects, whose JSON
-  overflowed the model's context on the re-check (2026-12-12). Tests:
+  overflowed the model's context on the re-check (2026-12-12). An NVMe
+  error-log claim ("elevated error logs ... plan replacements") is dropped with
+  its fix chunk when every named host (every host when none is named) has 0
+  `smartctl_device_media_errors`, no `smartctl_device_critical_warning` and
+  `num_err_log_entries` growth of at most 5 over 1d, summed per host because a
+  reboot can renumber the drives. Those entries are rejected admin commands,
+  not faults. A finding whose headline is a temperature reading is dropped when
+  every reading is below 60°C and no thermal fault is observed (threshold
+  figures such as "its 87°C critical mark" are not readings). Tests:
   `cd resources && PYTHONPATH=. python3 -m unittest test_infra_verify`.
 - `cypher-posture-digest` — weekly (Mon 07:30 ET) problems-only security
   posture digest from the read-only `cypher` agent: certificates expiring in

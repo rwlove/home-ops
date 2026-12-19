@@ -256,6 +256,26 @@
       matchPackageNames: ["ghcr.io/blakeblackshear/frigate"]
     },
     {
+      // First-party images (rwlove/containers) are tagged `v<version>` and
+      // republished as `v<version>-N` when only the build changes (base-image
+      // refresh, carried patch, dependency pin). Default docker versioning
+      // reads `-N` as a compatibility suffix, so a pin on `v0.1.2` is never
+      // offered `v0.1.2-4`, and rebuilds silently never reached the cluster
+      // (9 images were behind on 2026-12-19). Treat `-N` as the build number:
+      // v0.1.2 < v0.1.2-4 < v0.1.3. Patch is optional for two-part tags
+      // (videodupfinder v0.4-19). netbox (composite tag) and the whisper
+      // model (`latest`) keep their own rules; rules below still override
+      // per image (mcp-gateway keeps automerge: false).
+      description: "First-party rwlove images: `-N` is a rebuild number, not a compatibility suffix",
+      matchDatasources: ["docker"],
+      matchPackageNames: [
+        "/^ghcr\\.io\\/rwlove\\//",
+        "!ghcr.io/rwlove/netbox",
+        "!ghcr.io/rwlove/faster-whisper-large-v3-turbo",
+      ],
+      versioning: "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)(\\.(?<patch>\\d+))?(-(?<build>\\d+))?$",
+    },
+    {
       // rwlove/netbox is our wrapper image; its tag is the composite
       // `v<core>-plugins-v<bundle>` (e.g. v4.7.1-plugins-v0.1.3). Renovate
       // DETECTS the image (dashboard #10329 lists it) but default docker

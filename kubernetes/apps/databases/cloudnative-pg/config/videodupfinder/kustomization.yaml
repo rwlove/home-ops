@@ -6,3 +6,39 @@ components:
   - ../../../../../components/cnpg-app-database
 resources:
   - ./cluster.yaml
+patches:
+  # Prune protection for the backup and credential objects that the
+  # cnpg-app-database component adds, scoped to this database only (the
+  # Cluster carries the label in cluster.yaml). Losing the ObjectStore or
+  # ScheduledBackup to a prune stops backups; losing the ExternalSecret takes
+  # the database credentials with it.
+  - target:
+      group: barmancloud.cnpg.io
+      kind: ObjectStore
+    patch: |-
+      apiVersion: barmancloud.cnpg.io/v1
+      kind: ObjectStore
+      metadata:
+        name: objectstore
+        labels:
+          kustomize.toolkit.fluxcd.io/prune: disabled
+  - target:
+      group: postgresql.cnpg.io
+      kind: ScheduledBackup
+    patch: |-
+      apiVersion: postgresql.cnpg.io/v1
+      kind: ScheduledBackup
+      metadata:
+        name: scheduledbackup
+        labels:
+          kustomize.toolkit.fluxcd.io/prune: disabled
+  - target:
+      group: external-secrets.io
+      kind: ExternalSecret
+    patch: |-
+      apiVersion: external-secrets.io/v1
+      kind: ExternalSecret
+      metadata:
+        name: externalsecret
+        labels:
+          kustomize.toolkit.fluxcd.io/prune: disabled

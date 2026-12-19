@@ -867,6 +867,11 @@ annotations only ever quote `hostname`, the match count and the kernel PCIe/NVMe
 line patterns. Residual risk: a process name inside a kernel OOM or segfault
 line is not redacted.
 
+**Container logs kept out of Loki.** The aggregator drops every line from the
+`mediacorrector` job (`drop_mediacorrector`). Its log names library files,
+which is Restricted. Read that log with `kubectl logs` while the Job still
+exists.
+
 **Known noise left to fix at the source.** NetworkManager's "IPv6 is disabled
 on this device" retries are dropped in the agent, not fixed: the real fix is in
 the node NetworkManager config. Drop the agent rule once that lands.

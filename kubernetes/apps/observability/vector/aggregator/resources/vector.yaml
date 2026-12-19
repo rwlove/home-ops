@@ -44,6 +44,16 @@ transforms:
       - kubernetes_remap
     condition: '!(.custom_app_name == "gonic" && contains(to_string(.message) ?? "", "please provide a \"u\" parameter"))'
 
+  # Drop every line from the mediacorrector CronJob. Its per-file log lines
+  # name library files, and those names must not be stored in Loki, where
+  # agents and digests query the namespace. Nothing from this app reaches
+  # Loki; read the pod log directly while the Job still exists.
+  drop_mediacorrector:
+    type: filter
+    inputs:
+      - drop_gonic_ping_noise
+    condition: '.custom_app_name != "mediacorrector"'
+
   # Restricted-content redaction and field whitelist for EVERY journal that
   # reaches :6002: the vector-agent DaemonSet (every cluster node) and the
   # host vectors on brain, beast and security-storage. One copy here, so the
@@ -87,7 +97,7 @@ sinks:
   loki_kubernetes:
     type: loki
     inputs:
-      - drop_gonic_ping_noise
+      - drop_mediacorrector
     endpoint: http://loki.observability.svc.cluster.local:3100
     encoding:
       codec: json

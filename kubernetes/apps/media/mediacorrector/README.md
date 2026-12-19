@@ -25,8 +25,10 @@ The job **deletes each source** once its HEVC copy has passed a full verify
 (stream layout, dimensions, frame rate, durations, and a complete decode). A
 source whose copy can't be fully checked, or that changed since the scan, is
 kept. An interrupted run (deadline, eviction, node loss) keeps the original
-and leaves no partial output; the next night resumes. The log is redacted to
-formats only (`--redact`): no file names, paths or sizes.
+and leaves no partial output; the next night resumes. The log is not redacted:
+it names every file the job encodes, keeps or deletes, so the operator can see
+exactly what a night did. That makes it Restricted. It stays in Loki
+(30-day retention), and agents and remote models must not read it.
 
 ## Failures and paging
 

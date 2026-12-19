@@ -947,7 +947,10 @@ K8S_RETRY_MAX_WAIT = 5   # seconds; caps the server's Retry-After
 def k8s_get(path):
     """GET a k8s API path. A 429 (API Priority and Fairness throttling) or 5xx is
     retried, honouring Retry-After up to K8S_RETRY_MAX_WAIT: one throttled read
-    failed a whole run on 2026-12-13 although the run's container restart passed."""
+    failed a whole run on 2026-12-13 although the run's container restart passed.
+    A connection-level URLError (DNS lookup, refused, timeout) is retried too: one
+    failed `kubernetes.default.svc` lookup mailed a checker failure on 2026-12-19
+    while the same run's other lookups and the next run were fine."""
     token_path = "/var/run/secrets/kubernetes.io/serviceaccount/token"
     ca_path = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
     with open(token_path) as f:
@@ -969,6 +972,10 @@ def k8s_get(path):
             except ValueError:
                 wait = attempt
             time.sleep(min(max(wait, 0.5), K8S_RETRY_MAX_WAIT))
+        except urllib.error.URLError:
+            if attempt == K8S_RETRIES:
+                raise
+            time.sleep(attempt)
 
 
 def unsettled_nodes():

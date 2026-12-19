@@ -522,6 +522,8 @@ class K8sGetRetry(unittest.TestCase):
             calls.append(1)
             if errors:
                 code = errors.pop(0)
+                if isinstance(code, Exception):
+                    raise code
                 raise urllib.error.HTTPError(req.full_url, code, "x", {"Retry-After": "1"}, None)
             return io.BytesIO(b'{"items": []}')
 
@@ -545,6 +547,21 @@ class K8sGetRetry(unittest.TestCase):
         import urllib.error
         with self.assertRaises(urllib.error.HTTPError):
             self._run([403])
+
+    def test_dns_failure_then_success(self):
+        import socket
+        import urllib.error
+        dns = urllib.error.URLError(socket.gaierror(-2, "Name or service not known"))
+        got, n, sleep = self._run([dns])
+        self.assertEqual((got, n), ({"items": []}, 2))
+        sleep.assert_called_once_with(1)
+
+    def test_dns_failure_gives_up_after_retries(self):
+        import socket
+        import urllib.error
+        dns = lambda: urllib.error.URLError(socket.gaierror(-2, "Name or service not known"))  # noqa: E731
+        with self.assertRaises(urllib.error.URLError):
+            self._run([dns(), dns(), dns()])
 
 
 AUTHZ_REGS = [

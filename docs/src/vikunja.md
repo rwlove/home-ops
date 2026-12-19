@@ -116,6 +116,38 @@ today (see **Consumers** below).
   project, and builds every todo line itself (plus the count of completed
   todos awaiting follow-up review).
 
+## Overview-note links (`obsidian-link`)
+
+A todo that needs more than its title gets a short overview note in the Obsidian
+vault, and the task description links to it. The link has to work from the
+morning-brief email on a laptop and a phone. Mail clients drop `obsidian://` hrefs,
+and notify-mcp only renders `http(s)` links, so the description carries an https URL
+to a small redirect page instead:
+
+```text
+https://obsidian-link.${SECRET_DOMAIN}/todos/<id>-<slug>
+  → page with obsidian://open?vault=claude&file=todos%2F<id>-<slug>
+  → the Obsidian app opens the note
+```
+
+- **App:** `kubernetes/apps/collab/obsidian-link/`, one `nginx-unprivileged`
+  container with a static config (`app/resources/default.conf`). It accepts only
+  `/todos/<slug>` with `[A-Za-z0-9._-]` and answers 404 for anything else. It has no
+  storage and no egress, and serves no vault content. The page tries the hand-off
+  automatically and also shows an "Open in Obsidian" button, because Android Chrome
+  can block an app hand-off that wasn't started by a tap.
+- **Auth:** `obsidian-link-public` exempts the route from the gateway extAuth.
+  The page returns nothing beyond the slug in its own URL, and a login bounce on
+  every tap from a phone mail app would defeat it. It is still internal-gateway
+  only (LAN/VPN).
+- **Brief:** `local-cron/app/resources/radar_brief.py` turns a todo's title into a
+  link when the description contains an `obsidian-link` URL (`_overview_url`).
+- **Writer:** the laptop `_shared/vikunja.py note` helper writes the note and the
+  description; `sync-notes` keeps the notes' `todo/open`/`todo/done` tags in step
+  with Vikunja.
+- **Client requirement:** Obsidian installed, with the vault synced (LiveSync)
+  under the name `claude`.
+
 ## SPOF note
 
 Vikunja + its CNPG cluster become a dependency for the fleet's task read/write path.

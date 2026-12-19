@@ -1,0 +1,22 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.envoyproxy.io/securitypolicy_v1alpha1.json
+#
+# Deliberate PUBLIC exemption from the internal gateway's default extAuth
+# (internal-default-extauth):
+# the route serves no data. It answers /todos/<slug> with a static page that
+# hands the browser an obsidian:// link built from that same slug, so the
+# vault itself is never reachable through it. Gating it behind Authelia would
+# add a login bounce to every todo link tapped from a phone mail app.
+# With mergeType unset, this most-specific policy fully overrides the
+# gateway-level extAuth for this route (per the SecurityPolicy CRD).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: obsidian-link-public
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: obsidian-link
+  authorization:
+    defaultAction: Allow

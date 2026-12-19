@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -55,7 +55,7 @@
       
     
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -3018,7 +3018,12 @@ the internet <em>before</em> the cluster, and a registered internet name would w
   <code>memory-mcp</code>, <code>home-assistant</code>, <code>birdcam-youtube</code>, <code>blackbox-exporter</code>,
   <code>vector-aggregator</code> and <code>immich-pet-tagger</code> (the top sources of 4-dot
   search-suffix misses, 2026-12-13 and 2026-12-14); <code>frigate</code> runs <code>ndots:2</code> for its
-  own reason.</li>
+  own reason. <code>loki</code> (chart value <code>loki.dnsConfig</code>) and <code>kagent-controller</code>
+  (a HelmRelease postRenderer: the chart has no <code>dnsConfig</code> value) follow, from
+  the 2026-12-18 re-measure. They still pay for names with fewer than 3 dots:
+  Loki's S3 endpoint (<code>&lt;svc&gt;.&lt;ns&gt;.svc</code>, from a Rook-generated ConfigMap), the
+  kagent controller's <code>idp</code>/<code>api</code>/<code>atenet-router.ate-system.svc</code> (chart-default
+  substrate names, mTLS-verified) and <code>mcp.&lt;domain&gt;</code>.</li>
 <li><strong>Operator-built pods get <code>ndots:3</code> at admission.</strong> The mcp-gateway broker
   dials every backend as <code>&lt;svc&gt;.&lt;ns&gt;.svc.cluster.local</code>, but its Deployment is
   built by the mcp-gateway controller (no <code>dnsConfig</code> field in the CRD or the
@@ -3104,8 +3109,10 @@ miss is a query that returned no IPs and ends in a search suffix:</p>
   NXDOMAIN answers.</li>
 <li><code>sum(increase(coredns_proxy_request_duration_seconds_count[1h]))</code>: queries
   CoreDNS forwarded off the cluster.</li>
-<li><code>sum(increase(cilium_proxy_upstream_reply_seconds_count{protocol_l7="dns",error="timeout"}[1h]))</code>:
-  DNS-proxy timeouts, which cause the 5 s client stalls.</li>
+<li><code>sum(increase(cilium_proxy_upstream_reply_seconds_count{protocol_l7="dns",error="timeout",scope="processingTime"}[1h]))</code>:
+  DNS-proxy timeouts, which cause the 5 s client stalls. Keep the <code>scope</code>
+  matcher: the metric repeats every query under 10 <code>scope</code> values, so a sum
+  without it counts each timeout 10 times.</li>
 </ul>
 <p>To see the actual names, run
 <code>hubble observe --protocol dns --type l7 --since 10m -o json</code> in each

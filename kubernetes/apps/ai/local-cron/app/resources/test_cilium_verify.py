@@ -532,6 +532,27 @@ class RecheckMode(unittest.TestCase):
             RECHECK_ROUTES_1213, query=_routes({"worker7": 0.0}), recheck=True),
             RECHECK_ROUTES_1213)
 
+    def test_1218_received_count_suppressed_both_modes(self):
+        for rc in (False, True):
+            with self.subTest(recheck=rc):
+                self.assertTrue(cilium_verify.is_bgp_routes_claim(
+                    RECHECK_ROUTES_1218, rc))
+                out = cilium_verify.suppress_false_bgp_routes(
+                    RECHECK_ROUTES_1218, query=_routes(val=12.0), recheck=rc)
+                self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_1218_real_zero_kept(self):
+        for rc in (False, True):
+            with self.subTest(recheck=rc):
+                self.assertEqual(cilium_verify.suppress_false_bgp_routes(
+                    RECHECK_ROUTES_1218, query=_routes({"worker7": 0.0}, 12.0),
+                    recheck=rc), RECHECK_ROUTES_1218)
+
+    def test_advertised_count_zero_not_a_claim(self):
+        body = ("PROBLEM:\n- worker7 BGP advertised count is 0; the gateway "
+                "sees no service routes from it.")
+        self.assertFalse(cilium_verify.is_bgp_routes_claim(body))
+
     def test_established_zero_advertised_not_a_claim(self):
         body = ("PROBLEM:\n- worker7 BGP peer established but 0 routes "
                 "advertised to the gateway.")
@@ -611,3 +632,11 @@ NOT_CLAIMS = [
 
 if __name__ == "__main__":
     unittest.main()
+
+# 2026-12-18 19:02 ET: no "routes" word at all -- "received count" read off the
+# CiliumBGPNodeConfig status, which holds the pre-UPDATE 0 written at session
+# establish. Prometheus read 12 on every node.
+RECHECK_ROUTES_1218 = (
+    "PROBLEM:\n- worker7 BGP peering: re-read the CiliumBGPNodeConfig for "
+    "worker7 after any config drift to see if the received count recovers to "
+    "11 or remains 0.")

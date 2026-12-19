@@ -94,6 +94,18 @@ spec:
             volumeMounts:
               - name: dind-externals
                 mountPath: /home/runner/tmpDir
+          # Docker Hub through zot for buildx builders: stage the default
+          # BuildKit config in a writable BUILDX_CONFIG dir (buildx keeps its
+          # builder state there, so the read-only ConfigMap can't be it).
+          - name: init-buildx-config
+            image: ghcr.io/home-operations/actions-runner:2.339.1@sha256:134b7ee276b3f4aa1dc2b5284355605110fea03d3517a21d9b14838b1e52a1dc
+            command: ["cp", "/config/buildkitd.default.toml", "/home/runner/buildx/"]
+            volumeMounts:
+              - name: registry-mirror
+                mountPath: /config
+                readOnly: true
+              - name: buildx-config
+                mountPath: /home/runner/buildx
           # The Docker daemon, as a native sidecar (restartPolicy: Always).
           - name: dind
             image: docker.io/library/docker:29.10.2-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c
@@ -118,6 +130,15 @@ spec:
               # overlayfs rootfs (avoids overlay-on-overlay).
               - name: var-lib-docker
                 mountPath: /var/lib/docker
+              # registry-mirrors: Docker Hub pulls (docker build, the buildx
+              # builder's own image) go through zot at its host-only
+              # address; dockerd falls back to Docker Hub if the mirror
+              # fails. Anonymous pulls from the shared egress IP hit Docker
+              # Hub's rate limit.
+              - name: registry-mirror
+                mountPath: /etc/docker/daemon.json
+                subPath: daemon.json
+                readOnly: true
         containers:
           - name: runner
             image: ghcr.io/home-operations/actions-runner:2.339.1@sha256:134b7ee276b3f4aa1dc2b5284355605110fea03d3517a21d9b14838b1e52a1dc
@@ -127,11 +148,15 @@ spec:
                 value: unix:///var/run/docker.sock
               - name: RUNNER_WAIT_FOR_DOCKER_IN_SECONDS
                 value: "120"
+              - name: BUILDX_CONFIG
+                value: /home/runner/buildx
             volumeMounts:
               - name: work
                 mountPath: /home/runner/_work
               - name: dind-sock
                 mountPath: /var/run
+              - name: buildx-config
+                mountPath: /home/runner/buildx
         volumes:
           - name: work
             emptyDir: {}
@@ -139,6 +164,11 @@ spec:
             emptyDir: {}
           - name: dind-externals
             emptyDir: {}
+          - name: buildx-config
+            emptyDir: {}
+          - name: registry-mirror
+            configMap:
+              name: arc-runner-set-containers-registry-mirror
           # Genuine scratch (storage rule 6): the docker graph rebuilds
           # every pod lifecycle (the set scales to 0). Bounded so a large
           # image build can't fill the node's root filesystem.

@@ -375,6 +375,44 @@ with `keepUntagged`: the 10 most recently synced and the 10 most recently
 pulled per repository, plus any pulled in the last 30 days.
 `deleteUntagged` still clears older ones.
 
+## Containers CI hits Docker Hub's rate limit
+
+**Symptom.** Jobs on the `arc-runner-set-containers` runners fail before
+any test runs with `toomanyrequests: You have reached your unauthenticated
+pull rate limit` while pulling a base image.
+
+**How it is meant to work.** The runners don't pull Docker Hub directly.
+They pull through ZOT, two ways:
+
+- **BuildKit** (the builders `setup-buildx-action` creates) reads
+  `$BUILDX_CONFIG/buildkitd.default.toml`, which mirrors `docker.io` to
+  `zot.${SECRET_DOMAIN}/docker.io`.
+- **dockerd** (in the dind sidecar) is used by `docker build` and by the
+  pull of the buildx builder's own image. Its `daemon.json` sets
+  `registry-mirrors` to `dockerhub.${SECRET_DOMAIN}`. dockerd's mirror
+  setting takes a host only, so the `zot-dockerhub` HTTPRoute serves ZOT's
+  `docker.io/` repositories at the registry root.
+
+Both fall back to Docker Hub when ZOT fails. A ZOT outage therefore brings
+back the anonymous rate limit, but builds don't hard-fail on it. The config
+lives in
+`kubernetes/apps/actions-runner-privileged/actions-runner-controller/runners/`.
+
+**Check.**
+
+```sh
+# the root-path mirror answers (expect a manifest index)
+curl -s -H 'Accept: application/vnd.oci.image.index.v1+json' \
+  "https://dockerhub.${SECRET_DOMAIN}/v2/library/alpine/manifests/3.25" | head -c 100
+# a runner pod is configured (while a job runs)
+kubectl -n actions-runner-privileged exec <runner-pod> -c runner -- cat /home/runner/buildx/buildkitd.default.toml
+```
+
+If ZOT is healthy and the limit still trips, check that the runner egress
+policy (`cnp-containers.yaml`) still allows `network/envoy` on 10443. The
+pod reaches ZOT through the internal gateway, and that traffic counts as
+in-cluster, so the wildcard FQDN rule doesn't cover it.
+
 ## MCP conformance emails during a network change
 
 **Symptom.** During switch or trunk work, the `mcp-conformance` CronJob

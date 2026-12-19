@@ -30,3 +30,15 @@ spec:
               protocol: TCP
             - port: "80"
               protocol: TCP
+    # zot, the in-cluster pull-through cache, through the internal envoy
+    # gateway (zot.${SECRET_DOMAIN}, dockerhub.${SECRET_DOMAIN}): Docker Hub
+    # pulls go there first. In-cluster traffic, so the world FQDN rule above
+    # doesn't cover it. Envoy listens on targetPort 10443.
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: network
+            app.kubernetes.io/name: envoy
+      toPorts:
+        - ports:
+            - port: "10443"
+              protocol: TCP

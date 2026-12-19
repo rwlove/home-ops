@@ -97,10 +97,14 @@ class Runner(unittest.TestCase):
             self.assertEqual(ld.digest_text(), ld.FALLBACK)
 
     def test_happy_path(self):
+        # digest_text() reads the real clock, so the fixture age must be relative to
+        # it, not to the fixed NOW: ago(0.1) went STALE once NOW was 10.5d past.
+        recent = (datetime.datetime.now(datetime.timezone.utc)
+                  - datetime.timedelta(days=0.1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         with mock.patch.object(ld.lv, "_backup_task_group_intervals",
                                return_value=INTERVALS), \
              mock.patch.object(ld.lv, "_get",
-                               return_value={"items": [vol("a", ago(0.1))]}):
+                               return_value={"items": [vol("a", recent)]}):
             self.assertIn("1 volumes: 1 CURRENT", ld.digest_text())
 
 

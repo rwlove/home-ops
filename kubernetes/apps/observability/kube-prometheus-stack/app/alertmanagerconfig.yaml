@@ -122,6 +122,25 @@ spec:
           - name: alertname
             value: WindmillFailureDetectionStale|WindmillWatchdogMissing|WindmillScheduleStale|WindmillScheduleWatchdogMissing|NodeXfsShutdown|NodeNvmeControllerFault|CPUThrottlingHigh|LokiRequestLatency|KagentTriageContextOverflow|ContainerMemoryNearLimit
             matchType: "=~"
+      # mediaops warnings (added 2026-12-19, ahead of the first mediaops
+      # rule). Every Mediaops* warning is a next-workday condition (a stage
+      # gone stale, a held run, a safety refusal, a bin to empty), so it
+      # goes to email, not Pushover. Matching on severity as well as the
+      # name is deliberate: Mediaops* criticals (the few conditions that
+      # should wake someone) skip this route and fall through to
+      # agent-bridge + the catch-all pushover exactly like any other
+      # critical. Own repeatInterval: several of these are standing
+      # conditions, and the inherited 6h would mail one four times a day.
+      # No `continue: true`: this replaces the pushover route for them.
+      - receiver: "email"
+        repeatInterval: 24h
+        matchers:
+          - name: alertname
+            value: "Mediaops.*"
+            matchType: "=~"
+          - name: severity
+            value: warning
+            matchType: "="
       # Catch-all pushover (added 2026-12-04, Rob-approved). Alertmanager
       # uses the root receiver only when NO child route matches, and a
       # `continue: true` match counts. Without this, anything matched only

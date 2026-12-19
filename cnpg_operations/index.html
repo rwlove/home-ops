@@ -3479,6 +3479,11 @@ acknowledged commit (RPO ~ 0 while a standby is healthy). With
 available, so losing replicas never blocks writes (unlike <code>required</code>).
 Trade-offs: one extra replica round-trip per commit, and if every standby
 is down the cluster silently falls back to async until one returns.
+<strong>Exception: <code>postgres-videodupfinder</code> runs <code>dataDurability: required</code></strong>
+(the mediaops lease and action journal must not lose a committed row on
+failover). There, losing <em>both</em> standbys blocks writes until one is
+healthy again; reads continue. Restore a standby rather than switching the
+cluster back to <code>preferred</code> mid-incident, unless mediaops is off.
 <code>synchronous_standby_names</code> is a <code>sighup</code> parameter: changing the stanza
 reloads the config, it does not restart pods or switch over. The
 instance-manager rewrites it on its own whenever a standby goes
@@ -3759,6 +3764,17 @@ does <strong>not</strong> manage <code>GRANT</code>s. Pattern (live example: the
    the cluster config (not a kustomize resource); apply it once as
    superuser on the primary, and again after any rebuild from backup.</li>
 </ol>
+<p>Variant with no hand-applied SQL: the mediaops roles on
+<code>postgres-videodupfinder</code> (<code>mediaops_owner</code>, <code>mediaops_main</code>,
+<code>mediaops_encoder</code>). Each has its own ExternalSecret that pulls only its
+two <code>DB_&lt;ROLE&gt;_USER</code> / <code>DB_&lt;ROLE&gt;_PASSWORD</code> fields from item <code>mediaops</code>.
+A CNPG <code>Database</code> object adopts the existing <code>videodupfinder</code> database
+(owner unchanged, <code>databaseReclaimPolicy: retain</code>) only to declare schema
+<code>mediaops</code> owned by <code>mediaops_owner</code>. Every grant inside that schema comes
+from the app's goose migrations, run as the owner. For the one-time catalog
+import the owner temporarily has <code>inRoles: [pg_read_all_data]</code> with
+<code>inherit: true</code> (membership privileges need inherit); both are removed
+once the import has run.</p>
 <p>Pre-existing hand-created roles (e.g. <code>health_ro</code>) are not declared and
 must not be added to <code>managed.roles</code> without first reconciling their
 attributes.</p>

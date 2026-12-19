@@ -658,6 +658,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#overview-note-links-obsidian-link" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Overview-note links (obsidian-link)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#spof-note" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2873,6 +2884,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#overview-note-links-obsidian-link" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Overview-note links (obsidian-link)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#spof-note" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3053,6 +3075,35 @@ today (see <strong>Consumers</strong> below).</p>
   now reads Vikunja directly with its own read token, pages the whole
   project, and builds every todo line itself (plus the count of completed
   todos awaiting follow-up review).</li>
+</ul>
+<h2 id="overview-note-links-obsidian-link">Overview-note links (<code>obsidian-link</code>)<a class="headerlink" href="#overview-note-links-obsidian-link" title="Permanent link">&para;</a></h2>
+<p>A todo that needs more than its title gets a short overview note in the Obsidian
+vault, and the task description links to it. The link has to work from the
+morning-brief email on a laptop and a phone. Mail clients drop <code>obsidian://</code> hrefs,
+and notify-mcp only renders <code>http(s)</code> links, so the description carries an https URL
+to a small redirect page instead:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>https://obsidian-link.${SECRET_DOMAIN}/todos/&lt;id&gt;-&lt;slug&gt;
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>  → page with obsidian://open?vault=claude&amp;file=todos%2F&lt;id&gt;-&lt;slug&gt;
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>  → the Obsidian app opens the note
+</span></code></pre></div>
+<ul>
+<li><strong>App:</strong> <code>kubernetes/apps/collab/obsidian-link/</code>, one <code>nginx-unprivileged</code>
+  container with a static config (<code>app/resources/default.conf</code>). It accepts only
+  <code>/todos/&lt;slug&gt;</code> with <code>[A-Za-z0-9._-]</code> and answers 404 for anything else. It has no
+  storage and no egress, and serves no vault content. The page tries the hand-off
+  automatically and also shows an "Open in Obsidian" button, because Android Chrome
+  can block an app hand-off that wasn't started by a tap.</li>
+<li><strong>Auth:</strong> <code>obsidian-link-public</code> exempts the route from the gateway extAuth.
+  The page returns nothing beyond the slug in its own URL, and a login bounce on
+  every tap from a phone mail app would defeat it. It is still internal-gateway
+  only (LAN/VPN).</li>
+<li><strong>Brief:</strong> <code>local-cron/app/resources/radar_brief.py</code> turns a todo's title into a
+  link when the description contains an <code>obsidian-link</code> URL (<code>_overview_url</code>).</li>
+<li><strong>Writer:</strong> the laptop <code>_shared/vikunja.py note</code> helper writes the note and the
+  description; <code>sync-notes</code> keeps the notes' <code>todo/open</code>/<code>todo/done</code> tags in step
+  with Vikunja.</li>
+<li><strong>Client requirement:</strong> Obsidian installed, with the vault synced (LiveSync)
+  under the name <code>claude</code>.</li>
 </ul>
 <h2 id="spof-note">SPOF note<a class="headerlink" href="#spof-note" title="Permanent link">&para;</a></h2>
 <p>Vikunja + its CNPG cluster become a dependency for the fleet's task read/write path.

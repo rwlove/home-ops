@@ -109,6 +109,21 @@ is a deliberate posture on a trusted single-homed LAN, not a defect: if peers ar
 `established` and exchanging routes, auth is not missing-and-broken, it is
 absent-by-design — do not flag it.
 
+## BGP route COUNTS come from Prometheus, never the `CiliumBGPNodeConfig` status
+`CiliumBGPNodeConfig .status.bgpInstances[].peers[].routeCount` is a snapshot
+the agent writes on peer events (session establish, agent restart), not on a
+timer. A session that comes up records `received: 0` seconds before the
+gateway's first UPDATE lands, and that `0` then sits in the status for days
+while the peer is in fact receiving the full table (2026-12-18: worker7's
+status read `received: 0` while its agent and Prometheus both read 12, the
+same as every other node). Session state in that status is current; the route
+counts are not. For received/advertised route counts, query
+`cilium_bgp_control_plane_received_routes` / `..._advertised_routes` per
+`node` (use `min_over_time` over your window). Only a count Prometheus shows
+at 0 or well below the other nodes is a finding. A `routeCount` that differs
+from its sibling nodes is never a finding by itself, not as a PROBLEM and not
+as a RECHECK.
+
 ## An empty metrics result is almost always YOUR blind spot, not an outage
 When a Prometheus query returns no series, the overwhelmingly likely cause is a
 query/datasource mistake on your side — NOT a cluster-wide scrape outage. Before

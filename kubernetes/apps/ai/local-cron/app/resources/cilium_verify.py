@@ -342,13 +342,20 @@ def suppress_false_bgp_auth(body, log=None, query=None):
 # but 0 routes; re-check in 4h to see if routes populate". "Session up/
 # established ... 0 routes" is the received-count claim by construction
 # (advertised routes are never phrased against the session state).
+#
+# 2026-12-18 19:02 ET it came back with no "routes" word at all: "re-read the
+# CiliumBGPNodeConfig for worker7 ... to see if the received count recovers to
+# 11 or remains 0". The CRD's routeCount is written on peer events only, so it
+# held the pre-UPDATE 0 while Prometheus read 12 on every node. "Received
+# (route) count ... 0" is the same received-count claim.
 _ROUTES_CLAIM = re.compile(
     r"(?i)(?:\b(?:receiv\w*|learn\w*)\b[^.\n]{0,40}?"
     r"(?:\b(?:0|zero|no|few|only[ \t]+\d+)[ \t]+routes?\b|\bno[ \t]+routes?\b)|"
     r"\b(?:0|zero|no)[ \t]+routes?[ \t]+(?:are[ \t]+|is[ \t]+|were[ \t]+|was[ \t]+)?"
     r"(?:received|learned|being[ \t]+received)|"
     r"\b(?:established|up)\b[ \t,]+(?:but|with|and)?[ \t]*"
-    r"(?:only[ \t]+)?(?:0|zero|no)[ \t]+routes?\b(?![ \t]+(?:advertis|export|announc)))"
+    r"(?:only[ \t]+)?(?:0|zero|no)[ \t]+routes?\b(?![ \t]+(?:advertis|export|announc))|"
+    r"\breceiv\w*[ \t]+(?:routes?[ \t]+)?count\b[^.\n]{0,60}?\b(?:0|zero)\b)"
 )
 _ROUTES_SESSION_FAULT = re.compile(
     r"(?i)not[ \t]+established|\bidle\b|\bflap|\bdown\b|\bactive\b[ \t]+state|"
@@ -369,7 +376,8 @@ Q_BGP_ROUTES = (
 # advertised routes are not received routes.
 _RECHECK_ROUTES_SUBJECT = re.compile(
     r"(?i)\b(?:receiv\w*|learn\w*)\b[^.\n]{0,20}?\broutes?\b|"
-    r"\broutes?\b[^.\n]{0,20}?\b(?:receiv\w*|learn\w*)\b")
+    r"\broutes?\b[^.\n]{0,20}?\b(?:receiv\w*|learn\w*)\b|"
+    r"\b(?:receiv\w*|learn\w*)[ \t]+(?:routes?[ \t]+)?count\b")
 _RECHECK_ROUTES_COUNT = re.compile(
     r"(?i)populat|\bcount\b|number[ \t]+of|how[ \t]+many|\bempty\b|"
     r"\b(?:0|zero|no|few)\b|start\w*[ \t]+(?:receiv|learn|arriv|com)")

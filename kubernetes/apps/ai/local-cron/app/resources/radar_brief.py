@@ -432,15 +432,32 @@ def _task_labels(task):
     return {(lb.get("title") or "").strip().lower() for lb in (task.get("labels") or [])} - {""}
 
 
+# The todo's Obsidian overview note, as written into the Vikunja description by
+# the laptop `_shared/vikunja.py note` helper. It is an https link to the
+# obsidian-link redirect page (collab/obsidian-link), because mail clients drop
+# obsidian:// hrefs and notify-mcp only renders http(s) links.
+_OVERVIEW_RE = re.compile(r"https://obsidian-link\.[A-Za-z0-9.-]+/todos/[A-Za-z0-9._-]+")
+
+
+def _overview_url(task):
+    m = _OVERVIEW_RE.search(task.get("description") or "")
+    return m.group(0) if m else ""
+
+
 def _task_item(task, badges=None, prefix=""):
     """`<badge> <prefix><title> (P3, robert-action)`: the owner is the leading
-    [Persona] tag, falling back to the task's persona label; see _mark."""
+    [Persona] tag, falling back to the task's persona label; see _mark. The
+    title links to the todo's overview note when it has one."""
     title = (task.get("title") or "").strip() or "(untitled task)"
     m = _PERSONA_TAG_RE.match(title)
     owner = ""
     if m:
         owner = m.group(1).strip().lower()
         title = title[m.end():].strip()
+    url = _overview_url(task)
+    if url:
+        # Brackets in the title would end notify-mcp's [text](url) match early.
+        title = "[%s](%s)" % (title.replace("[", "(").replace("]", ")"), url)
     labels = _task_labels(task)
     if not owner:
         owner = next(iter(sorted(labels - _NON_OWNER_LABELS)), "")

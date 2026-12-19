@@ -145,6 +145,32 @@ class TodoLines(unittest.TestCase):
         self.assertEqual(today, ["overdue — Orphan"])
 
 
+class OverviewLinks(unittest.TestCase):
+    URL = "https://obsidian-link.example.org/todos/504-call-the-clinic"
+
+    def linked(self, title, desc):
+        t = task(504, title, "2026-11-30T14:00:00Z", 2, ["crusher"])
+        t["description"] = desc
+        return rb.todo_lines([t], WED, WED_END)[0]
+
+    def test_title_links_to_overview(self):
+        desc = '<p>Call the clinic.</p><p>Overview: <a href="%s">open note</a></p>' % self.URL
+        self.assertEqual(self.linked("[crusher] Call the clinic", desc),
+                         ["overdue — [Call the clinic](%s) (P2) · crusher" % self.URL])
+
+    def test_no_overview_no_link(self):
+        self.assertEqual(self.linked("[crusher] Call the clinic", "plain text, https://example.org/x"),
+                         ["overdue — Call the clinic (P2) · crusher"])
+
+    def test_brackets_in_title_cannot_break_link(self):
+        out = self.linked("[crusher] Fix [the] thing", "Overview: " + self.URL)
+        self.assertEqual(out, ["overdue — [Fix (the) thing](%s) (P2) · crusher" % self.URL])
+
+    def test_missing_description(self):
+        t = task(1, "[crusher] No desc", "2026-11-30T14:00:00Z", 0, ["crusher"])
+        self.assertEqual(rb.todo_lines([t], WED, WED_END)[0], ["overdue — No desc · crusher"])
+
+
 class BuildBrief(unittest.TestCase):
     FOOTER = "### Open PRs awaiting you\n\n- PR #1 (CI state not available) — https://example/pull/1"
 

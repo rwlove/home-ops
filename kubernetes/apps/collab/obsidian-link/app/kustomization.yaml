@@ -1,0 +1,17 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ./helmrelease.yaml
+  - ./securitypolicy-public.yaml
+configMapGenerator:
+  - name: obsidian-link-nginx
+    files:
+      - default.conf=./resources/default.conf
+generatorOptions:
+  disableNameSuffixHash: true
+  annotations:
+    # nginx variables ($slug, $uri) would be eaten by Flux's postBuild envsubst.
+    # The HelmRelease (route ${SECRET_DOMAIN}) is still substituted.
+    kustomize.toolkit.fluxcd.io/substitute: disabled

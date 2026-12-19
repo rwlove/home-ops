@@ -35,11 +35,13 @@ spec:
   postgresql:
     parameters:
       timezone: "America/New_York"
-    # Quorum sync replication, self-healing mode: commits wait for 1 healthy
-    # standby; with no healthy standby writes continue (no write outage).
+    # Quorum sync replication, required mode (mediaops Q28): every commit waits
+    # for 1 healthy standby, so a failover cannot lose a committed lease or
+    # action row. Trade-off: with BOTH standbys down, writes block until one
+    # returns (videodupfinder and mediaops alike). Reads are unaffected.
     # sighup-only change (synchronous_standby_names): no restart/switchover.
     synchronous:
-      dataDurability: preferred
+      dataDurability: required
       method: any
       number: 1
 
@@ -57,6 +59,56 @@ spec:
       memory: 256Mi
     limits:
       memory: 1Gi
+
+  # mediaops roles (design 6.10). CNPG owns login and password only; grants,
+  # REVOKE ... FROM PUBLIC and timeouts come from mediaops' goose migrations.
+  # Passwords: 1Password item `mediaops`, one ExternalSecret per role.
+  managed:
+    roles:
+      - name: mediaops_owner
+        ensure: present
+        comment: mediaops - owns schema mediaops; migrate init container only
+        login: true
+        # inherit + pg_read_all_data: SELECT on videodupfinder's public.* for
+        # the one-time import (goose migration 00003). Remove both in the
+        # follow-up PR once the import has run.
+        inherit: true
+        inRoles:
+          - pg_read_all_data
+        superuser: false
+        createdb: false
+        createrole: false
+        replication: false
+        bypassrls: false
+        connectionLimit: 2
+        passwordSecret:
+          name: postgres-videodupfinder-mediaops-owner
+      - name: mediaops_main
+        ensure: present
+        comment: mediaops - main StatefulSet
+        login: true
+        inherit: false
+        superuser: false
+        createdb: false
+        createrole: false
+        replication: false
+        bypassrls: false
+        connectionLimit: 12
+        passwordSecret:
+          name: postgres-videodupfinder-mediaops-main
+      - name: mediaops_encoder
+        ensure: present
+        comment: mediaops - encoder CronJob
+        login: true
+        inherit: false
+        superuser: false
+        createdb: false
+        createrole: false
+        replication: false
+        bypassrls: false
+        connectionLimit: 4
+        passwordSecret:
+          name: postgres-videodupfinder-mediaops-encoder
 
   enableSuperuserAccess: true
   superuserSecret:

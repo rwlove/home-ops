@@ -178,6 +178,11 @@ acknowledged commit (RPO ~ 0 while a standby is healthy). With
 available, so losing replicas never blocks writes (unlike `required`).
 Trade-offs: one extra replica round-trip per commit, and if every standby
 is down the cluster silently falls back to async until one returns.
+**Exception: `postgres-videodupfinder` runs `dataDurability: required`**
+(the mediaops lease and action journal must not lose a committed row on
+failover). There, losing *both* standbys blocks writes until one is
+healthy again; reads continue. Restore a standby rather than switching the
+cluster back to `preferred` mid-incident, unless mediaops is off.
 `synchronous_standby_names` is a `sighup` parameter: changing the stanza
 reloads the config, it does not restart pods or switch over. The
 instance-manager rewrites it on its own whenever a standby goes
@@ -512,6 +517,18 @@ does **not** manage `GRANT`s. Pattern (live example: the `arnold` role on
 3. Privileges live in a checked-in, idempotent `grants-<role>.sql` next to
    the cluster config (not a kustomize resource); apply it once as
    superuser on the primary, and again after any rebuild from backup.
+
+Variant with no hand-applied SQL: the mediaops roles on
+`postgres-videodupfinder` (`mediaops_owner`, `mediaops_main`,
+`mediaops_encoder`). Each has its own ExternalSecret that pulls only its
+two `DB_<ROLE>_USER` / `DB_<ROLE>_PASSWORD` fields from item `mediaops`.
+A CNPG `Database` object adopts the existing `videodupfinder` database
+(owner unchanged, `databaseReclaimPolicy: retain`) only to declare schema
+`mediaops` owned by `mediaops_owner`. Every grant inside that schema comes
+from the app's goose migrations, run as the owner. For the one-time catalog
+import the owner temporarily has `inRoles: [pg_read_all_data]` with
+`inherit: true` (membership privileges need inherit); both are removed
+once the import has run.
 
 Pre-existing hand-created roles (e.g. `health_ro`) are not declared and
 must not be added to `managed.roles` without first reconciling their

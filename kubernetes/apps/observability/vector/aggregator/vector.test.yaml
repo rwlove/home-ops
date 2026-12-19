@@ -118,3 +118,32 @@ tests:
               assert_eq!(.custom_app_name, "kube-apiserver-audit")
               assert!(!exists(.pod_labels))
               assert_eq!(.verb, "patch")
+
+  - name: mediacorrector lines never reach Loki
+    inputs:
+      - insert_at: kubernetes_remap
+        type: log
+        log_fields:
+          message: synthetic line standing in for a per-file log line
+          'pod_labels."app.kubernetes.io/name"': mediacorrector
+          kubernetes.pod_namespace: media
+          kubernetes.pod_node_name: worker1.example.invalid
+    no_outputs_from:
+      - drop_mediacorrector
+
+  - name: another app in the same namespace still reaches Loki
+    inputs:
+      - insert_at: kubernetes_remap
+        type: log
+        log_fields:
+          message: synthetic line
+          'pod_labels."app.kubernetes.io/name"': exampleapp
+          kubernetes.pod_namespace: media
+          kubernetes.pod_node_name: worker1.example.invalid
+    outputs:
+      - extract_from: drop_mediacorrector
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.custom_app_name, "exampleapp")
+              assert_eq!(.message, "synthetic line")

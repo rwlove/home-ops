@@ -27,8 +27,10 @@ source whose copy can't be fully checked, or that changed since the scan, is
 kept. An interrupted run (deadline, eviction, node loss) keeps the original
 and leaves no partial output; the next night resumes. The log is not redacted:
 it names every file the job encodes, keeps or deletes, so the operator can see
-exactly what a night did. That makes it Restricted. It stays in Loki
-(30-day retention), and agents and remote models must not read it.
+exactly what a night did. That makes it Restricted. The Vector aggregator
+drops every line from this app (`drop_mediacorrector`), so the log never
+reaches Loki. Read it with `kubectl logs` while the Job still exists (24 hours
+after it finishes). Agents and remote models must not read it.
 
 ## Failures and paging
 

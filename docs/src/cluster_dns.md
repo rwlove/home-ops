@@ -92,7 +92,12 @@ Instead:
   `memory-mcp`, `home-assistant`, `birdcam-youtube`, `blackbox-exporter`,
   `vector-aggregator` and `immich-pet-tagger` (the top sources of 4-dot
   search-suffix misses, 2026-12-13 and 2026-12-14); `frigate` runs `ndots:2` for its
-  own reason.
+  own reason. `loki` (chart value `loki.dnsConfig`) and `kagent-controller`
+  (a HelmRelease postRenderer: the chart has no `dnsConfig` value) follow, from
+  the 2026-12-18 re-measure. They still pay for names with fewer than 3 dots:
+  Loki's S3 endpoint (`<svc>.<ns>.svc`, from a Rook-generated ConfigMap), the
+  kagent controller's `idp`/`api`/`atenet-router.ate-system.svc` (chart-default
+  substrate names, mTLS-verified) and `mcp.<domain>`.
 - **Operator-built pods get `ndots:3` at admission.** The mcp-gateway broker
   dials every backend as `<svc>.<ns>.svc.cluster.local`, but its Deployment is
   built by the mcp-gateway controller (no `dnsConfig` field in the CRD or the
@@ -188,8 +193,10 @@ Cluster-wide context:
   NXDOMAIN answers.
 - `sum(increase(coredns_proxy_request_duration_seconds_count[1h]))`: queries
   CoreDNS forwarded off the cluster.
-- `sum(increase(cilium_proxy_upstream_reply_seconds_count{protocol_l7="dns",error="timeout"}[1h]))`:
-  DNS-proxy timeouts, which cause the 5 s client stalls.
+- `sum(increase(cilium_proxy_upstream_reply_seconds_count{protocol_l7="dns",error="timeout",scope="processingTime"}[1h]))`:
+  DNS-proxy timeouts, which cause the 5 s client stalls. Keep the `scope`
+  matcher: the metric repeats every query under 10 `scope` values, so a sum
+  without it counts each timeout 10 times.
 
 To see the actual names, run
 `hubble observe --protocol dns --type l7 --since 10m -o json` in each

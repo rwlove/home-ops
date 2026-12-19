@@ -24,3 +24,26 @@ spec:
   valuesFrom:
     - kind: ConfigMap
       name: kagent-values
+  # The chart has no dnsConfig value for the controller. ndots:3 sends its 4-dot
+  # in-cluster names (kagent-tools/kagent-controller.ai.svc.cluster.local, the
+  # postgres -rw service, the OTel collector) straight to CoreDNS instead of
+  # through every search suffix first. Names with <3 dots (idp.ate-system.svc,
+  # mcp.<domain>) expand as before. See docs/src/cluster_dns.md.
+  postRenderers:
+    - kustomize:
+        patches:
+          - patch: |-
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: kagent-controller
+              spec:
+                template:
+                  spec:
+                    dnsConfig:
+                      options:
+                        - name: ndots
+                          value: "3"
+            target:
+              kind: Deployment
+              name: kagent-controller

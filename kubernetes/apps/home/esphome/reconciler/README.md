@@ -65,7 +65,10 @@ device is untouched: it is skipped, reported in the email, and its
 `compile_failures` count in the state file goes up. Candidates are sorted by
 that count (then by name), so a device that keeps failing moves to the back of
 later batches instead of blocking the rest of the fleet. A successful flash
-resets the count. Before 2026-11-23 a compile failure stopped the run, and
+resets the count. The email quotes the compile output from the first error
+marker (`Failed config`, `ERROR`, `error:`), up to 30 lines, because ESPHome
+prints the message above the YAML it quotes; with no marker it falls back to
+the last 8 lines. Before 2026-11-23 a compile failure stopped the run, and
 because candidates were sorted by name, one voice satellite timing out every
 night held up every device behind it. `MAX_PER_RUN` (default 3)
 caps each run; the rest defer to subsequent runs. A core image bump marks the

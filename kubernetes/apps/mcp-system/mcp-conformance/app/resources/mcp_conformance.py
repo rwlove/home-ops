@@ -131,6 +131,16 @@ failed twice 5s apart and emailed although the restart was routine and the
 paperless-mcp pod itself was healthy. Each upstream namespace needs pod list
 RBAC (../config-<namespace>).
 
+Backend pod state: every Check B failure (and every vanished backend) names
+the backend's pods and their state -- phase, Ready, restarts, uptime -- so a
+failure triages itself: a healthy, long-running pod points at the app or the
+federation path, a restarting or unready one at the pod. A backend whose pods
+live in a namespace where the probe has no pod list RBAC names them in
+canary-tools.yaml (`pods`: namespace + names) and gets a resourceNames-scoped
+`get` Role there instead (../config-<namespace>). 2026-12-20: the esphome
+backend moved to the Device Builder's own MCP endpoint in `home`, where the
+probe had no RBAC, so its failures carried no pod detail at all.
+
 Previous-run gate: a Check B failure emails only if the same backend also
 failed on the previous run, so any backend down for less than one cron
 interval stays silent with no per-backend config: an in-place app restart,
@@ -206,6 +216,11 @@ STATE_MAX_AGE_S = 40 * 60
 # Waits between token-mint attempts on a 5xx/timeout (3 attempts, ~45s total).
 MINT_RETRY_DELAYS_S = (15, 30)
 PROBE_USER_AGENT = "mcp-conformance-probe"
+# registration -> {"namespace": ns, "names": [pod, ...]} from canary-tools.yaml
+# backends[].pods. Such a backend's pods are read by name (RBAC `get` scoped by
+# resourceNames) instead of route -> Service -> selector -> pod list, which
+# would need list on every pod in that namespace. Filled in by main().
+NAMED_PODS = {}
 
 
 def log(msg):
@@ -713,7 +728,7 @@ def prefix_presence_findings(vanished):
     for b in vanished:
         name = backend_label(b["registration"])
         health = backend_health(b["registration"])
-        if health:
+        if health and health["notes"]:
             cause = unhealthy_cause(name, health)
             look = health["look"]
         else:
@@ -732,10 +747,17 @@ def prefix_presence_findings(vanished):
             "  What's broken: none of the %s tools (%s*) show up in the gateway's tool list, "
             "so no consumer can see or call them.\n"
             "  Likely cause: %s\n"
-            "  Where to look: %s"
-            % (name.upper(), name, b["prefix"], cause, look)
+            "  Where to look: %s%s"
+            % (name.upper(), name, b["prefix"], cause, look, pod_state_line(health))
         )
     return findings
+
+
+def pod_state_line(health):
+    """'\n  Backend pods: ...' for a finding, or '' when the pods are unknown."""
+    if not health or not health.get("state"):
+        return ""
+    return "\n  Backend pods: %s" % health["state"]
 
 
 # --------------------------------------------------------------------------
@@ -808,17 +830,17 @@ def render_call_failures(call_failures, now=None):
             how += ", and also failed on the previous run %d min earlier" % round((now - f["previous_run"]) / 60)
         cause, look = explain_call_error(name, f["errors"][0])
         health = backend_health(registration)
-        if health:
+        if health and health["notes"]:
             cause, look = unhealthy_cause(name, health), health["look"]
         findings.append(
             "%s TOOLS ARE FAILING\n"
             "  Who's affected: %s can't use the %s tools.\n"
             "  How we know: a read-only test call (%s) %s.\n"
             "  Likely cause: %s\n"
-            "  Where to look: %s\n"
+            "  Where to look: %s%s\n"
             "  Raw error: %s"
             % (name.upper(), join_and([consumer_label(c) for c in f["consumers"]]), name,
-               f["tool"], how, cause, look, " | ".join(f["errors"]))
+               f["tool"], how, cause, look, pod_state_line(health), " | ".join(f["errors"]))
         )
     return findings
 
@@ -1152,7 +1174,19 @@ def _ago(seconds):
 
 
 def backend_pods(registration):
-    """(namespace, [pod objects]) behind one MCPServerRegistration."""
+    """(namespace, [pod objects]) behind one MCPServerRegistration. A backend
+    with named pods (NAMED_PODS) is read pod by pod; a named pod that does not
+    exist is left out, so "no pod" shows up as an empty list."""
+    named = NAMED_PODS.get(registration)
+    if named:
+        ns, pods = named["namespace"], []
+        for pod_name in named["names"]:
+            try:
+                pods.append(k8s_get("/api/v1/namespaces/%s/pods/%s" % (ns, pod_name)))
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+        return ns, pods
     reg = k8s_get("/apis/mcp.kuadrant.io/v1/namespaces/mcp-system/mcpserverregistrations/%s" % registration)
     route_name = reg["spec"]["targetRef"]["name"]
     route = k8s_get("/apis/gateway.networking.k8s.io/v1/namespaces/mcp-system/httproutes/%s" % route_name)
@@ -1185,10 +1219,48 @@ def memory_pressure_notes(ns, pod):
     return notes
 
 
+def _since(stamp, now):
+    try:
+        return now - calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
+    except Exception:
+        return None
+
+
+def _uptime(seconds):
+    minutes = int(seconds // 60)
+    if minutes < 120:
+        return "%d min" % minutes
+    if minutes < 48 * 60:
+        return "%dh" % (minutes // 60)
+    return "%dd" % (minutes // (24 * 60))
+
+
+def pod_state(ns, pod, now):
+    """'ns/name: Running, Ready, 0 restarts, up 3d' (plus any waiting reason)."""
+    meta, status = pod.get("metadata") or {}, pod.get("status") or {}
+    ready = any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions") or [])
+    statuses = status.get("containerStatuses") or []
+    restarts = sum(int(cs.get("restartCount") or 0) for cs in statuses)
+    parts = [status.get("phase") or "Unknown", "Ready" if ready else "NOT Ready",
+             "%d restart%s" % (restarts, "" if restarts == 1 else "s")]
+    up = _since(status.get("startTime") or "", now)
+    if up is not None:
+        parts.append("up %s" % _uptime(up))
+    if meta.get("deletionTimestamp"):
+        parts.append("terminating")
+    for cs in statuses:
+        reason = ((cs.get("state") or {}).get("waiting") or {}).get("reason")
+        if reason:
+            parts.append("%s waiting: %s" % (cs.get("name"), reason))
+    return "%s/%s: %s" % (ns, meta.get("name"), ", ".join(parts))
+
+
 def backend_health(registration):
-    """{"notes": [...], "look": str} when the backend's pods are unhealthy,
-    else None. Never raises: a lookup error is logged and returns None so
-    the caller keeps its generic text."""
+    """{"notes": [...], "look": str, "state": str} for the backend's pods, or
+    None when they can't be found (selector-less Service, lookup error).
+    `notes` is empty when the pods look healthy; `state` always names each
+    pod's phase, readiness, restarts and uptime. Never raises: a lookup error
+    is logged and returns None so the caller keeps its generic text."""
     try:
         ns, pods = backend_pods(registration)
     except Exception as e:
@@ -1198,7 +1270,8 @@ def backend_health(registration):
         return None
     if not pods:
         return {"notes": ["no pod is running behind it"],
-                "look": "kubectl -n %s get deploy,statefulset,pods   (why is it scaled down or not scheduling?)" % ns}
+                "look": "kubectl -n %s get deploy,statefulset,pods   (why is it scaled down or not scheduling?)" % ns,
+                "state": "no pod in %s" % ns}
     now = time.time()
     notes = []
     for pod in pods:
@@ -1219,11 +1292,10 @@ def backend_health(registration):
             notes += memory_pressure_notes(ns, pod)
         except Exception as e:
             log("WARN: memory lookup for %s/%s failed: %r" % (ns, name, e))
-    if not notes:
-        return None
     pod = pods[0]["metadata"]["name"]
     return {"notes": notes,
-            "look": "kubectl -n %s describe pod %s   (then: kubectl -n %s logs %s --previous)" % (ns, pod, ns, pod)}
+            "look": "kubectl -n %s describe pod %s   (then: kubectl -n %s logs %s --previous)" % (ns, pod, ns, pod),
+            "state": "; ".join(pod_state(ns, p, now) for p in pods)}
 
 
 def unhealthy_cause(name, health):
@@ -1622,6 +1694,7 @@ def main():
         manifest = json.load(f)
     profiles = manifest["consumer_profiles"]
     backends = manifest["backends"]
+    NAMED_PODS.update({b["registration"]: b["pods"] for b in backends if b.get("pods")})
 
     try:
         token = mint_token_with_retry()

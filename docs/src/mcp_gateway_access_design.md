@@ -52,9 +52,14 @@ its hard constraints carry forward here unchanged.
 > `tools/call` a consumer makes outside its virtual server, keyed on a consumer
 > header its route sets. It denies nothing yet. See
 > [Call-time authorization (stage 3)](#call-time-authorization-stage-3).
+>
+> **2026-12-20: one tool denied for real, ahead of stage 4.** `esphome_set_secret`
+> gets a 403 on every consumer route. That's one enforced policy with one exact
+> rule, next to the dry-run ones. See
+> [Enforced deny ahead of stage 4](#enforced-deny-ahead-of-stage-4).
 
 Owner: home-ops
-Last updated: 2026-12-14
+Last updated: 2026-12-20
 
 ## Edge virtual-server allowlist
 
@@ -537,6 +542,73 @@ counter.
 - **Listing still leaks names.** `discover_tools` shows tool names outside the
   virtual server. That is a listing leak, not a call.
 - **Elicitation responses** carry no method and are not matched.
+
+### Enforced deny ahead of stage 4
+
+Some tools no consumer should ever call, whatever the soak shows. Those are
+denied now, enforced, instead of waiting for the whole policy to flip.
+
+- **List:** `tools/mcp-tool-authz-enforced-deny.yaml` (a `tool` and a
+  `reason` per entry). Today it holds one tool, `esphome_set_secret`, the
+  ESPHome Device Builder's only secrets-writing tool.
+- **Output:** the generator renders the list into
+  `authorizationpolicy-tool-authz-enforced.yaml`: one AuthorizationPolicy,
+  `mcp-tool-authz-enforced-deny`, with no `istio.io/dry-run` annotation.
+  Each entry becomes one rule with three exact values, `x-mcp-method` =
+  `tools/call`, `x-mcp-servername` = the owning registration, and
+  `x-mcp-toolname` = the tool minus its prefix. There's no consumer
+  condition, so it applies to every route, including traffic that arrives
+  with no consumer header.
+- **Guards (each one fails the generator, so CI fails):**
+  - A listed tool that's in any virtual server. A deny must never take a
+    tool away from a consumer that lists it.
+  - A tool owned by the unprefixed registration. After a prefix rename, the
+    name would otherwise fall to the wrong server and the rule would match
+    nothing.
+  - A wildcard in a tool name, a missing reason, or a duplicate entry.
+  - The output file missing from the mcp-gateway kustomization, which would
+    leave the policy unapplied.
+  - `--check` covers both files.
+- **Same mechanism as stage 3.** The rule keys on the router-set headers that
+  Check E's negative controls already prove are overwritten before RBAC. The
+  live filter order (`envoy.filters.http.ext_proc` before
+  `envoy.filters.http.rbac` on the 8080 listener, stage 4 gate 3) was read
+  from `config_dump` on 2026-12-20. Istio renders enforced and dry-run DENY
+  policies into the same RBAC filter, as `rules` and `shadow_rules`, so
+  adding this leaves the shadow rules unchanged.
+- **Gate 2 doesn't block it.** The open host/remote-node path lets a node
+  forge `x-mcp-consumer`. It can't help a caller bypass this rule, because
+  the rule ignores the consumer. The router-set headers are overwritten for
+  every caller.
+
+How it was proven before merge (2026-12-20):
+
+- Istio's live rendering of all 61 dry-run rules was reproduced exactly by
+  a translation of the generated YAML. That translation, plus this policy,
+  ran in a local Envoy: istio/proxyv2 1.32.2 with the production broker
+  image as the ext_proc router and the production ESPHome image as the
+  backend.
+- `esphome_set_secret` got 403 `RBAC: access denied` as laptop, kagent,
+  openwebui and with no consumer header. It also got 403 with spoofed
+  `x-mcp-toolname`, `x-mcp-servername` and `x-mcp-method` headers.
+- `set_secret` on a second registration (the same upstream tool name on a
+  different server) was not denied.
+- Every other ESPHome call returned 200 for every consumer: `list_devices`,
+  `validate_config`, `get_config`, `list_secret_names`, `initialize` and
+  `tools/list`.
+- The shadow counters were identical with and without the policy.
+- With the production policy set alone (no enforced rule), the same
+  `set_secret` calls reached the backend.
+
+After merge: a `tools/call` of `esphome_set_secret` through
+`/laptop/mcp/stateful` must get 403 `RBAC: access denied`. Read
+`envoy_http_rbac` with `authz_enforce_result="denied"` on
+`job="mcp-system/mcp-gateway-istio"`, and the
+`ns[mcp-system]-policy[mcp-tool-authz-enforced-deny]-rule[0]` key under
+`rules` in the RBAC filter's `config_dump`.
+
+Rollback: revert the PR, or remove the entry and regenerate. That deletes
+the policy. It's an xDS push with no restart.
 
 ### Stage 4: what flips
 

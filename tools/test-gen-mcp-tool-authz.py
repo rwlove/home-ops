@@ -17,6 +17,9 @@ import yaml
 
 SCRIPT = Path(__file__).resolve().parent / "gen-mcp-tool-authz.py"
 OUT = "kubernetes/apps/mcp-system/mcp-gateway/app/authorizationpolicy-tool-authz.yaml"
+ENF_OUT = "kubernetes/apps/mcp-system/mcp-gateway/app/authorizationpolicy-tool-authz-enforced.yaml"
+DENY_FILE = "tools/mcp-tool-authz-enforced-deny.yaml"
+KUST = "apps/mcp-system/mcp-gateway/app/kustomization.yaml"
 
 
 def reg(name, prefix=None):
@@ -57,8 +60,24 @@ def base_tree():
     }
 
 
+def kust(*resources):
+    return {"apiVersion": "kustomize.config.k8s.io/v1beta1", "kind": "Kustomization",
+            "resources": list(resources)}
+
+
+def enforced_tree():
+    """base_tree plus an mcp-gateway kustomization that lists the enforced file."""
+    tree = base_tree()
+    tree[KUST] = [kust("./authorizationpolicy-tool-authz-enforced.yaml", "./authorizationpolicy-tool-authz.yaml")]
+    return tree
+
+
+def deny(*entries):
+    return {"deny": [{"tool": t, "reason": "test"} for t in entries]}
+
+
 class GenTest(unittest.TestCase):
-    def run_gen(self, tree, *args, keep=None):
+    def run_gen(self, tree, *args, keep=None, deny_list=None):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         root = Path(d)
@@ -66,12 +85,20 @@ class GenTest(unittest.TestCase):
             p = root / "kubernetes" / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text("".join("---\n" + yaml.safe_dump(doc, sort_keys=False) for doc in docs))
+        if deny_list is not None:
+            (root / "tools").mkdir(exist_ok=True)
+            (root / DENY_FILE).write_text("---\n" + yaml.safe_dump(deny_list, sort_keys=False))
         res = subprocess.run([sys.executable, str(SCRIPT), "--root", str(root), *args],
                              capture_output=True, text=True, check=False)
         out = root / OUT
         policies = {}
         if out.exists():
             for doc in yaml.safe_load_all(out.read_text()):
+                if doc:
+                    policies[doc["metadata"]["name"]] = doc
+        enf = root / ENF_OUT
+        if enf.exists():
+            for doc in yaml.safe_load_all(enf.read_text()):
                 if doc:
                     policies[doc["metadata"]["name"]] = doc
         if keep is not None:
@@ -255,6 +282,120 @@ class GenTest(unittest.TestCase):
         text = (keep[0] / OUT).read_text()
         self.assertIn('istio.io/dry-run: "true"', text)
         self.assertNotIn("'", text.split("---", 1)[1])
+
+
+class EnforcedDenyTest(GenTest):
+    """The enforced-deny list: exact, consumer-independent, never dry-run, and
+    never allowed to take away a tool a virtual server lists."""
+
+    def test_no_deny_file_means_no_enforced_output(self):
+        keep = []
+        res, pol = self.run_gen(base_tree(), keep=keep)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("mcp-tool-authz-enforced-deny", pol)
+        self.assertFalse((keep[0] / ENF_OUT).exists())
+
+    def test_renders_one_exact_enforced_rule_per_tool(self):
+        # alpha_write and beta_rw_drop are in no virtual server.
+        res, pol = self.run_gen(enforced_tree(), deny_list=deny("alpha_write", "beta_rw_drop"))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        p = pol["mcp-tool-authz-enforced-deny"]
+        self.assertNotIn("annotations", p["metadata"])  # enforced, not dry-run
+        self.assertEqual(p["spec"]["action"], "DENY")
+        self.assertEqual(p["spec"]["targetRefs"][0]["name"], "mcp-gateway")
+        got = [self.when(r) for r in p["spec"]["rules"]]
+        for w in got:
+            # exact values only: no consumer condition, no notValues, no wildcard
+            self.assertEqual(set(w), {"request.headers[x-mcp-method]", "request.headers[x-mcp-servername]",
+                                      "request.headers[x-mcp-toolname]"})
+            for cond in w.values():
+                self.assertNotIn("notValues", cond)
+                self.assertEqual(len(cond["values"]), 1)
+                self.assertNotIn("*", cond["values"][0])
+            self.assertEqual(w["request.headers[x-mcp-method]"]["values"], ["tools/call"])
+        pairs = [(w["request.headers[x-mcp-servername]"]["values"][0], w["request.headers[x-mcp-toolname]"]["values"][0])
+                 for w in got]
+        # longest prefix wins here too: beta_rw_drop belongs to betarw-tools, not beta-tools
+        self.assertEqual(pairs, [("mcp-system/alpha-tools", "write"), ("mcp-system/betarw-tools", "drop")])
+
+    def test_dry_run_policies_are_unchanged_by_the_enforced_list(self):
+        _, plain = self.run_gen(enforced_tree())
+        _, with_deny = self.run_gen(enforced_tree(), deny_list=deny("alpha_write"))
+        for name, p in plain.items():
+            self.assertEqual(with_deny[name], p)
+            self.assertEqual(p["metadata"]["annotations"], {"istio.io/dry-run": "true"})
+
+    def test_tool_in_a_virtual_server_fails(self):
+        res, _ = self.run_gen(enforced_tree(), deny_list=deny("alpha_read"))
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("a deny must never take a tool away", res.stderr)
+        self.assertIn("mcp-system/one", res.stderr)
+
+    def test_tool_of_the_unprefixed_registration_fails(self):
+        # esphome_set_secret with no esphome_ registration would fall to home-tools
+        res, _ = self.run_gen(enforced_tree(), deny_list=deny("esphome_set_secret"))
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("unprefixed registration", res.stderr)
+
+    def test_bad_entries_fail(self):
+        cases = {
+            "wildcard": ({"deny": [{"tool": "alpha_*", "reason": "x"}]}, "wildcard"),
+            "no reason": ({"deny": [{"tool": "alpha_write"}]}, "needs a `reason`"),
+            "duplicate": (deny("alpha_write", "alpha_write"), "listed twice"),
+            "not a list": ({"deny": "alpha_write"}, "top-level `deny:` list"),
+            "exactly a prefix": (deny("alpha_"), "exactly the prefix"),
+        }
+        for name, (dl, msg) in cases.items():
+            with self.subTest(case=name):
+                res, _ = self.run_gen(enforced_tree(), deny_list=dl)
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn(msg, res.stderr)
+
+    def test_enforced_file_must_be_in_the_kustomization(self):
+        res, _ = self.run_gen(base_tree(), deny_list=deny("alpha_write"))
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("would never be applied", res.stderr)
+
+    def test_check_mode_covers_the_enforced_file(self):
+        keep = []
+        res, _ = self.run_gen(enforced_tree(), keep=keep, deny_list=deny("alpha_write"))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        root = keep[0]
+
+        def check():
+            return subprocess.run([sys.executable, str(SCRIPT), "--root", str(root), "--check"],
+                                  capture_output=True, text=True, check=False)
+
+        self.assertEqual(check().returncode, 0)
+        (root / DENY_FILE).write_text("---\n" + yaml.safe_dump(deny("alpha_write", "beta_drop")))
+        stale = check()
+        self.assertEqual(stale.returncode, 1)
+        self.assertIn("authorizationpolicy-tool-authz-enforced.yaml is stale", stale.stderr)
+        # An emptied list leaves a stale enforced file behind: --check must flag
+        # it, and a plain run removes it.
+        (root / DENY_FILE).write_text("---\ndeny: []\n")
+        leftover = check()
+        self.assertEqual(leftover.returncode, 1)
+        self.assertIn("lists no tool", leftover.stderr)
+        subprocess.run([sys.executable, str(SCRIPT), "--root", str(root)], check=True, capture_output=True)
+        self.assertFalse((root / ENF_OUT).exists())
+        self.assertEqual(check().returncode, 0)
+
+    def test_repo_enforced_list_is_exact_and_listed_nowhere(self):
+        """The real repo: the enforced policy denies exactly esphome set_secret
+        and every virtual server leaves it out."""
+        repo = SCRIPT.resolve().parent.parent
+        text = (repo / ENF_OUT).read_text()
+        docs = [d for d in yaml.safe_load_all(text) if d]
+        self.assertEqual(len(docs), 1)
+        rules = docs[0]["spec"]["rules"]
+        self.assertEqual([self.when(r) for r in rules], [{
+            "request.headers[x-mcp-method]": {"key": "request.headers[x-mcp-method]", "values": ["tools/call"]},
+            "request.headers[x-mcp-servername]": {"key": "request.headers[x-mcp-servername]",
+                                                  "values": ["mcp-system/esphome-tools"]},
+            "request.headers[x-mcp-toolname]": {"key": "request.headers[x-mcp-toolname]", "values": ["set_secret"]},
+        }])
+        self.assertNotIn("annotations", docs[0]["metadata"])
 
 
 if __name__ == "__main__":

@@ -45,7 +45,8 @@ HARD design constraints (repo policy / memory), encoded here:
 Env (all optional except where noted; defaults shown):
   NAMESPACE=home  POD=esphome-0  CONTAINER=app
   CONFIG_DIR=/config  STATE_FILE=/config/.esphome-reconciler-state.json
-  DASHBOARD=http://localhost:6052   (fetched via exec, inside the pod)
+  DASHBOARD=http://<pod IP>:6052    (fetched via exec, inside the pod; the
+                                     dashboard binds eth0 only, not localhost)
   MAX_PER_RUN=3
   FORCE_DEVICES=""   (comma-sep config filenames, or "ALL" — bypass detection)
   EXCLUDE_DEVICES="" (comma-sep config filenames NEVER touched — wins over FORCE;
@@ -76,7 +77,10 @@ POD = os.environ.get("POD", "esphome-0")
 CONTAINER = os.environ.get("CONTAINER", "app")
 CONFIG_DIR = os.environ.get("CONFIG_DIR", "/config")
 STATE_FILE = os.environ.get("STATE_FILE", "/config/.esphome-reconciler-state.json")
-DASHBOARD = os.environ.get("DASHBOARD", "http://localhost:6052")
+# The dashboard binds only the pod's cluster interface (eth0), so localhost
+# refuses. `hostname -i` resolves the pod's own (dynamic) IP from /etc/hosts;
+# the curl runs through `sh -c` inside the pod, so this expands there.
+DASHBOARD = os.environ.get("DASHBOARD", "http://$(hostname -i | cut -d' ' -f1):6052")
 MAX_PER_RUN = int(os.environ.get("MAX_PER_RUN", "3"))
 FORCE = [x.strip() for x in os.environ.get("FORCE_DEVICES", "").split(",") if x.strip()]
 EXCLUDE = [x.strip() for x in os.environ.get("EXCLUDE_DEVICES", "").split(",") if x.strip()]
@@ -157,7 +161,7 @@ def exec_pod(cmd, timeout=60):
 
 
 def fetch_devices():
-    """Dashboard /devices (fetched from inside the pod on localhost). Returns
+    """Dashboard /devices (fetched from inside the pod on its own IP). Returns
     {configuration_filename: {current, deployed, address, platform, name}}."""
     rc, out, err = exec_pod(
         "curl -s --max-time 20 %s/devices" % DASHBOARD, timeout=30)

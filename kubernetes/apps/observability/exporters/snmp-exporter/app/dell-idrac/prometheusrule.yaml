@@ -116,3 +116,97 @@ spec:
           labels:
             node: beast
             severity: warning
+    # Per-sensor detail behind the rollups above. The rollups say "something
+    # in temperature is wrong"; these name the probe and the PSU, and warn
+    # before a threshold trips. Added 2026-12-20 (todo: iDRAC hardware-health
+    # alerts). Fan (per device), virtual disk, predictive-failure flag and SEL
+    # are NOT exported by this exporter (see docs/src/observability_runbook.md);
+    # fans are covered only by systemStateCoolingDeviceStatusCombined and
+    # systemStateCoolingUnitStatusRedundancy in the rules above, disk health by
+    # physicalDiskComponentStatus (a predictive failure reports nonCritical).
+    #
+    # temperatureProbeStatus has its own enum (the Dell MIB, checked against
+    # snmp.yaml and live 2026-12-20, all four probes read 3): 1 other,
+    # 2 unknown, 3 ok, 4 nonCriticalUpper, 5 criticalUpper,
+    # 6 nonRecoverableUpper, 7 nonCriticalLower, 8 criticalLower,
+    # 9 nonRecoverableLower, 10 failed. temperatureProbeReading and the
+    # thresholds are in tenths of a degree C (inlet reads 340 = 34.0 C).
+    # powerSupplyCurrentInputVoltage is volts (120 and 122 live).
+    # The `node` label is static for the same silence reason as above.
+    - name: snmp-exporter-dell-idrac.sensors
+      rules:
+        - alert: DellIdracTemperatureProbeCritical
+          annotations:
+            description: >-
+              beast's iDRAC reports temperature probe "{{ $labels.temperatureProbeLocationName }}"
+              in a critical, nonRecoverable or failed state
+              (temperatureProbeStatus {{ $value | printf "%.0f" }}; 5 criticalUpper,
+              6 nonRecoverableUpper, 8 criticalLower, 9 nonRecoverableLower,
+              10 failed) for 5m. Check room cooling, fan state and airflow;
+              `racadm getsensorinfo` on beast shows the reading and thresholds.
+            summary: beast iDRAC temperature probe {{ $labels.temperatureProbeLocationName }} is critical.
+          expr: |
+            (temperatureProbeStatus{job=~".*snmp-exporter-dell-idrac.*"} >= 5)
+            * on (instance, temperatureProbeIndex) group_left (temperatureProbeLocationName)
+              temperatureProbeLocationName{job=~".*snmp-exporter-dell-idrac.*"}
+          for: 5m
+          labels:
+            node: beast
+            severity: critical
+        - alert: DellIdracTemperatureProbeWarning
+          annotations:
+            description: >-
+              beast's iDRAC reports temperature probe "{{ $labels.temperatureProbeLocationName }}"
+              past its non-critical threshold
+              (temperatureProbeStatus {{ $value | printf "%.0f" }}; 4 upper, 7 lower)
+              for 15m. The server room runs warm; check the mini-split and
+              fan state before it reaches the critical threshold.
+            summary: beast iDRAC temperature probe {{ $labels.temperatureProbeLocationName }} is past its non-critical threshold.
+          expr: |
+            (
+              temperatureProbeStatus{job=~".*snmp-exporter-dell-idrac.*"} == 4
+              or
+              temperatureProbeStatus{job=~".*snmp-exporter-dell-idrac.*"} == 7
+            )
+            * on (instance, temperatureProbeIndex) group_left (temperatureProbeLocationName)
+              temperatureProbeLocationName{job=~".*snmp-exporter-dell-idrac.*"}
+          for: 15m
+          labels:
+            node: beast
+            severity: warning
+        - alert: DellIdracTemperatureNearThreshold
+          annotations:
+            description: >-
+              beast's iDRAC temperature probe "{{ $labels.temperatureProbeLocationName }}"
+              reads {{ $value | humanize }} (tenths of a degree C) and is within 3.0 C of its
+              upper non-critical threshold, sustained for 30m. Early warning
+              before temperatureProbeStatus flips; inlet is the one that tracks
+              server-room temperature.
+            summary: beast iDRAC temperature probe {{ $labels.temperatureProbeLocationName }} is within 3 C of its threshold.
+          expr: |
+            (
+              temperatureProbeReading{job=~".*snmp-exporter-dell-idrac.*"}
+              > on (instance, temperatureProbeIndex)
+              (temperatureProbeUpperNonCriticalThreshold{job=~".*snmp-exporter-dell-idrac.*"} - 30)
+            )
+            * on (instance, temperatureProbeIndex) group_left (temperatureProbeLocationName)
+              temperatureProbeLocationName{job=~".*snmp-exporter-dell-idrac.*"}
+          for: 30m
+          labels:
+            node: beast
+            severity: warning
+        - alert: DellIdracPsuInputLost
+          annotations:
+            description: >-
+              beast's iDRAC reports PSU {{ $labels.powerSupplyIndex }} input
+              voltage at {{ $value | printf "%.0f" }} V (expected ~120 V) for 5m:
+              that PSU has lost its feed or failed. Check the power cable and
+              the upstream outlet before suspecting the PSU.
+              DellIdracRedundancyLost fires alongside; this one names the PSU.
+            summary: beast iDRAC PSU {{ $labels.powerSupplyIndex }} has no input voltage.
+          expr: |
+            powerSupplyCurrentInputVoltage{job=~".*snmp-exporter-dell-idrac.*"} < 90
+          for: 5m
+          labels:
+            node: beast
+            severity: warning

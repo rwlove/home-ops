@@ -519,6 +519,7 @@ Longhorn volume raised nothing. What watches what:
 | NVMe controller fault inside a worker VM (worker4-7 passthrough drives) | `NodeNvmeControllerFault` | node-problem-detector condition | warning, email (latched) |
 | Uncorrectable ECC memory error | `HostEdacUncorrectableErrors` | node-exporter EDAC | critical, Pushover |
 | iDRAC component critical or nonCritical, redundancy lost | `DellIdracComponentCritical`, `DellIdracComponentNonCritical`, `DellIdracRedundancyLost` | snmp-exporter | critical or warning |
+| iDRAC temperature probe critical, past its non-critical threshold, or within 3 C of it; a PSU with no input voltage | `DellIdracTemperatureProbeCritical`, `DellIdracTemperatureProbeWarning`, `DellIdracTemperatureNearThreshold`, `DellIdracPsuInputLost` | snmp-exporter | critical or warning |
 | NVMe SMART disappears (drive off the bus) | `SmartDeviceDisappeared` | smartctl-exporter, serial-aware | warning |
 | Longhorn volume faulted, degraded, or degraded for 24h | `LonghornVolumeFaulted`, `LonghornVolumeDegraded`, `LonghornVolumeDegradedPersistent` | Longhorn manager metrics | critical, warning |
 | Longhorn node or manager down, disk not ready, unschedulable, unhealthy | `LonghornNodeNotReady`, `LonghornNodeDown`, `LonghornDiskNotReady`, `LonghornDiskUnschedulable`, `LonghornDiskUnhealthy` | Longhorn manager metrics | critical, warning |
@@ -535,6 +536,15 @@ Things that are easy to get wrong:
 - **The iDRAC enum is not 0/1.** Dell's `ObjectStatusEnum` is 3 ok, 4
   nonCritical, 5 critical, 6 nonRecoverable (1 other, 2 unknown).
   Redundancy is 3 full, 4 degraded, 5 lost. `== 0` never fires.
+- **iDRAC temperature probes have their own enum.** `temperatureProbeStatus`
+  is 3 ok, 4 nonCriticalUpper, 5 criticalUpper, 6 nonRecoverableUpper,
+  7 nonCriticalLower, 8 criticalLower, 9 nonRecoverableLower, 10 failed.
+  Readings and thresholds are tenths of a degree C.
+- **What the iDRAC exporter cannot see.** Per-fan state (only the combined
+  cooling status and cooling redundancy are exported), virtual disk state, a
+  physical-disk predictive-failure flag (a predictive failure surfaces as
+  `physicalDiskComponentStatus` nonCritical) and the SEL are not in the SNMP
+  walk. Adding them means extending the exporter module's walk, not a rule.
 - **iDRAC is a backstop for the slot-4 card, not the detector.** The card is
   passive, has no iDRAC inventory entry, and the exporter walks no SEL or
   PCIe-device table. Whether a fatal PCIe error moves any health rollup is

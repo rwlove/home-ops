@@ -1,6 +1,7 @@
 ---
 # promtool unit test for prometheusrule.yaml, health group
-# (DellIdracComponentCritical / NonCritical / RedundancyLost).
+# (DellIdracComponentCritical / NonCritical / RedundancyLost) and sensors group
+# (DellIdracTemperatureProbe* / TemperatureNearThreshold / PsuInputLost).
 # Not a Kubernetes manifest: deliberately absent from kustomization.yaml.
 # Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
 
@@ -70,3 +71,103 @@ tests:
             exp_annotations:
               summary: beast iDRAC systemStatePowerUnitStatusRedundancy lost redundancy.
               description: "beast's iDRAC reports systemStatePowerUnitStatusRedundancy degraded or lost (RedundancyStatusEnum 4; 4 degraded, 5 lost) for 15m. One PSU or fan has failed or lost input and the chassis is running without redundancy. Check powerSupplyStatus and the rack UPS/PDU feed for the PSU in question."
+
+  # Sensors group.
+  # probe 1 (inlet): healthy status 3, reading 340 vs upper noncrit 420 -> silent.
+  # probe 2 (exhaust): status 3 -> 5 at 5m -> Critical fires after 5m for.
+  # probe 3 (cpu1): status 4 for 40m -> Warning fires after 15m for.
+  # probe 4 (cpu2): status 3, reading 400 -> 395 (within 30 of 420) from 0 -> NearThreshold after 30m.
+  # probe 5: status 1 "other" and 2 "unknown" -> silent.
+  # PSU 1 voltage 120 -> 0 at 5m; PSU 2 steady 122 -> only PSU 1 fires.
+  - interval: 1m
+    input_series:
+      - series: 'temperatureProbeStatus{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="1"}'
+        values: "3x60"
+      - series: 'temperatureProbeReading{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="1"}'
+        values: "340x60"
+      - series: 'temperatureProbeUpperNonCriticalThreshold{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="1"}'
+        values: "420x60"
+      - series: 'temperatureProbeLocationName{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="1",temperatureProbeLocationName="System Board Inlet Temp"}'
+        values: "1x60"
+      - series: 'temperatureProbeStatus{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="2"}'
+        values: "3x5 5x60"
+      - series: 'temperatureProbeLocationName{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="2",temperatureProbeLocationName="System Board Exhaust Temp"}'
+        values: "1x60"
+      - series: 'temperatureProbeStatus{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="3"}'
+        values: "4x60"
+      - series: 'temperatureProbeLocationName{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="3",temperatureProbeLocationName="CPU1 Temp"}'
+        values: "1x60"
+      - series: 'temperatureProbeStatus{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="5"}'
+        values: "1x30 2x30"
+      - series: 'temperatureProbeLocationName{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="5",temperatureProbeLocationName="Other Temp"}'
+        values: "1x60"
+      - series: 'temperatureProbeReading{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="4"}'
+        values: "400x5 395x60"
+      - series: 'temperatureProbeUpperNonCriticalThreshold{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="4"}'
+        values: "420x65"
+      - series: 'temperatureProbeLocationName{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="4",temperatureProbeLocationName="CPU2 Temp"}'
+        values: "1x65"
+      - series: 'powerSupplyCurrentInputVoltage{job="snmp-exporter-dell-idrac",instance="192.168.1.22",powerSupplyIndex="1"}'
+        values: "120x5 0x60"
+      - series: 'powerSupplyCurrentInputVoltage{job="snmp-exporter-dell-idrac",instance="192.168.1.22",powerSupplyIndex="2"}'
+        values: "122x65"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: DellIdracTemperatureProbeCritical
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: DellIdracTemperatureProbeCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              node: beast
+              job: snmp-exporter-dell-idrac
+              instance: "192.168.1.22"
+              temperatureProbeIndex: "2"
+              temperatureProbeLocationName: System Board Exhaust Temp
+            exp_annotations:
+              summary: beast iDRAC temperature probe System Board Exhaust Temp is critical.
+              description: "beast's iDRAC reports temperature probe \"System Board Exhaust Temp\" in a critical, nonRecoverable or failed state (temperatureProbeStatus 5; 5 criticalUpper, 6 nonRecoverableUpper, 8 criticalLower, 9 nonRecoverableLower, 10 failed) for 5m. Check room cooling, fan state and airflow; `racadm getsensorinfo` on beast shows the reading and thresholds."
+      - eval_time: 10m
+        alertname: DellIdracTemperatureProbeWarning
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: DellIdracTemperatureProbeWarning
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: beast
+              job: snmp-exporter-dell-idrac
+              instance: "192.168.1.22"
+              temperatureProbeIndex: "3"
+              temperatureProbeLocationName: CPU1 Temp
+            exp_annotations:
+              summary: beast iDRAC temperature probe CPU1 Temp is past its non-critical threshold.
+              description: "beast's iDRAC reports temperature probe \"CPU1 Temp\" past its non-critical threshold (temperatureProbeStatus 4; 4 upper, 7 lower) for 15m. The server room runs warm; check the mini-split and fan state before it reaches the critical threshold."
+      - eval_time: 40m
+        alertname: DellIdracTemperatureNearThreshold
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: beast
+              instance: "192.168.1.22"
+              temperatureProbeIndex: "4"
+              temperatureProbeLocationName: CPU2 Temp
+            exp_annotations:
+              summary: beast iDRAC temperature probe CPU2 Temp is within 3 C of its threshold.
+              description: "beast's iDRAC temperature probe \"CPU2 Temp\" reads 395 (tenths of a degree C) and is within 3.0 C of its upper non-critical threshold, sustained for 30m. Early warning before temperatureProbeStatus flips; inlet is the one that tracks server-room temperature."
+      - eval_time: 20m
+        alertname: DellIdracTemperatureNearThreshold
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: DellIdracPsuInputLost
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: beast
+              job: snmp-exporter-dell-idrac
+              instance: "192.168.1.22"
+              powerSupplyIndex: "1"
+            exp_annotations:
+              summary: beast iDRAC PSU 1 has no input voltage.
+              description: "beast's iDRAC reports PSU 1 input voltage at 0 V (expected ~120 V) for 5m: that PSU has lost its feed or failed. Check the power cable and the upstream outlet before suspecting the PSU. DellIdracRedundancyLost fires alongside; this one names the PSU."

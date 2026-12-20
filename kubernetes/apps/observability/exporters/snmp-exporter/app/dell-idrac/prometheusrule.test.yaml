@@ -1,7 +1,8 @@
 ---
 # promtool unit test for prometheusrule.yaml, health group
 # (DellIdracComponentCritical / NonCritical / RedundancyLost) and sensors group
-# (DellIdracTemperatureProbe* / TemperatureNearThreshold / PsuInputLost).
+# (DellIdracTemperatureProbe* / TemperatureNearThreshold / PsuInputLost /
+# Fan* / PhysicalDiskPredictiveFailure / VirtualDisk*).
 # Not a Kubernetes manifest: deliberately absent from kustomization.yaml.
 # Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
 
@@ -99,6 +100,11 @@ tests:
         values: "1x60"
       - series: 'temperatureProbeStatus{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="5"}'
         values: "1x30 2x30"
+      # 7 nonCriticalLower: warning only, must NOT trip the critical alert.
+      - series: 'temperatureProbeStatus{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="6"}'
+        values: "3x5 7x60"
+      - series: 'temperatureProbeLocationName{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="6",temperatureProbeLocationName="Lower Temp"}'
+        values: "1x65"
       - series: 'temperatureProbeLocationName{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="5",temperatureProbeLocationName="Other Temp"}'
         values: "1x60"
       - series: 'temperatureProbeReading{job="snmp-exporter-dell-idrac",instance="192.168.1.22",temperatureProbeIndex="4"}'
@@ -171,3 +177,142 @@ tests:
             exp_annotations:
               summary: beast iDRAC PSU 1 has no input voltage.
               description: "beast's iDRAC reports PSU 1 input voltage at 0 V (expected ~120 V) for 5m: that PSU has lost its feed or failed. Check the power cable and the upstream outlet before suspecting the PSU. DellIdracRedundancyLost fires alongside; this one names the PSU."
+
+  # Fans, physical-disk predictive failure, virtual disks. Healthy values are
+  # the 2026-12-20 live test walk (fan status 3, SMART flag 0).
+  # Fan 1: 3 -> 5 criticalUpper at 5m (critical, 5m for). Fan 2: 3 -> 7
+  # nonCriticalLower at 5m (warning, 15m for). Fan 3: flat 3 -> silent.
+  # pdisk 1: SMART flag 0 -> 1 at 5m (10m for); pdisk 2: flat 0 -> silent.
+  # vdisk 1: online 2 -> failed 3 at 5m (critical). vdisk 2: online -> degraded
+  # 4 at 5m (15m for). vdisk 3: componentStatus 3 -> 5 only (critical via the
+  # status). vdisk 4: online and ok -> silent.
+  - interval: 1m
+    input_series:
+      - series: 'coolingDeviceStatus{job="snmp-exporter-dell-idrac",instance="192.168.1.22",coolingDeviceIndex="1",coolingDevicechassisIndex="1"}'
+        values: "3x5 5x60"
+      - series: 'coolingDeviceLocationName{job="snmp-exporter-dell-idrac",instance="192.168.1.22",coolingDeviceIndex="1",coolingDevicechassisIndex="1",coolingDeviceLocationName="System Board Fan1"}'
+        values: "1x65"
+      - series: 'coolingDeviceStatus{job="snmp-exporter-dell-idrac",instance="192.168.1.22",coolingDeviceIndex="2",coolingDevicechassisIndex="1"}'
+        values: "3x5 7x60"
+      - series: 'coolingDeviceLocationName{job="snmp-exporter-dell-idrac",instance="192.168.1.22",coolingDeviceIndex="2",coolingDevicechassisIndex="1",coolingDeviceLocationName="System Board Fan2"}'
+        values: "1x65"
+      - series: 'coolingDeviceStatus{job="snmp-exporter-dell-idrac",instance="192.168.1.22",coolingDeviceIndex="3",coolingDevicechassisIndex="1"}'
+        values: "3x65"
+      - series: 'coolingDeviceLocationName{job="snmp-exporter-dell-idrac",instance="192.168.1.22",coolingDeviceIndex="3",coolingDevicechassisIndex="1",coolingDeviceLocationName="System Board Fan3"}'
+        values: "1x65"
+      - series: 'physicalDiskSmartAlertIndication{job="snmp-exporter-dell-idrac",instance="192.168.1.22",physicalDiskNumber="1"}'
+        values: "0x5 1x60"
+      - series: 'physicalDiskDisplayName{job="snmp-exporter-dell-idrac",instance="192.168.1.22",physicalDiskNumber="1",physicalDiskDisplayName="Disk 1 in Backplane 1 of Integrated Storage Controller 1"}'
+        values: "1x65"
+      - series: 'physicalDiskSmartAlertIndication{job="snmp-exporter-dell-idrac",instance="192.168.1.22",physicalDiskNumber="2"}'
+        values: "0x65"
+      - series: 'physicalDiskDisplayName{job="snmp-exporter-dell-idrac",instance="192.168.1.22",physicalDiskNumber="2",physicalDiskDisplayName="Disk 5 in Backplane 1 of Integrated Storage Controller 1"}'
+        values: "1x65"
+      - series: 'virtualDiskState{job="snmp-exporter-dell-idrac",instance="192.168.1.22",virtualDiskNumber="1"}'
+        values: "2x5 3x60"
+      - series: 'virtualDiskDisplayName{job="snmp-exporter-dell-idrac",instance="192.168.1.22",virtualDiskNumber="1",virtualDiskDisplayName="Virtual Disk 0 on Integrated RAID Controller 1"}'
+        values: "1x65"
+      - series: 'virtualDiskState{job="snmp-exporter-dell-idrac",instance="192.168.1.22",virtualDiskNumber="2"}'
+        values: "2x5 4x60"
+      - series: 'virtualDiskDisplayName{job="snmp-exporter-dell-idrac",instance="192.168.1.22",virtualDiskNumber="2",virtualDiskDisplayName="Virtual Disk 1 on Integrated RAID Controller 1"}'
+        values: "1x65"
+      - series: 'virtualDiskComponentStatus{job="snmp-exporter-dell-idrac",instance="192.168.1.22",virtualDiskNumber="3"}'
+        values: "3x5 5x60"
+      - series: 'virtualDiskDisplayName{job="snmp-exporter-dell-idrac",instance="192.168.1.22",virtualDiskNumber="3",virtualDiskDisplayName="Virtual Disk 2 on Integrated RAID Controller 1"}'
+        values: "1x65"
+      - series: 'virtualDiskState{job="snmp-exporter-dell-idrac",instance="192.168.1.22",virtualDiskNumber="4"}'
+        values: "2x65"
+      - series: 'virtualDiskComponentStatus{job="snmp-exporter-dell-idrac",instance="192.168.1.22",virtualDiskNumber="4"}'
+        values: "3x65"
+      - series: 'virtualDiskDisplayName{job="snmp-exporter-dell-idrac",instance="192.168.1.22",virtualDiskNumber="4",virtualDiskDisplayName="Virtual Disk 3 on Integrated RAID Controller 1"}'
+        values: "1x65"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: DellIdracFanCritical
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: DellIdracFanCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              node: beast
+              job: snmp-exporter-dell-idrac
+              instance: "192.168.1.22"
+              coolingDevicechassisIndex: "1"
+              coolingDeviceIndex: "1"
+              coolingDeviceLocationName: System Board Fan1
+            exp_annotations:
+              summary: beast iDRAC fan System Board Fan1 is critical.
+              description: "beast's iDRAC reports fan \"System Board Fan1\" in a critical, nonRecoverable or failed state (coolingDeviceStatus 5; 5 criticalUpper, 6 nonRecoverableUpper, 8 criticalLower, 9 nonRecoverableLower, 10 failed) for 5m. A stopped or badly slow fan on the R730xd leaves the rest running hot; `racadm getsensorinfo` on beast shows the RPM and thresholds. DellIdracRedundancyLost (cooling unit) fires alongside."
+      - eval_time: 10m
+        alertname: DellIdracFanWarning
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: DellIdracFanWarning
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: beast
+              job: snmp-exporter-dell-idrac
+              instance: "192.168.1.22"
+              coolingDevicechassisIndex: "1"
+              coolingDeviceIndex: "2"
+              coolingDeviceLocationName: System Board Fan2
+            exp_annotations:
+              summary: beast iDRAC fan System Board Fan2 is past its non-critical threshold.
+              description: "beast's iDRAC reports fan \"System Board Fan2\" past its non-critical RPM threshold (coolingDeviceStatus 7; 4 upper, 7 lower) for 15m. Usually a fan slowing or failing; check it before it reaches the critical threshold."
+      - eval_time: 8m
+        alertname: DellIdracPhysicalDiskPredictiveFailure
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: DellIdracPhysicalDiskPredictiveFailure
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: beast
+              job: snmp-exporter-dell-idrac
+              instance: "192.168.1.22"
+              physicalDiskNumber: "1"
+              physicalDiskDisplayName: Disk 1 in Backplane 1 of Integrated Storage Controller 1
+            exp_annotations:
+              summary: beast iDRAC predicts failure of Disk 1 in Backplane 1 of Integrated Storage Controller 1.
+              description: "beast's iDRAC reports a predictive-failure (SMART) alert for \"Disk 1 in Backplane 1 of Integrated Storage Controller 1\" for 10m. The disk is still working but the drive predicts it will fail: replace it and hand the data question to storage-operator (Longhorn / Ceph replicas on it). `racadm storage get pdisks -o` on beast shows the detail."
+      - eval_time: 12m
+        alertname: DellIdracVirtualDiskFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              node: beast
+              job: snmp-exporter-dell-idrac
+              instance: "192.168.1.22"
+              virtualDiskNumber: "1"
+              virtualDiskDisplayName: Virtual Disk 0 on Integrated RAID Controller 1
+            exp_annotations:
+              summary: beast iDRAC virtual disk Virtual Disk 0 on Integrated RAID Controller 1 has failed.
+              description: "beast's iDRAC reports virtual disk \"Virtual Disk 0 on Integrated RAID Controller 1\" failed (virtualDiskState 3) or critical/nonRecoverable (virtualDiskComponentStatus 5 or 6) for 5m. Data on it is unavailable or at risk; check `racadm storage get vdisks -o` and the member disks."
+          - exp_labels:
+              severity: critical
+              node: beast
+              job: snmp-exporter-dell-idrac
+              instance: "192.168.1.22"
+              virtualDiskNumber: "3"
+              virtualDiskDisplayName: Virtual Disk 2 on Integrated RAID Controller 1
+            exp_annotations:
+              summary: beast iDRAC virtual disk Virtual Disk 2 on Integrated RAID Controller 1 has failed.
+              description: "beast's iDRAC reports virtual disk \"Virtual Disk 2 on Integrated RAID Controller 1\" failed (virtualDiskState 3) or critical/nonRecoverable (virtualDiskComponentStatus 5 or 6) for 5m. Data on it is unavailable or at risk; check `racadm storage get vdisks -o` and the member disks."
+      - eval_time: 12m
+        alertname: DellIdracVirtualDiskDegraded
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: DellIdracVirtualDiskDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              node: beast
+              job: snmp-exporter-dell-idrac
+              instance: "192.168.1.22"
+              virtualDiskNumber: "2"
+              virtualDiskDisplayName: Virtual Disk 1 on Integrated RAID Controller 1
+            exp_annotations:
+              summary: beast iDRAC virtual disk Virtual Disk 1 on Integrated RAID Controller 1 is degraded.
+              description: "beast's iDRAC reports virtual disk \"Virtual Disk 1 on Integrated RAID Controller 1\" degraded (virtualDiskState 4) or nonCritical (virtualDiskComponentStatus 4) for 15m: a member disk is missing or failed and redundancy is reduced. A rebuild in progress also reads degraded; check `racadm storage get vdisks -o`."

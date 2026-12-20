@@ -520,6 +520,9 @@ Longhorn volume raised nothing. What watches what:
 | Uncorrectable ECC memory error | `HostEdacUncorrectableErrors` | node-exporter EDAC | critical, Pushover |
 | iDRAC component critical or nonCritical, redundancy lost | `DellIdracComponentCritical`, `DellIdracComponentNonCritical`, `DellIdracRedundancyLost` | snmp-exporter | critical or warning |
 | iDRAC temperature probe critical, past its non-critical threshold, or within 3 C of it; a PSU with no input voltage | `DellIdracTemperatureProbeCritical`, `DellIdracTemperatureProbeWarning`, `DellIdracTemperatureNearThreshold`, `DellIdracPsuInputLost` | snmp-exporter | critical or warning |
+| iDRAC fan critical or past its RPM threshold, by fan name | `DellIdracFanCritical`, `DellIdracFanWarning` | snmp-exporter (coolingDeviceTable) | critical or warning |
+| iDRAC physical-disk predictive failure (SMART), by disk name | `DellIdracPhysicalDiskPredictiveFailure` | snmp-exporter (physicalDiskSmartAlertIndication) | warning |
+| iDRAC virtual disk failed or degraded (inert while beast's disks are non-RAID) | `DellIdracVirtualDiskFailed`, `DellIdracVirtualDiskDegraded` | snmp-exporter (virtualDiskTable) | critical, warning |
 | NVMe SMART disappears (drive off the bus) | `SmartDeviceDisappeared` | smartctl-exporter, serial-aware | warning |
 | Longhorn volume faulted, degraded, or degraded for 24h | `LonghornVolumeFaulted`, `LonghornVolumeDegraded`, `LonghornVolumeDegradedPersistent` | Longhorn manager metrics | critical, warning |
 | Longhorn node or manager down, disk not ready, unschedulable, unhealthy | `LonghornNodeNotReady`, `LonghornNodeDown`, `LonghornDiskNotReady`, `LonghornDiskUnschedulable`, `LonghornDiskUnhealthy` | Longhorn manager metrics | critical, warning |
@@ -540,11 +543,29 @@ Things that are easy to get wrong:
   is 3 ok, 4 nonCriticalUpper, 5 criticalUpper, 6 nonRecoverableUpper,
   7 nonCriticalLower, 8 criticalLower, 9 nonRecoverableLower, 10 failed.
   Readings and thresholds are tenths of a degree C.
-- **What the iDRAC exporter cannot see.** Per-fan state (only the combined
-  cooling status and cooling redundancy are exported), virtual disk state, a
-  physical-disk predictive-failure flag (a predictive failure surfaces as
-  `physicalDiskComponentStatus` nonCritical) and the SEL are not in the SNMP
-  walk. Adding them means extending the exporter module's walk, not a rule.
+- **Fan, disk and SEL enums.** `coolingDeviceStatus` uses the same 10-value
+  enum as `temperatureProbeStatus`; 7 (nonCriticalLower) sits numerically
+  between criticalUpper and criticalLower, so a plain `>= 5` is wrong: critical
+  is 5, 6, 8, 9, 10. `virtualDiskState` is 1 unknown, 2 online, 3 failed,
+  4 degraded; `virtualDiskComponentStatus` is the ObjectStatusEnum.
+  `physicalDiskSmartAlertIndication` is 0 no, 1 yes.
+- **Virtual-disk alerts are inert on beast today.** Its eight disks are
+  non-RAID (`physicalDiskState` 8, nonraid), the iDRAC's virtualDiskTable
+  returns No Such Object, and the exporter emits no `virtualDisk*` series. The
+  rules exist for the day a RAID virtual disk is created; do not read their
+  silence as "RAID is healthy".
+- **The SEL is covered indirectly, not scraped.** The Dell MIB has no
+  system-level event-log health object: `systemStateTable` has no log-status
+  column, and the only log scalar, `numEventLogEntries`, is a count. The
+  per-record `eventLogTable` carries free-text strings, which the exporter does
+  not walk. A critical SEL event normally moves a component or global rollup
+  (`DellIdracComponentCritical` / `NonCritical`), the per-sensor rules above, or
+  `DellIdracRedundancyLost`; read the SEL itself with `racadm getsel` on beast.
+  The exporter's `dell` module is an extended copy of the generator output
+  (the generator config is not in the repo); to add objects, regenerate the new
+  stock definitions with `snmp-generator` against the Dell `IDRAC-MIB-SMIv2` and
+  splice them into both `dell` and `dell_walk` in `resources/snmp.yaml`, then
+  bump the `home-ops/snmp-config-rev` stamp in the HelmRelease.
 - **iDRAC is a backstop for the slot-4 card, not the detector.** The card is
   passive, has no iDRAC inventory entry, and the exporter walks no SEL or
   PCIe-device table. Whether a fatal PCIe error moves any health rollup is

@@ -13,9 +13,8 @@
 #                               kept $RETAIN_DAYS days, so a bad delete or a
 #                               Barman retention mistake can't empty both copies
 #
-# Flux envsubst rewrites the braced ${VAR} form in this ConfigMap, so shell
-# variables here are always written unbraced ($VAR), and defaults come from the
-# CronJob's env, not from ${VAR:-default}.
+# The generated ConfigMap opts out of Flux substitution (see kustomization.yaml),
+# so shell syntax here is not rewritten. Defaults come from the CronJob's env.
 set -eu
 
 : "$DEST" "$ETCD_SRC" "$RETAIN_DAYS" "$MAX_DELETE" "$BWLIMIT"

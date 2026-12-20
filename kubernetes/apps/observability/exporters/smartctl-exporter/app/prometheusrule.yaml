@@ -208,6 +208,47 @@ spec:
           for: 1h
           labels:
             severity: warning
+        # Standing-count companion to SmartDeviceBadSectorsGrowing. Growing
+        # only sees a RISE, so a drive that arrived already damaged, or whose
+        # damage landed before the rule existed, stays silent forever: SMART
+        # overall status keeps saying PASSED and iDRAC predictive failure
+        # stays 0 until the vendor thresholds trip, long after the disk is
+        # untrustworthy. Fires on a standing count that is not noise:
+        # reallocated sectors above 50 (the fleet's healthy-but-aged SATA
+        # drives sit at 40 and below; a handful of remaps is normal for an
+        # old disk) or ANY uncorrectable-error count. Those counters never
+        # decrease, so this stays firing until the drive is replaced; silence
+        # it per serial once a replacement is scheduled. One alert per
+        # drive: both counters collapse into the worst value.
+        #
+        # Keyed on (instance, serial_number) like the rules around it, so a
+        # reboot that renames sdX neither resets the `for` clock nor
+        # re-labels the alert; today's name comes from the annotation lookup.
+        - alert: SmartDeviceBadSectorsPresent
+          annotations:
+            summary:
+              Drive {{ with printf "max by (device) (smartctl_device{instance='%s',serial_number='%s'})" $labels.instance $labels.serial_number | query }}{{ . | first | label "device" }}{{ end }}
+              (serial {{ $labels.serial_number }}) on {{ $labels.instance }}
+              has {{ $value }} bad-block events (worst of reallocated or
+              uncorrectable counters).
+            description:
+              The drive has more than 50 reallocated sectors or any
+              uncorrectable error. SMART overall status can still read
+              PASSED. Treat the disk as failing; plan a replacement and check
+              what depends on it (a RAID0 member takes its array down with it).
+          expr: |
+            max by (instance, serial_number) (
+              (
+                smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct"} > 50
+              or
+                smartctl_device_attribute{attribute_value_type="raw",attribute_name=~"Uncorrectable_Error_Cnt|Reported_Uncorrect"} > 0
+              )
+              * on (instance, device) group_left (serial_number)
+              max by (instance, device, serial_number) (smartctl_device{serial_number!=""})
+            )
+          for: 1h
+          labels:
+            severity: warning
         # Pending sectors are unreadable blocks the drive hasn't remapped
         # yet. They can clear on their own when the block is rewritten, so
         # only a count that holds for a full day is a problem.

@@ -1,6 +1,7 @@
 ---
 # promtool unit tests for prometheusrule.yaml (SmartDeviceBadSectorsGrowing,
-# SmartDevicePendingSectors, SmartDeviceEnduranceHigh, SmartDeviceDisappeared). Not a Kubernetes manifest: deliberately absent
+# SmartDevicePendingSectors, SmartDeviceEnduranceHigh, SmartDeviceDisappeared,
+# SmartDeviceBadSectorsPresent). Not a Kubernetes manifest: deliberately absent
 # from kustomization.yaml.
 #
 # Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
@@ -344,3 +345,111 @@ tests:
           - exp_labels: {severity: critical, instance: h1, device: sda, job: smartctl-exporter, temperature_type: current}
             exp_annotations:
               summary: "Mounted drive sda on device h1 has a temperature higher than 65°C."
+
+  # SmartDeviceBadSectorsPresent. P1: sdh-like drive (411 reallocated, 604
+  # uncorrectable, SMART still PASSED) -> fires once, one alert for both
+  # counters. P2: healthy-but-aged drive (40 reallocated) -> silent. P3: 50
+  # exactly -> silent (threshold is >50). P4: one uncorrectable error on an
+  # otherwise clean drive -> fires. P5: RAID0 partner with 10 reallocated ->
+  # silent. P6: clean drive -> silent. P7: P1's drive is renamed sdh -> sdb
+  # mid-way and stays one alert, no for-clock reset. P8: no serial -> left out.
+  - interval: 1h
+    input_series:
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sdh",instance="beast",job="smartctl-exporter"}'
+        values: "411x10"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Uncorrectable_Error_Cnt",device="sdh",instance="beast",job="smartctl-exporter"}'
+        values: "604x10"
+      - series: 'smartctl_device{device="sdh",instance="beast",job="smartctl-exporter",serial_number="P1"}'
+        values: "1x10"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sda",instance="brain",job="smartctl-exporter"}'
+        values: "40x10"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Uncorrectable_Error_Cnt",device="sda",instance="brain",job="smartctl-exporter"}'
+        values: "0x10"
+      - series: 'smartctl_device{device="sda",instance="brain",job="smartctl-exporter",serial_number="P2"}'
+        values: "1x10"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sdb",instance="brain",job="smartctl-exporter"}'
+        values: "50x10"
+      - series: 'smartctl_device{device="sdb",instance="brain",job="smartctl-exporter",serial_number="P3"}'
+        values: "1x10"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reported_Uncorrect",device="sdc",instance="w1",job="smartctl-exporter"}'
+        values: "1x10"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sdc",instance="w1",job="smartctl-exporter"}'
+        values: "0x10"
+      - series: 'smartctl_device{device="sdc",instance="w1",job="smartctl-exporter",serial_number="P4"}'
+        values: "1x10"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sde",instance="beast",job="smartctl-exporter"}'
+        values: "10x10"
+      - series: 'smartctl_device{device="sde",instance="beast",job="smartctl-exporter",serial_number="P5"}'
+        values: "1x10"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sdd",instance="w2",job="smartctl-exporter"}'
+        values: "0x10"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Uncorrectable_Error_Cnt",device="sdd",instance="w2",job="smartctl-exporter"}'
+        values: "0x10"
+      - series: 'smartctl_device{device="sdd",instance="w2",job="smartctl-exporter",serial_number="P6"}'
+        values: "1x10"
+      # P7: renamed at t=4h (the old name stops, the new one starts).
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sdj",instance="w3",job="smartctl-exporter"}'
+        values: "200x4 _x6"
+      - series: 'smartctl_device{device="sdj",instance="w3",job="smartctl-exporter",serial_number="P7"}'
+        values: "1x4 _x6"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sdk",instance="w3",job="smartctl-exporter"}'
+        values: "_x4 200x6"
+      - series: 'smartctl_device{device="sdk",instance="w3",job="smartctl-exporter",serial_number="P7"}'
+        values: "_x4 1x6"
+      # P8: virtual disk, no serial.
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sdz",instance="w4",job="smartctl-exporter"}'
+        values: "900x10"
+      - series: 'smartctl_device{device="sdz",instance="w4",job="smartctl-exporter",serial_number=""}'
+        values: "1x10"
+    alert_rule_test:
+      # Pending inside the 1h `for`.
+      - eval_time: 30m
+        alertname: SmartDeviceBadSectorsPresent
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: SmartDeviceBadSectorsPresent
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: beast, serial_number: P1}
+            exp_annotations:
+              summary: "Drive sdh (serial P1) on beast has 604 bad-block events (worst of reallocated or uncorrectable counters)."
+              description: "The drive has more than 50 reallocated sectors or any uncorrectable error. SMART overall status can still read PASSED. Treat the disk as failing; plan a replacement and check what depends on it (a RAID0 member takes its array down with it)."
+          - exp_labels: {severity: warning, instance: w1, serial_number: P4}
+            exp_annotations:
+              summary: "Drive sdc (serial P4) on w1 has 1 bad-block events (worst of reallocated or uncorrectable counters)."
+              description: "The drive has more than 50 reallocated sectors or any uncorrectable error. SMART overall status can still read PASSED. Treat the disk as failing; plan a replacement and check what depends on it (a RAID0 member takes its array down with it)."
+          - exp_labels: {severity: warning, instance: w3, serial_number: P7}
+            exp_annotations:
+              summary: "Drive sdj (serial P7) on w3 has 200 bad-block events (worst of reallocated or uncorrectable counters)."
+              description: "The drive has more than 50 reallocated sectors or any uncorrectable error. SMART overall status can still read PASSED. Treat the disk as failing; plan a replacement and check what depends on it (a RAID0 member takes its array down with it)."
+
+  # SmartDeviceBadSectorsGrowing regression: a drive that steps 0 -> 411
+  # (reallocated) and 0 -> 604 (uncorrectable) at t=30h, same name and serial
+  # throughout, MUST fire (one alert per attribute) once the `for` has run,
+  # and clear once the step is more than 24h old. Guards against the rule
+  # going blind to a real jump. Note the step must be a real change of one
+  # serial's counter: a 0 -> 411 seen on a device NAME after a reboot reorder
+  # is two different drives and correctly stays silent (case E above).
+  - interval: 1h
+    input_series:
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",attribute_id="5",device="sdh",instance="beast",job="smartctl-exporter"}'
+        values: "0x30 411x40"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Uncorrectable_Error_Cnt",attribute_id="187",device="sdh",instance="beast",job="smartctl-exporter"}'
+        values: "0x30 604x40"
+      - series: 'smartctl_device{device="sdh",instance="beast",job="smartctl-exporter",serial_number="S1"}'
+        values: "1x70"
+    alert_rule_test:
+      - eval_time: 29h
+        alertname: SmartDeviceBadSectorsGrowing
+        exp_alerts: []
+      - eval_time: 33h
+        alertname: SmartDeviceBadSectorsGrowing
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: beast, device: sdh, serial_number: S1, attribute_name: Reallocated_Sector_Ct}
+            exp_annotations:
+              summary: "Drive sdh (serial S1) on beast gained 411 Reallocated_Sector_Ct in the last 24h; the disk is still degrading. Plan a replacement."
+          - exp_labels: {severity: warning, instance: beast, device: sdh, serial_number: S1, attribute_name: Uncorrectable_Error_Cnt}
+            exp_annotations:
+              summary: "Drive sdh (serial S1) on beast gained 604 Uncorrectable_Error_Cnt in the last 24h; the disk is still degrading. Plan a replacement."
+      - eval_time: 60h
+        alertname: SmartDeviceBadSectorsGrowing
+        exp_alerts: []

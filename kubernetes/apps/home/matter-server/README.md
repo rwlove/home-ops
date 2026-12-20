@@ -16,10 +16,19 @@ info — see the `egress` block in `app/cnp-allow.yaml`).
 
 The image bundles the matter-server dashboard, served on port `5580`. Port
 `5580` is an **unauthenticated control WebSocket**: it can commission and remove
-devices. It is therefore **not** published on a LoadBalancer VIP; the Service is
-ClusterIP only, and the CNP admits `5580` only from envoy (the HTTPRoute) and
-Home Assistant. Matter device traffic never uses this Service (it rides the
-multus `net1` NIC), so removing the VIP does not affect devices.
+devices. Access is limited in layers:
+
+- The server binds the WebSocket to the pod's cluster IP only
+  (`--listen-address=$(POD_IP)`, from the downward-API `POD_IP`), so `5580` is
+  not listened on the secondary interface or loopback. The flag affects
+  only the WebSocket server; Matter device traffic still follows
+  `--primary-interface=net1`.
+- It is **not** published on a LoadBalancer VIP; the Service is ClusterIP only.
+- On the cluster interface, the CNP admits `5580` only from envoy (the
+  HTTPRoute) and Home Assistant.
+
+Matter device traffic never uses this Service (it rides the multus `net1`
+NIC), so none of this affects devices.
 
 - **Dashboard:** `https://matter.${SECRET_DOMAIN}/` (internal HTTPRoute, gated
   by `matter-server-extauth`, an admin-only Authelia policy). The dashboard

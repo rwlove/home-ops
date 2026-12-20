@@ -119,11 +119,11 @@ spec:
     # Per-sensor detail behind the rollups above. The rollups say "something
     # in temperature is wrong"; these name the probe and the PSU, and warn
     # before a threshold trips. Added 2026-12-20 (todo: iDRAC hardware-health
-    # alerts). Fan (per device), virtual disk, predictive-failure flag and SEL
-    # are NOT exported by this exporter (see docs/src/observability_runbook.md);
-    # fans are covered only by systemStateCoolingDeviceStatusCombined and
-    # systemStateCoolingUnitStatusRedundancy in the rules above, disk health by
-    # physicalDiskComponentStatus (a predictive failure reports nonCritical).
+    # alerts). Per-fan state, virtual disk state and the physical-disk
+    # predictive-failure flag were added to the exporter walk the same day
+    # (rules at the end of this group). The SEL has no system-level health
+    # object in the Dell MIB, so it is covered only by the rollups above
+    # (see docs/src/observability_runbook.md).
     #
     # temperatureProbeStatus has its own enum (the Dell MIB, checked against
     # snmp.yaml and live 2026-12-20, all four probes read 3): 1 other,
@@ -135,6 +135,8 @@ spec:
     # The `node` label is static for the same silence reason as above.
     - name: snmp-exporter-dell-idrac.sensors
       rules:
+        # Critical is 5, 6, 8, 9, 10: NOT 7 (nonCriticalLower), which is a
+        # warning and sits numerically between criticalUpper and criticalLower.
         - alert: DellIdracTemperatureProbeCritical
           annotations:
             description: >-
@@ -146,7 +148,7 @@ spec:
               `racadm getsensorinfo` on beast shows the reading and thresholds.
             summary: beast iDRAC temperature probe {{ $labels.temperatureProbeLocationName }} is critical.
           expr: |
-            (temperatureProbeStatus{job=~".*snmp-exporter-dell-idrac.*"} >= 5)
+            (temperatureProbeStatus{job=~".*snmp-exporter-dell-idrac.*"} >= 5 unless temperatureProbeStatus{job=~".*snmp-exporter-dell-idrac.*"} == 7)
             * on (instance, temperatureProbeIndex) group_left (temperatureProbeLocationName)
               temperatureProbeLocationName{job=~".*snmp-exporter-dell-idrac.*"}
           for: 5m
@@ -207,6 +209,120 @@ spec:
           expr: |
             powerSupplyCurrentInputVoltage{job=~".*snmp-exporter-dell-idrac.*"} < 90
           for: 5m
+          labels:
+            node: beast
+            severity: warning
+        # coolingDeviceStatus uses the same 10-value StatusProbeEnum as
+        # temperatureProbeStatus (3 ok, 4 nonCriticalUpper, 5 criticalUpper,
+        # 6 nonRecoverableUpper, 7 nonCriticalLower, 8 criticalLower,
+        # 9 nonRecoverableLower, 10 failed). All six beast fans read 3 live
+        # (2026-12-20 test walk), reading ~12400-12700 RPM.
+        - alert: DellIdracFanCritical
+          annotations:
+            description: >-
+              beast's iDRAC reports fan "{{ $labels.coolingDeviceLocationName }}"
+              in a critical, nonRecoverable or failed state
+              (coolingDeviceStatus {{ $value | printf "%.0f" }}; 5 criticalUpper,
+              6 nonRecoverableUpper, 8 criticalLower, 9 nonRecoverableLower,
+              10 failed) for 5m. A stopped or badly slow fan on the R730xd
+              leaves the rest running hot; `racadm getsensorinfo` on beast
+              shows the RPM and thresholds. DellIdracRedundancyLost
+              (cooling unit) fires alongside.
+            summary: beast iDRAC fan {{ $labels.coolingDeviceLocationName }} is critical.
+          expr: |
+            (coolingDeviceStatus{job=~".*snmp-exporter-dell-idrac.*"} >= 5 unless coolingDeviceStatus{job=~".*snmp-exporter-dell-idrac.*"} == 7)
+            * on (instance, coolingDeviceIndex) group_left (coolingDeviceLocationName)
+              coolingDeviceLocationName{job=~".*snmp-exporter-dell-idrac.*"}
+          for: 5m
+          labels:
+            node: beast
+            severity: critical
+        - alert: DellIdracFanWarning
+          annotations:
+            description: >-
+              beast's iDRAC reports fan "{{ $labels.coolingDeviceLocationName }}"
+              past its non-critical RPM threshold
+              (coolingDeviceStatus {{ $value | printf "%.0f" }}; 4 upper, 7 lower)
+              for 15m. Usually a fan slowing or failing; check it before it
+              reaches the critical threshold.
+            summary: beast iDRAC fan {{ $labels.coolingDeviceLocationName }} is past its non-critical threshold.
+          expr: |
+            (
+              coolingDeviceStatus{job=~".*snmp-exporter-dell-idrac.*"} == 4
+              or
+              coolingDeviceStatus{job=~".*snmp-exporter-dell-idrac.*"} == 7
+            )
+            * on (instance, coolingDeviceIndex) group_left (coolingDeviceLocationName)
+              coolingDeviceLocationName{job=~".*snmp-exporter-dell-idrac.*"}
+          for: 15m
+          labels:
+            node: beast
+            severity: warning
+        # physicalDiskSmartAlertIndication is a BooleanType (0 no, 1 yes
+        # predictive-failure alert received). All eight beast disks read 0
+        # live (2026-12-20). They are non-RAID (physicalDiskState 8), so the
+        # virtualDiskTable does not exist on this iDRAC today (the walk returns
+        # No Such Object): the two virtual-disk rules below are inert until a
+        # RAID virtual disk is created, and exist so one does not go unwatched.
+        # virtualDiskState: 1 unknown, 2 online, 3 failed, 4 degraded.
+        # virtualDiskComponentStatus is ObjectStatusEnum (3 ok, 4 nonCritical,
+        # 5 critical, 6 nonRecoverable).
+        - alert: DellIdracPhysicalDiskPredictiveFailure
+          annotations:
+            description: >-
+              beast's iDRAC reports a predictive-failure (SMART) alert for
+              "{{ $labels.physicalDiskDisplayName }}" for 10m. The disk is
+              still working but the drive predicts it will fail: replace it
+              and hand the data question to storage-operator (Longhorn / Ceph
+              replicas on it). `racadm storage get pdisks -o` on beast shows the detail.
+            summary: beast iDRAC predicts failure of {{ $labels.physicalDiskDisplayName }}.
+          expr: |
+            (physicalDiskSmartAlertIndication{job=~".*snmp-exporter-dell-idrac.*"} == 1)
+            * on (instance, physicalDiskNumber) group_left (physicalDiskDisplayName)
+              physicalDiskDisplayName{job=~".*snmp-exporter-dell-idrac.*"}
+          for: 10m
+          labels:
+            node: beast
+            severity: warning
+        - alert: DellIdracVirtualDiskFailed
+          annotations:
+            description: >-
+              beast's iDRAC reports virtual disk "{{ $labels.virtualDiskDisplayName }}"
+              failed (virtualDiskState 3) or critical/nonRecoverable
+              (virtualDiskComponentStatus 5 or 6) for 5m. Data on it is
+              unavailable or at risk; check `racadm storage get vdisks -o`
+              and the member disks.
+            summary: beast iDRAC virtual disk {{ $labels.virtualDiskDisplayName }} has failed.
+          expr: |
+            (
+              virtualDiskState{job=~".*snmp-exporter-dell-idrac.*"} == 3
+              or
+              virtualDiskComponentStatus{job=~".*snmp-exporter-dell-idrac.*"} >= 5
+            )
+            * on (instance, virtualDiskNumber) group_left (virtualDiskDisplayName)
+              virtualDiskDisplayName{job=~".*snmp-exporter-dell-idrac.*"}
+          for: 5m
+          labels:
+            node: beast
+            severity: critical
+        - alert: DellIdracVirtualDiskDegraded
+          annotations:
+            description: >-
+              beast's iDRAC reports virtual disk "{{ $labels.virtualDiskDisplayName }}"
+              degraded (virtualDiskState 4) or nonCritical
+              (virtualDiskComponentStatus 4) for 15m: a member disk is missing
+              or failed and redundancy is reduced. A rebuild in progress also
+              reads degraded; check `racadm storage get vdisks -o`.
+            summary: beast iDRAC virtual disk {{ $labels.virtualDiskDisplayName }} is degraded.
+          expr: |
+            (
+              virtualDiskState{job=~".*snmp-exporter-dell-idrac.*"} == 4
+              or
+              virtualDiskComponentStatus{job=~".*snmp-exporter-dell-idrac.*"} == 4
+            )
+            * on (instance, virtualDiskNumber) group_left (virtualDiskDisplayName)
+              virtualDiskDisplayName{job=~".*snmp-exporter-dell-idrac.*"}
+          for: 15m
           labels:
             node: beast
             severity: warning

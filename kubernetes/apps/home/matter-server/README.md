@@ -20,7 +20,7 @@ devices. Access is limited in layers:
 
 - The server binds the WebSocket to the pod's cluster IP only
   (`--listen-address=$(POD_IP)`, from the downward-API `POD_IP`), so `5580` is
-  not listened on `net1` (which bypasses Cilium) or loopback. The flag affects
+  not listened on the secondary interface or loopback. The flag affects
   only the WebSocket server; Matter device traffic still follows
   `--primary-interface=net1`.
 - It is **not** published on a LoadBalancer VIP; the Service is ClusterIP only.

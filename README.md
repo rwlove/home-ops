@@ -280,7 +280,7 @@ Worker nodes attach to **iot** and **sec** VLANs via Multus for direct camera an
 |--------|---------|
 | **mcp-gateway** | Aggregating gateway; Envoy SecurityPolicy validates Authelia-issued JWTs (daily-rotated key) |
 | **ha-mcp** | Home Assistant entities + service calls |
-| **esphome-mcp** | ESPHome dashboard: device YAML edit, validate, logs, compile + OTA flash |
+| **esphome** | ESPHome Device Builder's built-in MCP server: device YAML read/edit, validate, compile + OTA install, logs, automations (secret writes not exposed) |
 | **kubectl-mcp** | Cluster introspection + safe `kubectl` ops |
 | **grafana-mcp** | Grafana dashboards + Loki/Prom queries |
 | **prometheus-mcp** | Direct PromQL access |

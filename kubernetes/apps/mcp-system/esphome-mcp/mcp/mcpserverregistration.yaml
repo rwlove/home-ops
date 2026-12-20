@@ -9,8 +9,22 @@ metadata:
 spec:
   category:
     - smart-home
+  # The ESPHome Device Builder's own MCP endpoint (dashboard :6052, POST
+  # /api/mcp), not the retired esphome-mcp wrapper. The broker dials
+  # http://esphome.home.svc.cluster.local:6052/api/mcp for discovery, and the
+  # router sends every tools/call to this path through the route.
+  path: /api/mcp
+  # Device Builder serves 2025-06-18 and 2025-11-25 only. It has no
+  # server/discover (JSON-RPC "method not found") and answers an unknown
+  # MCP-Protocol-Version header with HTTP 400, so the broker falls back to the
+  # version negotiated at initialize. Pinned so that a later Device Builder
+  # that adds a 2026-only server/discover cannot move it off the 2025 route
+  # and drop every esphome_ tool at the next broker restart (the netbox-mcp
+  # failure, #17469).
+  supportedProtocolVersions:
+    - "2025-11-25"
   targetRef:
     group: gateway.networking.k8s.io
     kind: HTTPRoute
-    name: esphome-mcp
+    name: esphome-device-builder
   prefix: esphome_

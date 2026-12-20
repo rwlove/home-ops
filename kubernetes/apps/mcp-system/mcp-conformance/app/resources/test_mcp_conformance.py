@@ -990,5 +990,128 @@ class UnknownConsumerCoverage(unittest.TestCase):
         self.assertEqual(len(edge), len(profiles), "edge routes %s vs %d consumer profiles" % (edge, len(profiles)))
 
 
+def _esphome_pod(ready=True, restarts=0, started="2026-12-17T10:00:00Z", waiting=None):
+    """Shape of the live esphome-0 pod object (fields the checker reads)."""
+    cs = {"name": "app", "restartCount": restarts, "state": {"running": {"startedAt": started}}}
+    if waiting:
+        cs["state"] = {"waiting": {"reason": waiting}}
+    return {
+        "metadata": {"name": "esphome-0", "namespace": "home"},
+        "spec": {"containers": [{"name": "app", "resources": {"limits": {"memory": "6Gi"}}}]},
+        "status": {"phase": "Running", "startTime": started,
+                   "conditions": [{"type": "Ready", "status": "True" if ready else "False"}],
+                   "containerStatuses": [cs]},
+    }
+
+
+ESPHOME_PODS = {"esphome-tools": {"namespace": "home", "names": ["esphome-0"]}}
+
+
+class NamedBackendPods(unittest.TestCase):
+    """2026-12-20: esphome-tools federates the Device Builder's own /api/mcp in
+    `home`. The probe reads esphome-0 by name (resourceNames-scoped get), never
+    the route/Service or a pod list there."""
+
+    def setUp(self):
+        p = mock.patch.dict(m.NAMED_PODS, ESPHOME_PODS, clear=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _get(self, pod=None, metrics_mem="300Mi"):
+        def get(path):
+            if path == "/api/v1/namespaces/home/pods/esphome-0":
+                if pod is None:
+                    raise m.urllib.error.HTTPError(path, 404, "Not Found", {}, None)
+                return pod
+            if path == "/apis/metrics.k8s.io/v1beta1/namespaces/home/pods/esphome-0":
+                return {"containers": [{"name": "app", "usage": {"memory": metrics_mem}}]}
+            raise AssertionError("unexpected k8s read %s" % path)
+        return get
+
+    def test_named_pod_is_read_by_name_only(self):
+        get = mock.Mock(side_effect=self._get(_esphome_pod()))
+        with mock.patch.object(m, "k8s_get", get):
+            ns, pods = m.backend_pods("esphome-tools")
+        self.assertEqual((ns, [p["metadata"]["name"] for p in pods]), ("home", ["esphome-0"]))
+        self.assertEqual([c[0][0] for c in get.call_args_list], ["/api/v1/namespaces/home/pods/esphome-0"])
+
+    def test_missing_named_pod_reads_as_no_pod(self):
+        with mock.patch.object(m, "k8s_get", side_effect=self._get(None)):
+            health = m.backend_health("esphome-tools")
+        self.assertEqual(health["notes"], ["no pod is running behind it"])
+        self.assertEqual(health["state"], "no pod in home")
+
+    def test_forbidden_named_pod_keeps_generic_text(self):
+        def forbidden(path):
+            raise m.urllib.error.HTTPError(path, 403, "Forbidden", {}, None)
+        with mock.patch.object(m, "k8s_get", side_effect=forbidden), mock.patch.object(m, "log") as log:
+            self.assertIsNone(m.backend_health("esphome-tools"))
+        self.assertIn("pod-health lookup for esphome-tools failed", log.call_args[0][0])
+
+    def test_healthy_pod_state(self):
+        now = _ts("2026-12-20T10:00:00Z")
+        line = m.pod_state("home", _esphome_pod(), now)
+        self.assertEqual(line, "home/esphome-0: Running, Ready, 0 restarts, up 3d")
+
+    def test_unhealthy_pod_state(self):
+        now = _ts("2026-12-20T10:00:00Z")
+        line = m.pod_state("home", _esphome_pod(ready=False, restarts=1, started="2026-12-20T09:30:00Z",
+                                                waiting="CrashLoopBackOff"), now)
+        self.assertEqual(line, "home/esphome-0: Running, NOT Ready, 1 restart, up 30 min, app waiting: CrashLoopBackOff")
+
+    def _forced_failure_body(self, pod):
+        """Force an esphome canary failure through the real renderer."""
+        failure = {"esphome-tools": {"tool": "esphome_list_devices", "consumers": ["kagent", "laptop"],
+                                     "errors": ["[kagent] after 15.0s: timed out", "[laptop] after 15.0s: timed out"]}}
+        with mock.patch.object(m, "k8s_get", side_effect=self._get(pod)), mock.patch.object(m, "log"):
+            return m.render_call_failures(failure)[0]
+
+    def test_forced_esphome_failure_names_a_healthy_dashboard_pod(self):
+        body = self._forced_failure_body(_esphome_pod())
+        self.assertIn("ESPHOME TOOLS ARE FAILING", body)
+        self.assertIn("  Backend pods: home/esphome-0: Running, Ready, 0 restarts, up ", body)
+        # healthy pod: the cause stays the generic call-error explanation
+        self.assertNotIn("pod itself is unhealthy", body)
+
+    def test_forced_esphome_failure_names_an_unhealthy_dashboard_pod(self):
+        body = self._forced_failure_body(_esphome_pod(ready=False, restarts=3, waiting="CrashLoopBackOff"))
+        self.assertIn("pod esphome-0 is not Ready (phase Running)", body)
+        self.assertIn("pod esphome-0 is waiting: CrashLoopBackOff", body)
+        self.assertIn("NOT Ready, 3 restarts", body)
+        self.assertIn("kubectl -n home describe pod esphome-0", body)
+
+    def test_forced_esphome_failure_with_no_pod(self):
+        body = self._forced_failure_body(None)
+        self.assertIn("no pod is running behind it", body)
+        self.assertIn("  Backend pods: no pod in home", body)
+
+    def test_vanished_esphome_tools_name_the_pod(self):
+        with mock.patch.object(m, "k8s_get", side_effect=self._get(_esphome_pod())), mock.patch.object(m, "log"):
+            body = m.prefix_presence_findings([{"registration": "esphome-tools", "prefix": "esphome_"}])[0]
+        self.assertIn("ESPHOME TOOLS HAVE DISAPPEARED", body)
+        self.assertIn("  Backend pods: home/esphome-0: Running, Ready", body)
+
+
+class NamedPodsManifest(unittest.TestCase):
+    def test_every_named_pod_has_a_resource_names_get_role(self):
+        root = os.path.join(os.path.dirname(__file__), "..", "..")
+        named = [b for b in load_manifest()["backends"] if b.get("pods")]
+        self.assertEqual([b["registration"] for b in named], ["esphome-tools"])
+        with open(os.path.join(root, "ks.yaml")) as f:
+            ks = f.read()
+        for b in named:
+            ns, names = b["pods"]["namespace"], b["pods"]["names"]
+            self.assertEqual(sorted(b["pods"]), ["names", "namespace"])
+            self.assertIn("path: ./kubernetes/apps/mcp-system/mcp-conformance/config-%s" % ns, ks)
+            self.assertIn("targetNamespace: %s" % ns, ks)
+            with open(os.path.join(root, "config-%s" % ns, "rbac-%s.yaml" % ns)) as f:
+                rbac = f.read()
+            # get by name only: never list (which would expose every pod in the namespace)
+            self.assertNotIn('"list"', rbac)
+            self.assertNotIn('"secrets"', rbac)
+            self.assertEqual(rbac.count('resourceNames: [%s]' % ", ".join('"%s"' % n for n in names)), 2)
+            self.assertEqual(rbac.count('verbs: ["get"]'), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

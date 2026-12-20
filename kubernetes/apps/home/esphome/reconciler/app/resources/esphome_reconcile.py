@@ -303,6 +303,28 @@ class CompileFailed(RuntimeError):
     """Compile failed: nothing was uploaded, the device is untouched."""
 
 
+# ESPHome prints the error ABOVE the YAML it quotes ("Failed config", the
+# message, then the offending block), so a blind tail drops the one line that
+# says what broke: the 2026-12-20 ratgdo email showed only the quoted YAML.
+# Start the excerpt at the first error marker instead; fall back to the tail.
+_ERROR_MARKERS = ("Failed config", "ERROR", "error:", "Error:")
+EXCERPT_MAX_LINES = 30
+TAIL_LINES = 8
+
+
+def failure_excerpt(out, err, max_lines=EXCERPT_MAX_LINES):
+    """The part of an esphome run's output that explains a failure."""
+    lines = (out or "").splitlines() + (err or "").splitlines()
+    for i, line in enumerate(lines):
+        if any(m in line for m in _ERROR_MARKERS):
+            excerpt = lines[i:i + max_lines]
+            rest = len(lines) - i - len(excerpt)
+            if rest > 0:
+                excerpt.append("[... %d more lines]" % rest)
+            return "\n".join(excerpt)
+    return "\n".join(lines[-TAIL_LINES:])
+
+
 def flash_one(fn, devs, state):
     """Compile (hard gate) then OTA one device; verify online. Returns a result
     dict. Raises CompileFailed when the build fails (device untouched, caller
@@ -311,11 +333,10 @@ def flash_one(fn, devs, state):
     log("=== %s (%s) — compiling ===" % (fn, addr))
     rc, out, err = exec_pod(
         "esphome compile %s/%s" % (CONFIG_DIR, fn), timeout=COMPILE_TIMEOUT)
-    tail = (out or err).splitlines()[-8:]
     if rc != 0:
         why = "timed out after %ss" % COMPILE_TIMEOUT if rc == 124 else "rc=%s" % rc
         raise CompileFailed("compile FAILED (%s) for %s:\n%s"
-                            % (why, fn, "\n".join(tail)))
+                            % (why, fn, failure_excerpt(out, err)))
     log("compile OK: %s" % fn)
     if DRY_RUN:
         log("DRY_RUN: skipping OTA for %s (no upload, no state write)" % fn)
@@ -325,9 +346,8 @@ def flash_one(fn, devs, state):
         "esphome upload %s/%s --device %s" % (CONFIG_DIR, fn, addr),
         timeout=UPLOAD_TIMEOUT)
     if rc != 0:
-        tail = (out or err).splitlines()[-8:]
         raise RuntimeError("OTA FAILED (rc=%s) for %s:\n%s"
-                           % (rc, fn, "\n".join(tail)))
+                           % (rc, fn, failure_excerpt(out, err)))
     log("OTA OK: %s — verifying online" % fn)
     if not verify_online(addr):
         raise RuntimeError("%s did not come back on :%s within %ss after OTA "

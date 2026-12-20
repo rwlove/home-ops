@@ -20,3 +20,24 @@ wifi:
   domain: !secret wifi_domain
   fast_connect: true
   use_address: ratgdo-secondary.thesteamedcrab.com
+
+# WORKAROUND: the pinned v1691 board yaml pulls base.yaml from upstream `main`
+# (nested `ref: main`), and main's base.yaml now requires a uart: block on
+# ESP8266 (ESPHome 2026.12, ratgdo/esphome-ratgdo#721). Only main's
+# v25iboard.yaml carries that block. Copied verbatim from upstream main; drop it
+# once the pinned tag includes it (the next release after v1691).
+uart:
+  tx_pin:
+    number: $${uart_tx_pin}
+    inverted: true
+    allow_other_uses: true
+  rx_pin:
+    number: $${uart_rx_pin}
+    inverted: true
+    mode:
+      input: true
+      pullup: true
+    allow_other_uses: true
+  baud_rate: 9600
+  # Security+ 2.0 packets start with 0x55, so the receiver times it to match the opener's baud rate
+  auto_baud_sync_byte: 0x55

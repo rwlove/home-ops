@@ -523,6 +523,8 @@ def gate_body(text, recheck=False):
     if os.environ.get("CILIUM_VERIFY_BGP_ROUTES") == "true":
         body = cilium_verify.suppress_false_bgp_routes(body, log=log,
                                                        recheck=recheck)
+    if os.environ.get("CILIUM_VERIFY_BGP_ADVERTISED") == "true":
+        body = cilium_verify.suppress_false_bgp_advertised(body, log=log)
     if os.environ.get("OMADA_VERIFY_LOAD") == "true":
         body = cilium_verify.suppress_false_device_load(body, log=log)
     if os.environ.get("OBS_VERIFY") == "true":
@@ -605,7 +607,8 @@ def gate_recheck_items(items):
     item's key or text."""
     flows = os.environ.get("CILIUM_VERIFY_FLOWS") == "true"
     routes = os.environ.get("CILIUM_VERIFY_BGP_ROUTES") == "true"
-    if not (flows or routes):
+    advertised = os.environ.get("CILIUM_VERIFY_BGP_ADVERTISED") == "true"
+    if not (flows or routes or advertised):
         return items
     kept, dropped = [], 0
     for it in items:
@@ -618,6 +621,9 @@ def gate_recheck_items(items):
             if routes:
                 out = cilium_verify.suppress_false_bgp_routes(
                     out, log=log, recheck=True)
+            if advertised:
+                out = cilium_verify.suppress_false_bgp_advertised(
+                    out, log=log)
             if it["desc"].strip() not in out:
                 dropped += 1
                 continue
@@ -746,10 +752,10 @@ def recheck_mail(mail):
     out, transient = [], []
     for it, st in mail:
         if it.get("origin") == "problem":
-            line = recheck.as_bullet(it["text"])
+            line = recheck.as_bullet(recheck.drop_stale_recheck_note(it["text"]))
             out.append(line + (" " + marker[st] if st in marker else ""))
         else:
-            transient.append("- " + it["desc"]
+            transient.append("- " + recheck.drop_stale_recheck_note(it["desc"])
                              + (" " + marker[st] if st in marker else ""))
     if transient:
         gated = gate_body("PROBLEM:\n" + "\n".join(transient), recheck=True)

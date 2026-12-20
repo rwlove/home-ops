@@ -166,6 +166,43 @@ prompt-steering) the claims are tested here.
    figure after "up"/"rise" is a change and keeps the chunk. No Prometheus:
    the reading being correct doesn't make it actionable.
 
+10. BMC STATUS CLAIMS (added 2026-12-20: two runs emailed "globalSystemStatus
+   reports 3 (critical) ... multiple power/critical alerts" and "all combined
+   status=3 ... verify iDRAC redundancy at the console". IDRAC-MIB
+   ObjectStatusEnum 3 is ok (4 nonCritical, 5 critical) and RedundancyStatusEnum
+   3 is full; the model read the ok value as a fault). Truth is every iDRAC
+   rollup the DellIdrac* alert rules watch, plus the two redundancy rollups,
+   min and max over the window. A chunk whose FIRST sentence puts an iDRAC /
+   BMC / PSU subject next to a fault word (critical, warning, degraded, alert,
+   failed, redundancy, or "status=3".."6") is dropped (with a following fix
+   chunk) when at least BMC_MIN_COMPONENTS rollups answer and every one read
+   3 for the whole window. A chunk that also names something the rollups don't
+   cover (the SEL, AER / machine-check / PCIe events, disk SMART data, a fan
+   stall, lost PSU input, firmware) is KEPT.
+
+11. BATTERY AGE FIGURES (added 2026-12-20: a run emailed "last replace was
+   06/04/2025 -- ~6.5 years old" for a 1.5-year-old battery). A "N years old"
+   figure in a replace sentence is checked against the last-replace date the
+   sentence itself cites (the nearest preceding date after "last replace",
+   "replaced" or "installed"; a "recommended" date is never used). A figure off
+   by more than max(7 days, 10%), widened by the unit's rounding, is rewritten
+   to the real age. Plain arithmetic: no Prometheus.
+
+12. HEALTHY-UPS FINDINGS (added 2026-12-20: runs emailed "Larger rack UPS
+   battery aging ... propose monitoring" and "UPS 3000 runtime ~21 min --
+   adequate buffer only if load drops" about a unit with nothing wrong). A
+   chunk whose headline is about exactly one UPS (named by its digits, or by
+   a replace date in the chunk that matches its labels) is dropped (with a
+   following fix chunk) when that UPS is healthy on every signal: replace
+   indicator 1, recommended replace date after today, last replace at most
+   BATTERY_MAX_AGE_DAYS ago, last self-test passed within SELFTEST_STALE_DAYS,
+   upsBasicOutputStatus 2 (onLine) for the whole window, load <= 80, and
+   runtime at least HEALTHY_RUNTIME_MIN (the UPSLowRuntime alert's 10 min). A
+   chunk naming both UPSes, a node, or any real condition (on battery, a
+   failure, firmware / NMC, cabling, SPOF, calibration, a temperature, an
+   overdue date) is KEPT; so is every chunk when any of those series is
+   missing.
+
 FAIL-SAFE DIRECTION: PROM_URL unset, Prometheus unreachable, an empty or
 unparseable result -> the body is returned UNCHANGED. A verify failure must
 never bury a real finding.
@@ -527,6 +564,48 @@ def _overdue_fix(sent, ctx):
     return sent, "overdue figure disagrees with upsAdvBatteryRecommendedReplaceDate"
 
 
+# --- 11. battery age figures ---------------------------------------------------
+_DATE_TXT = re.compile(r"(?<![\d/])(\d{1,2}/\d{1,2}/\d{4})(?![\d/])")
+_AGE_OLD = re.compile(r"(?i)" + _FIG + r"[ \t]+old\b")
+# The date must be the LAST-replace date: a recommended date gives a wrong age.
+_LAST_REPLACE_LEAD = re.compile(
+    r"(?i)(?:last[ \t_-]*replace\w*|replaced|installed)[^.\n/]{0,20}$")
+
+
+def _battery_age_fix(sent, ctx):
+    """(sentence, reason) with each "N years old" figure that disagrees with the
+    last-replace date the sentence cites rewritten; reason None when unchanged."""
+    if not _REPLACE_WORD.search(sent) or _SELFTEST.search(sent):
+        return sent, None
+    spans = []
+    for m in _AGE_OLD.finditer(sent):
+        cited = [d for d in _DATE_TXT.finditer(sent[:m.start()])
+                 if _LAST_REPLACE_LEAD.search(sent[:d.start()])]
+        if not cited:
+            continue
+        date = _parse_date(cited[-1].group(1))
+        if date is None or date > ctx["today"]:
+            continue
+        real = (ctx["today"] - date).days
+        claimed = _age_days(m.group("num"), m.group("unit"))
+        if claimed is None or not float(m.group("num")):
+            continue
+        unit_days = claimed / float(m.group("num"))
+        small = max(7.0, 0.1 * real)
+        if m.group("plus"):
+            ok = real >= claimed - small
+        else:
+            ok = claimed - max(small, unit_days / 2) <= real <= claimed + max(small, unit_days)
+        if not ok:
+            spans.append((m.start("fig"), m.end("fig"), real))
+    if not spans:
+        return sent, None
+    for a, b, real in sorted(spans, reverse=True):
+        fixed = "%.1f years" % (real / 365.25) if real >= 365 else "%d days" % real
+        sent = sent[:a] + fixed + sent[b:]
+    return sent, "battery age figure disagrees with the cited last-replace date"
+
+
 def _fix_sentence(sent, ctx):
     """Return (new_sentence_or_None_to_drop, reason) or (sent, None) to keep.
 
@@ -567,6 +646,10 @@ def _fix_sentence_core(sent, ctx):
                     "replace-date claim true for only some named UPS"
     # (3b) "N days past" figures on the replace date
     sent, fig_why = _overdue_fix(sent, ctx)
+    # (11) "N years old" figures against the cited last-replace date
+    sent, age_why = _battery_age_fix(sent, ctx)
+    if age_why:
+        fig_why = fig_why + "; " + age_why if fig_why else age_why
     # (3) runtime figures vs upsAdvBatteryRunTimeRemaining / 6000
     if _RUNTIME_WORD.search(sent) and not _RUNTIME_BUDGET.search(sent) and ctx["runtime"]:
         figs = []
@@ -590,6 +673,7 @@ def _needs_sentence_pass(chunk):
                 or (_RUNTIME_WORD.search(chunk) and _FIGURE.search(chunk))
                 or _AGE.search(chunk) or _STALE.search(chunk) or _FAILED.search(chunk)
                 or (_SELFTEST.search(chunk) and _SKEW.search(chunk))
+                or (_AGE_OLD.search(chunk) and _REPLACE_WORD.search(chunk))
                 or any(rx.search(chunk) for rx in _OVERDUE_FIG))
 
 
@@ -1002,6 +1086,154 @@ def benign_temperature(chunk):
     return "temperature %.0fC below %dC, no thermal fault" % (max(readings), TEMP_BENIGN_C)
 
 
+# --- 10. BMC status claims -----------------------------------------------------
+# The rollups the DellIdrac* alert rules watch, plus the redundancy rollups.
+BMC_STATUS_SEL = (
+    '{__name__=~"globalSystemStatus|globalStorageStatus|processorDeviceStatus|'
+    'physicalDiskComponentStatus|powerSupplyStatus|systemBIOSStatus|'
+    'systemStateGlobalSystemStatus|systemStateChassisStatus|systemState(Memory|'
+    'PowerSupply|ProcessorDevice|Temperature|Voltage|CoolingDevice|Amperage|'
+    'Battery|ChassisIntrusion|CoolingUnit|PowerUnit)StatusCombined|'
+    'systemState(PowerUnit|CoolingUnit)StatusRedundancy", job="' + BMC_JOB + '"}')
+# label_replace keeps the rollups apart once *_over_time drops __name__.
+_BMC_ROLLUP = ('%s by (component) (%s_over_time(label_replace(' + BMC_STATUS_SEL
+               + ', "component", "$1", "__name__", "(.+)")[' + WINDOW + ':1m]))')
+Q_BMC_MAX = _BMC_ROLLUP % ("max", "max")
+Q_BMC_MIN = _BMC_ROLLUP % ("min", "min")
+BMC_OK = 3  # ObjectStatusEnum ok; RedundancyStatusEnum full
+BMC_MIN_COMPONENTS = 15  # 20 rollups answer on the storage host
+_BMC_STATUS_SUBJ = re.compile(
+    r"(?i)\bidrac\b|\bbmc\b|\bracadm\b|power[ \t-]*suppl|\bpsus?\b|\bchassis\b|"
+    r"globalSystemStatus|globalStorageStatus|systemState\w*")
+_BMC_BAD = re.compile(
+    r"(?i)\bcritical\b|non-?recoverable|\bwarnings?\b|degraded|\bfault|\balerts?\b|"
+    r"\bfail(?:ed|ure|ing)\b|redundan|"
+    r"status\w*[`'\"]?[ \t]*(?:=|==|is|of|reads|reports|:)?[ \t]*[`'\"]?[3-6]\b")
+# Things the rollups don't cover: never disproved by them.
+_BMC_KEEP = re.compile(
+    r"(?i)\bsel\b|event[ \t]+log|\baer\b|machine[ \t]+check|\bmce\b|pcie|realloc|"
+    r"uncorrect|media[ \t_-]*err|\bsmart\b|\bdisks?\b|\bdrives?\b|predict\w*|"
+    r"\bfans?\b[^.\n]{0,30}(?:rpm|stopp|stall|fail)|input[ \t]+(?:lost|loss|missing)|"
+    r"unplugged|firmware")
+
+
+def bmc_status_claim(chunk):
+    """The chunk's headline sentence reports an iDRAC/BMC/PSU fault and names
+    nothing the status rollups don't cover."""
+    first = _TAG.sub("", _first_sentence(chunk).lstrip())
+    return bool(_BMC_STATUS_SUBJ.search(first) and _BMC_BAD.search(first)
+                and not _CONDITIONAL.search(first) and not _BMC_KEEP.search(chunk))
+
+
+def _bmc_ctx(prom_url, series):
+    """{"max": {component: v}, "min": {component: v}}, or None."""
+    if series is None and not prom_url:
+        return None
+    return {k: {l.get("component"): v for l, v in _series(prom_url, expr, series)}
+            for k, expr in (("max", Q_BMC_MAX), ("min", Q_BMC_MIN))}
+
+
+def _bmc_fix(chunk, b):
+    """Reason string when the chunk is a BMC fault claim and every rollup read
+    ok/full for the whole window; else None."""
+    if not b or not bmc_status_claim(chunk):
+        return None
+    hi, lo = b["max"], b["min"]
+    if len(hi) < BMC_MIN_COMPONENTS or set(hi) != set(lo):
+        return None
+    if any(v != BMC_OK for v in list(hi.values()) + list(lo.values())):
+        return None
+    return ("every iDRAC status/redundancy rollup read %d (ok/full) over %s "
+            "(%d rollups)" % (BMC_OK, WINDOW, len(hi)))
+
+
+# --- 12. healthy-UPS findings --------------------------------------------------
+Q_UPS_INDICATOR = "upsAdvBatteryReplaceIndicator"
+Q_UPS_STATUS_MAX = "max_over_time(upsBasicOutputStatus[%s])" % WINDOW
+Q_UPS_LOAD_MAX = "max_over_time(upsAdvOutputLoad[%s])" % WINDOW
+Q_UPS_LAST_REPLACE = "upsBasicBatteryLastReplaceDate"
+UPS_ONLINE = 2  # upsBasicOutputStatus onLine
+UPS_LOAD_MAX = 80  # the UPS high-load alert threshold
+HEALTHY_RUNTIME_MIN = 10.0  # the UPSLowRuntime alert's 60000 ticks
+BATTERY_MAX_AGE_DAYS = 5 * 365.25  # upper end of APC's 3-5 year battery life
+_UPS_KEEP = re.compile(
+    r"(?i)on[ \t-]+battery|outage|power[ \t]+loss|\bfail\w*|\bfault|alarm|firmware|"
+    r"\bnmc\b|network[ \t]+management|spof|single[ \t]+point|cabl|outlet|\bcomm\w*|"
+    r"unreachable|overload|overheat|calibrat|temperature|\d[ \t]*°?[ \t]*C\b|"
+    r"overdue|past[ \t]+(?:due|its|the|their)|expired|exceed|"
+    r"needs?[ \t]+(?:a[ \t]+)?(?:new[ \t]+)?batter|"
+    r"replace(?:ment)?[ \t]+(?:is[ \t]+)?(?:needed|required|now)|"
+    r"load[ \t]+(?:is[ \t]+)?(?:high|above|over)|\bbypass|notready|offline|\breboot")
+
+
+def _needs_ups_health(chunk):
+    return bool(_UPS.search(_first_sentence(chunk)) and not _UPS_KEEP.search(chunk)
+                and not _NODEISH.search(chunk))
+
+
+def _ups_health_ctx(prom_url, series, base):
+    """The sentence ctx plus indicator / status / load / last-replace per UPS,
+    or None when any of them is missing."""
+    if not base or (series is None and not prom_url):
+        return None
+    h = dict(base)
+    h["indicator"] = {l.get("target", ""): v
+                      for l, v in _series(prom_url, Q_UPS_INDICATOR, series)}
+    h["status_max"] = {l.get("target", ""): v
+                       for l, v in _series(prom_url, Q_UPS_STATUS_MAX, series)}
+    h["load_max"] = {l.get("target", ""): v
+                     for l, v in _series(prom_url, Q_UPS_LOAD_MAX, series)}
+    h["replaced"] = {l.get("target", ""): _parse_date(l.get(Q_UPS_LAST_REPLACE, ""))
+                     for l, _v in _series(prom_url, Q_UPS_LAST_REPLACE, series)}
+    return h
+
+
+def _digits_in(target, text):
+    d = _target_digits(target)
+    return bool(d and re.search(r"(?<!\d)" + d + r"(?!\d)", text))
+
+
+def _chunk_ups(chunk, h):
+    """The single UPS a chunk is about, or None."""
+    targets = sorted(h["dates"])
+    named = [t for t in targets if _digits_in(t, _first_sentence(chunk))]
+    if not named:
+        cited = {_parse_date(d.group(1)) for d in _DATE_TXT.finditer(chunk)} - {None}
+        named = [t for t in targets
+                 if cited & {h["dates"].get(t), h["replaced"].get(t)} - {None}]
+    if len(named) != 1 or any(_digits_in(t, chunk) for t in targets if t != named[0]):
+        return None
+    return named[0]
+
+
+def _ups_healthy_fix(chunk, h):
+    """Reason string when the chunk is about one UPS that is healthy on every
+    signal; else None."""
+    if not h or not _needs_ups_health(chunk):
+        return None
+    t = _chunk_ups(chunk, h)
+    if t is None:
+        return None
+    today = h["today"]
+    rec, replaced, tested = h["dates"].get(t), h["replaced"].get(t), h["tests"].get(t)
+    checks = (
+        h["indicator"].get(t) == 1,
+        rec is not None and rec > today,
+        replaced is not None and 0 <= (today - replaced).days <= BATTERY_MAX_AGE_DAYS,
+        tested is not None and 0 <= (today - tested).days <= SELFTEST_STALE_DAYS,
+        h["results"].get(t) == 1,
+        h["status_max"].get(t) == UPS_ONLINE,
+        h["load_max"].get(t) is not None and h["load_max"][t] <= UPS_LOAD_MAX,
+        h["runtime"].get(t, 0.0) >= HEALTHY_RUNTIME_MIN,
+    )
+    if not all(checks):
+        return None
+    return ("%s healthy: replace indicator 1, due %s, self-test passed %dd ago, "
+            "online all %s, runtime ~%.0f min" % (
+                t, rec.strftime("%Y-%m-%d"), (today - tested).days, WINDOW,
+                h["runtime"][t]))
+
+
 def verify(body, log=None, query=None, series=None, today=None):
     """Drop chunks Prometheus positively contradicts (plus the fix chunk that
     follows each). Anything unconfirmed, and any failure, leaves the body
@@ -1013,6 +1245,7 @@ def verify(body, log=None, query=None, series=None, today=None):
         chunks = longhorn_verify._split_chunks(body)
         if not any(_is_claim_any(c) or _needs_sentence_pass(c) or _needs_host_pass(c)
                    or _needs_cond_pass(c) or _needs_nvme_pass(c) or benign_temperature(c)
+                   or bmc_status_claim(c) or _needs_ups_health(c)
                    for c in chunks):
             return body
         q = _q(prom_url, query)
@@ -1028,6 +1261,37 @@ def verify(body, log=None, query=None, series=None, today=None):
                             "not confirmed" % e)
                     cache[key] = False
             return cache[key]
+
+        # UPS labels + values for the sentence pass and section 12.
+        def ctx_fn():
+            def build():
+                if series is None and not prom_url:
+                    return None  # no label-capable source: keep every sentence
+                import datetime
+                dates, runtime = {}, {}
+                for labels, _v in _series(prom_url, Q_REPLACE_DATE, series):
+                    dates[labels.get("target", "")] = _parse_date(
+                        labels.get("upsAdvBatteryRecommendedReplaceDate", ""))
+                for labels, v in _series(prom_url, Q_RUNTIME, series):
+                    runtime[labels.get("target", "")] = v / 6000.0
+                tests, results = {}, {}
+                try:
+                    for labels, _v in _series(prom_url, Q_TEST_DATE, series):
+                        tests[labels.get("target", "")] = _parse_date(
+                            labels.get(Q_TEST_DATE, ""))
+                    for labels, v in _series(prom_url, Q_TEST_RESULT, series):
+                        results[labels.get("target", "")] = int(v)
+                except Exception as e:  # noqa: BLE001 -- self-test checks off only
+                    tests, results = {}, {}
+                    if log:
+                        log("infra-verify: self-test series failed (%s) -- "
+                            "self-test claims not checked" % e)
+                if log:
+                    log("infra-verify: replace dates=%d runtime series=%d "
+                        "self-test dates=%d" % (len(dates), len(runtime), len(tests)))
+                return {"dates": dates, "runtime": runtime, "tests": tests,
+                        "results": results, "today": today or datetime.date.today()}
+            return cached("sentence-ctx", build) or None
 
         def contradicted(chunk):
             # 5. headline is a by-design missing BMC (no Prometheus needed)
@@ -1054,6 +1318,26 @@ def verify(body, log=None, query=None, series=None, today=None):
                     if log:
                         log("infra-verify: chunk dropped (%s)" % why)
                     return "nvme-errlog"
+            # 10. iDRAC fault claimed while every rollup read ok/full
+            if bmc_status_claim(chunk):
+                def bmc_build():
+                    b = _bmc_ctx(prom_url, series)
+                    if log:
+                        log("infra-verify: bmc rollups=%d" % (len(b["max"]) if b else 0))
+                    return b
+                why = _bmc_fix(chunk, cached("bmc-ctx", bmc_build))
+                if why:
+                    if log:
+                        log("infra-verify: chunk dropped (%s)" % why)
+                    return "bmc-status-ok"
+            # 12. a finding about one UPS that is healthy on every signal
+            if _needs_ups_health(chunk):
+                h = cached("ups-health", lambda: _ups_health_ctx(prom_url, series, ctx_fn()))
+                why = _ups_healthy_fix(chunk, h)
+                if why:
+                    if log:
+                        log("infra-verify: chunk dropped (%s)" % why)
+                    return "ups-healthy"
             # 1. missing-metrics claim. By-design no-BMC sentences don't count:
             # the sentence pass removes them in place, so the rest survives.
             claim = "".join(m.group(0) for m in _SENT.finditer(chunk)
@@ -1109,36 +1393,6 @@ def verify(body, log=None, query=None, series=None, today=None):
                 "Prometheus series (%s)" % (dropped, ", ".join(sorted(set(reasons)))))
 
         # Sentence-level pass over the surviving chunks (semantics + units).
-        def ctx_fn():
-            def build():
-                if series is None and not prom_url:
-                    return None  # no label-capable source: keep every sentence
-                import datetime
-                dates, runtime = {}, {}
-                for labels, _v in _series(prom_url, Q_REPLACE_DATE, series):
-                    dates[labels.get("target", "")] = _parse_date(
-                        labels.get("upsAdvBatteryRecommendedReplaceDate", ""))
-                for labels, v in _series(prom_url, Q_RUNTIME, series):
-                    runtime[labels.get("target", "")] = v / 6000.0
-                tests, results = {}, {}
-                try:
-                    for labels, _v in _series(prom_url, Q_TEST_DATE, series):
-                        tests[labels.get("target", "")] = _parse_date(
-                            labels.get(Q_TEST_DATE, ""))
-                    for labels, v in _series(prom_url, Q_TEST_RESULT, series):
-                        results[labels.get("target", "")] = int(v)
-                except Exception as e:  # noqa: BLE001 -- self-test checks off only
-                    tests, results = {}, {}
-                    if log:
-                        log("infra-verify: self-test series failed (%s) -- "
-                            "self-test claims not checked" % e)
-                if log:
-                    log("infra-verify: replace dates=%d runtime series=%d "
-                        "self-test dates=%d" % (len(dates), len(runtime), len(tests)))
-                return {"dates": dates, "runtime": runtime, "tests": tests,
-                        "results": results, "today": today or datetime.date.today()}
-            return cached("sentence-ctx", build) or None
-
         def host_ctx_fn():
             def build():
                 h = _host_ctx(prom_url, series)

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Deterministic backstops for the network-triage watcher: flow-table
 exhaustion claims (CILIUM_VERIFY_FLOWS), BGP-authentication claims
-(CILIUM_VERIFY_BGP), BGP received-routes claims (CILIUM_VERIFY_BGP_ROUTES)
-and Omada device CPU/memory claims (OMADA_VERIFY_LOAD), the latter three at
-the bottom of this file.
+(CILIUM_VERIFY_BGP), BGP received-routes claims (CILIUM_VERIFY_BGP_ROUTES),
+BGP advertised-routes claims (CILIUM_VERIFY_BGP_ADVERTISED) and Omada device
+CPU/memory claims (OMADA_VERIFY_LOAD), the latter four at the bottom of this
+file.
 
 Opt-in (CILIUM_VERIFY_FLOWS=true, set only on cronjob-network-triage.yaml):
 before the shared triage_run.py send-gate emails a PROBLEM body, any chunk that
@@ -467,6 +468,162 @@ def suppress_false_bgp_routes(body, log=None, query=None, recheck=False):
         if log:
             log("cilium-verify: BGP routes suppress failed (%s) -- passing "
                 "body through unchanged" % e)
+        return body
+
+
+# --- BGP advertised-routes claims (CILIUM_VERIFY_BGP_ADVERTISED=true) -------
+#
+# 2026-12-20 01:02 ET the network-operator mailed "BGP advertised_routes:
+# master2/worker4 advertise 10 routes, most nodes at 8 -- verify if this
+# reflects intentional extra prefixes ... and document baseline". Nothing was
+# wrong. l3-bgp-advertisement announces every LoadBalancer IP, and Cilium
+# announces a Service's IP from EVERY node when externalTrafficPolicy is
+# Cluster, but only from nodes hosting a READY endpoint when it is Local. So
+# per-node counts differ by design and move whenever a Local service's pods
+# reschedule: that day 8 Cluster IPs on every node, +2 on the two ingress-
+# gateway nodes (two Local gateways), +1 on each DNS node and on the SMTP
+# relay node.
+#
+# Ground truth: the expected count per node, computed from the live Service
+# and EndpointSlice objects (scoped read-only SA, see ../rbac.yaml):
+#   expected(node) = IPv4 LB IPs of Cluster-policy services
+#                  + IPv4 LB IPs of Local-policy services with a ready
+#                    endpoint on that node
+# The chunk is dropped only when EVERY ipv4 advertised_routes series in
+# Prometheus equals its node's expected count, and every node the chunk names
+# has a series. A node that announces one route too few (a Cluster VIP lost)
+# or too many (a stale route) breaks the equality and the chunk is kept, as it
+# is on any API/Prometheus failure, an empty vector, or no mounted SA token.
+# A chunk naming a specific IP, a missing/withdrawn route or a session fault
+# is a different claim and is never matched: a matching count does not prove
+# which prefixes were announced.
+_ADV_SUBJECT = re.compile(r"(?i)advertis\w*|announc\w*")
+_ADV_ROUTES = re.compile(r"(?i)(?:\b|_)routes?\b|prefix\w*|\bcount")
+_ADV_VARIANCE = re.compile(
+    r"(?i)\bmore\b|\bfewer\b|\bmost\b|\bother[ \t]+nodes?\b|baseline|"
+    r"differ\w*|inconsisten\w*|asymmetr\w*|mismatch\w*|\bextra\b|uneven|"
+    r"imbalanc\w*|\bvar(?:y|ies|iance|iation)\b|\bhigher\b|\blower\b|"
+    r"\bthan\b|\bvs\.?\b|\bversus\b")
+_ADV_EXCLUDE = re.compile(
+    r"(?i)\b\d{1,3}(?:\.\d{1,3}){3}\b|missing|not[ \t]+(?:being[ \t]+)?"
+    r"(?:advertis|announc)|withdr[ae]w\w*|no[ \t]+longer|"
+    r"\b(?:0|zero|no)[ \t]+routes?\b")
+Q_BGP_ADVERTISED = (
+    'cilium_bgp_control_plane_advertised_routes{afi="ipv4",safi="unicast"}')
+
+
+def is_bgp_advertised_claim(chunk):
+    chunk = _plain(chunk)
+    return bool(_ADV_SUBJECT.search(chunk) and _ADV_ROUTES.search(chunk)
+                and _ADV_VARIANCE.search(chunk)
+                and not _ADV_EXCLUDE.search(chunk)
+                and not _ROUTES_SESSION_FAULT.search(chunk))
+
+
+def _ipv4_lb_ips(svc):
+    return [i["ip"] for i in
+            ((svc.get("status") or {}).get("loadBalancer") or {})
+            .get("ingress") or [] if i.get("ip") and ":" not in i["ip"]]
+
+
+def expected_advertised(services, slices):
+    """{short node name: expected ipv4 LB routes} from Service and
+    EndpointSlice list items, plus the Cluster-policy baseline every node
+    gets (returned as key None)."""
+    ready = {}  # (namespace, service) -> set of short node names
+    for es in slices:
+        meta = es.get("metadata") or {}
+        svc = (meta.get("labels") or {}).get("kubernetes.io/service-name")
+        if not svc:
+            continue
+        for ep in es.get("endpoints") or []:
+            # An unset `ready` means ready (discovery.k8s.io/v1 API docs).
+            if (ep.get("conditions") or {}).get("ready") is False:
+                continue
+            node = ep.get("nodeName")
+            if node:
+                ready.setdefault((meta.get("namespace"), svc), set()).add(
+                    node.split(".")[0].lower())
+    baseline, local = 0, {}
+    for svc in services:
+        spec = svc.get("spec") or {}
+        if spec.get("type") != "LoadBalancer":
+            continue
+        ips = len(_ipv4_lb_ips(svc))
+        if not ips:
+            continue
+        if spec.get("externalTrafficPolicy") == "Local":
+            meta = svc.get("metadata") or {}
+            for node in ready.get((meta.get("namespace"), meta.get("name")),
+                                  ()):
+                local[node] = local.get(node, 0) + ips
+        else:
+            baseline += ips
+    local[None] = baseline
+    return local
+
+
+def _k8s_items(path):
+    return longhorn_verify._get(path).get("items") or []
+
+
+def _advertised_matches_expected(chunk, series, expected):
+    if not series:
+        return False
+    baseline = expected.get(None, 0)
+    nodes = set()
+    for labels, v in series:
+        node = (labels.get("node") or "").split(".")[0].lower()
+        if not node:
+            return False
+        nodes.add(node)
+        if v != baseline + expected.get(node, 0):
+            return False
+    return all(t.lower() in nodes for t in _NODE_TOKEN.findall(chunk))
+
+
+def suppress_false_bgp_advertised(body, log=None, query=None, k8s=None):
+    """Drop every chunk claiming per-node BGP advertised-route counts differ,
+    plus the fix chunk that follows it, when every node's count equals what
+    its Cluster- and Local-policy LoadBalancer services predict. On ANY
+    failure the body is returned UNCHANGED."""
+    try:
+        prom_url = os.environ.get("PROM_URL", "").rstrip("/")
+        if not prom_url and query is None:
+            return body
+        chunks = longhorn_verify._split_chunks(body)
+        if not any(is_bgp_advertised_claim(c) for c in chunks):
+            return body
+        q = query or (lambda expr: _query_series(prom_url, expr))
+        get = k8s or _k8s_items
+        try:
+            series = q(Q_BGP_ADVERTISED)
+            expected = expected_advertised(
+                get("/api/v1/services"),
+                get("/apis/discovery.k8s.io/v1/endpointslices"))
+        except Exception as e:  # noqa: BLE001 -- any fetch/parse failure: don't confirm
+            if log:
+                log("cilium-verify: BGP advertised ground-truth read failed "
+                    "(%s) -- not confirmed" % e)
+            return body
+
+        def is_false(c):
+            return (is_bgp_advertised_claim(c)
+                    and _advertised_matches_expected(_plain(c), series,
+                                                     expected))
+
+        kept, dropped = _drop_claims(chunks, is_false)
+        if log:
+            log("cilium-verify: bgp advertised_routes series=%d baseline=%d "
+                "-> dropped %d claim/fix chunk(s)"
+                % (len(series), expected.get(None, 0), dropped))
+        if not dropped:
+            return body
+        return "\n\n".join(kept).rstrip()
+    except Exception as e:  # noqa: BLE001
+        if log:
+            log("cilium-verify: BGP advertised suppress failed (%s) -- "
+                "passing body through unchanged" % e)
         return body
 
 

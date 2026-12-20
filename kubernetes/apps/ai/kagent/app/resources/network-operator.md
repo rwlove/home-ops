@@ -124,6 +124,17 @@ at 0 or well below the other nodes is a finding. A `routeCount` that differs
 from its sibling nodes is never a finding by itself, not as a PROBLEM and not
 as a RECHECK.
 
+**Advertised counts differ per node by design.** `l3-bgp-advertisement`
+announces every LoadBalancer IP. A Service with `externalTrafficPolicy:
+Cluster` is announced from every node; one with `Local` is announced only from
+nodes running a ready endpoint. So a node's expected count is (Cluster-policy
+LB IPs) + (Local-policy LB IPs with a ready endpoint on it), and it moves
+whenever a Local service's pods reschedule. Nodes advertising 8, 9 and 10 at
+once is normal. A node advertising more or fewer than its expected count is a
+finding: for example, fewer than the Cluster-policy count means it lost a
+Cluster VIP. Never report "counts differ between nodes" or "document the
+baseline".
+
 ## An empty metrics result is almost always YOUR blind spot, not an outage
 When a Prometheus query returns no series, the overwhelmingly likely cause is a
 query/datasource mistake on your side — NOT a cluster-wide scrape outage. Before

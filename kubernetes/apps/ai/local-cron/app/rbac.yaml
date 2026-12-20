@@ -24,3 +24,45 @@ kind: ServiceAccount
 metadata:
   name: local-cron-storage-verify
 automountServiceAccountToken: false
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/serviceaccount-v1.json
+# Scoped read identity for ONLY the network-triage BGP advertised-routes
+# backstop (cronjob-network-triage.yaml, CILIUM_VERIFY_BGP_ADVERTISED). It
+# computes each node's expected announced-route count from LoadBalancer
+# Services (externalTrafficPolicy) and EndpointSlices (ready endpoint
+# placement). Same pattern as local-cron-storage-verify: automount stays
+# false here; only that CronJob's pod spec overrides it to true.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: local-cron-network-verify
+automountServiceAccountToken: false
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/clusterrole-rbac-v1.json
+# Cluster-scoped because LoadBalancer Services live in many namespaces.
+# get/list only on two kinds that carry no secret material.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: local-cron-network-verify
+rules:
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list"]
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/clusterrolebinding-rbac-v1.json
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: local-cron-network-verify
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: local-cron-network-verify
+subjects:
+  - kind: ServiceAccount
+    name: local-cron-network-verify
+    namespace: ai

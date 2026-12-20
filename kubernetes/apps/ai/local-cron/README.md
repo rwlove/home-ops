@@ -18,7 +18,8 @@ The load-bearing design points:
   Loki HTTP API, summarizes on Ollama, and posts one themed HTML email via
   notify-mcp (`/send`). None of that touches the k8s API, so the SA has zero RBAC
   and `automountServiceAccountToken: false`. Future API needs get scoped
-  read-only RBAC — never the MCP broker (the standing fleet rule for unattended loops).
+  read-only RBAC on their own SA (`local-cron-storage-verify`,
+  `local-cron-network-verify` in `app/rbac.yaml`) — never the MCP broker (the standing fleet rule for unattended loops).
 - **Pure curl, no custom image.** The job runs `docker.io/alpine/k8s`
   (carries `curl` + `jq`), so there is no image to build/publish and no
   Gate-0 auth spike.
@@ -90,8 +91,17 @@ persona):
   reboot can renumber the drives. Those entries are rejected admin commands,
   not faults. A finding whose headline is a temperature reading is dropped when
   every reading is below 60°C and no thermal fault is observed (threshold
-  figures such as "its 87°C critical mark" are not readings). Tests:
-  `cd resources && PYTHONPATH=. python3 -m unittest test_infra_verify`.
+  figures such as "its 87°C critical mark" are not readings). An iDRAC fault
+  claim ("globalSystemStatus 3 (critical)") is dropped with its fix chunk when
+  every status and redundancy rollup read 3 over the window: IDRAC-MIB
+  ObjectStatusEnum 3 is ok and RedundancyStatusEnum 3 is full. A chunk that
+  names the SEL, AER/PCIe events, disk SMART data, a fan stall, lost PSU input
+  or firmware is kept. A "N years old" battery age is rewritten when it
+  disagrees with the last-replace date the sentence cites. A finding about one
+  UPS that is healthy on every signal (replace indicator 1, replace date ahead,
+  self-test passed within 21 days, online all window, load ≤ 80%, runtime ≥ 10
+  min) is dropped; one naming a real condition, both UPSes or a node is kept.
+  Tests: `cd resources && PYTHONPATH=. python3 -m unittest test_infra_verify`.
 - `cypher-posture-digest` — weekly (Mon 07:30 ET) problems-only security
   posture digest from the read-only `cypher` agent: certificates expiring in
   under 21 days or not Ready, ExternalSecrets not synced, and long-open
@@ -131,7 +141,15 @@ persona):
   also words the misread as a question. A claimed BGP authentication problem (`MissingAuthSecret`, "no auth
   configured", MD5) is dropped the same way when every
   `cilium_bgp_control_plane_session_state` series stayed established over the
-  window: the sessions are unauthenticated by design. A claimed Omada device
+  window: the sessions are unauthenticated by design. A claim that per-node
+  BGP advertised-route counts differ ("master2/worker4 advertise 10 routes,
+  most nodes at 8") is dropped with its fix when every node's
+  `cilium_bgp_control_plane_advertised_routes` equals its expected count:
+  Cluster-policy LoadBalancer IPs (announced from every node) plus
+  Local-policy LoadBalancer IPs with a ready endpoint on that node. The counts
+  differ by design. This verifier reads Services and EndpointSlices through
+  its own SA, `local-cron-network-verify` (get/list on those two kinds only,
+  `rbac.yaml`), the only reason this CronJob mounts a token. A claimed Omada device
   CPU/memory spike is dropped with its fix when every device the chunk names
   (by name or management IP) averaged under 80% CPU and memory over the last
   30 minutes of `omada_device_{cpu,mem}_percentage`. Switch management CPUs

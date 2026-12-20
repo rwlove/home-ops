@@ -33,6 +33,19 @@ names the consumer):
       rule 1..n: a tools/call to server S whose tool is not in the
       consumer's tool set for S. One rule per server, sorted by name.
 
+Enforced deny (ENFORCED_DENY_FILE, optional): a short list of federated tool
+names that every consumer is denied on tools/call NOW, enforced rather than
+dry-run, ahead of stage 4. Written to a second file (ENFORCED_OUTPUT) as one
+policy, mcp-tool-authz-enforced-deny, with one rule per tool:
+  x-mcp-method = tools/call AND x-mcp-servername = <server>
+  AND x-mcp-toolname = <tool minus prefix>
+All three are exact values; there is no consumer condition, so it applies to
+every route. A listed tool must be owned by a prefixed registration (so a
+prefix rename fails here instead of silently keying the wrong server), must
+not be in any virtual server (a deny must never take a tool away from a
+consumer that lists it), and the output file must be in the mcp-gateway
+kustomization (so the policy is actually applied). Each is an error.
+
 The upstream-routed methods are the ones the router sends to a backend:
 tools/call, prompts/get and resources/read. initialize, tools/list and the
 router's own backend-init hairpin (which it rewrites to
@@ -52,7 +65,8 @@ Usage:
                                          and virtual servers with the cluster
                                          (kubectl, read-only); drift is a warning
 
-Stage 4 sets DRY_RUN = False and regenerates. Nothing else changes.
+Stage 4 sets DRY_RUN = False and regenerates. Nothing else changes (the
+enforced-deny file is enforced in both stages).
 """
 
 from __future__ import annotations
@@ -71,6 +85,9 @@ import yaml
 DRY_RUN = True
 
 OUTPUT = Path("kubernetes/apps/mcp-system/mcp-gateway/app/authorizationpolicy-tool-authz.yaml")
+ENFORCED_OUTPUT = Path("kubernetes/apps/mcp-system/mcp-gateway/app/authorizationpolicy-tool-authz-enforced.yaml")
+ENFORCED_DENY_FILE = Path("tools/mcp-tool-authz-enforced-deny.yaml")
+ENFORCED_POLICY = "mcp-tool-authz-enforced-deny"
 GATEWAY = "mcp-gateway"
 POLICY_PREFIX = "mcp-tool-authz-"
 UNKNOWN_CONSUMER_POLICY = POLICY_PREFIX + "unknown-consumer"
@@ -231,12 +248,13 @@ def _when(key, values=None, not_values=None):
     return w
 
 
-def _policy(name, rules):
+def _policy(name, rules, dry_run=None):
+    dry_run = DRY_RUN if dry_run is None else dry_run
     meta = {
         "name": name,
         "labels": {"app.kubernetes.io/part-of": "mcp-gateway", "app.kubernetes.io/component": "tool-authz"},
     }
-    if DRY_RUN:
+    if dry_run:
         meta["annotations"] = {"istio.io/dry-run": "true"}
     return {
         "apiVersion": "security.istio.io/v1",
@@ -274,6 +292,73 @@ def build_policies(sets):
     return docs
 
 
+def read_enforced(root: Path):
+    """The enforced-deny list as [(tool, reason)]. No file means no list."""
+    path = root / ENFORCED_DENY_FILE
+    if not path.exists():
+        return []
+    try:
+        doc = yaml.safe_load(path.read_text())
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
+        raise GenError("%s: cannot read: %s" % (ENFORCED_DENY_FILE, e)) from e
+    entries = (doc or {}).get("deny") if isinstance(doc, dict) else None
+    if not isinstance(entries, list):
+        raise GenError("%s: expected a top-level `deny:` list" % ENFORCED_DENY_FILE)
+    out, seen = [], set()
+    for e in entries:
+        tool = e.get("tool") if isinstance(e, dict) else None
+        reason = e.get("reason") if isinstance(e, dict) else None
+        if not isinstance(tool, str) or not tool:
+            raise GenError("%s: every entry needs a `tool`" % ENFORCED_DENY_FILE)
+        if not isinstance(reason, str) or not reason.strip():
+            raise GenError("%s: %s needs a `reason`" % (ENFORCED_DENY_FILE, tool))
+        if "*" in tool:
+            raise GenError("%s: %r contains '*', which Istio reads as a wildcard" % (ENFORCED_DENY_FILE, tool))
+        if tool in seen:
+            raise GenError("%s: %s is listed twice" % (ENFORCED_DENY_FILE, tool))
+        seen.add(tool)
+        out.append((tool, reason))
+    return out
+
+
+def enforced_rules(registrations, virtualservers, enforced):
+    """One exact (method, server, tool) DENY rule per enforced tool."""
+    owner = build_mapper(registrations)
+    prefixed = {r["server"] for r in registrations if r["prefix"]}
+    rules = []
+    for tool, _ in enforced:
+        listed = sorted(v for v, tools in virtualservers.items() if tool in tools)
+        if listed:
+            raise GenError("%s is in %s but also enforced-denied in %s: a deny must never take a tool "
+                           "away from a consumer that lists it. Remove one." % (tool, ", ".join(listed), ENFORCED_DENY_FILE))
+        server, upstream = owner(tool)
+        if server not in prefixed:
+            raise GenError("enforced-deny tool %s maps to the unprefixed registration %s; name a tool of a "
+                           "prefixed registration so a prefix rename fails here instead of keying the wrong "
+                           "server" % (tool, server))
+        if not upstream:
+            raise GenError("enforced-deny tool %r is exactly the prefix of %s" % (tool, server))
+        rules.append({"when": [
+            _when("x-mcp-method", values=["tools/call"]),
+            _when("x-mcp-servername", values=[server]),
+            _when("x-mcp-toolname", values=[upstream]),
+        ]})
+    return rules
+
+
+def check_kustomization(root: Path):
+    kust = root / ENFORCED_OUTPUT.parent / "kustomization.yaml"
+    if not kust.exists():
+        raise GenError("%s does not exist, so the enforced deny would never be applied" % kust.relative_to(root))
+    try:
+        resources = (yaml.safe_load(kust.read_text()) or {}).get("resources") or []
+    except (OSError, yaml.YAMLError) as e:
+        raise GenError("%s: cannot read: %s" % (kust, e)) from e
+    if "./" + ENFORCED_OUTPUT.name not in resources and ENFORCED_OUTPUT.name not in resources:
+        raise GenError("%s is not in %s, so the enforced deny would never be applied"
+                       % (ENFORCED_OUTPUT.name, kust.relative_to(root)))
+
+
 HEADER = """\
 # GENERATED by tools/gen-mcp-tool-authz.py -- do not edit by hand.
 # Regenerate after changing an MCPVirtualServer, an MCPServerRegistration
@@ -298,6 +383,24 @@ MODE_DRY = ("istio.io/dry-run: \"true\": SHADOW MODE. Nothing is denied. Envoy r
 MODE_ENFORCED = "ENFORCED. A matching request gets 403 \"RBAC: access denied\"."
 
 
+ENFORCED_HEADER = """\
+# GENERATED by tools/gen-mcp-tool-authz.py from {source} -- do not edit by hand.
+# Edit that file and run `tools/gen-mcp-tool-authz.py`. CI and pre-commit run
+# it with --check.
+#
+# ENFORCED, not dry-run, ahead of stage 4. A tools/call to a listed tool gets
+# 403 "RBAC: access denied" on every consumer route. Each rule is three exact
+# header values the router (ext_proc) sets after parsing the JSON-RPC body:
+# x-mcp-method, x-mcp-servername and x-mcp-toolname (the tool name minus its
+# registration prefix). Nothing else is matched: no consumer, no wildcard.
+#
+# Denied tools:
+{tools}
+#
+# Design: docs/src/mcp_gateway_access_design.md ("Enforced deny ahead of stage 4").
+"""
+
+
 SCHEMA = ("# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/"
           "main/security.istio.io/authorizationpolicy_v1.json\n")
 
@@ -318,9 +421,24 @@ def render(docs) -> str:
     return out
 
 
-def generate(root: Path) -> str:
+def render_enforced(enforced, rules) -> str:
+    tools = "\n".join("#   %s: %s" % (t, " ".join(r.split())) for t, r in enforced)
+    out = ENFORCED_HEADER.format(source=ENFORCED_DENY_FILE, tools=tools)
+    return out + "---\n" + SCHEMA + yaml.dump(_policy(ENFORCED_POLICY, rules, dry_run=False), Dumper=_Dumper,
+                                               sort_keys=False, default_flow_style=False, width=1000)
+
+
+def generate(root: Path):
+    """{output path: text, or None for a file that must not exist}."""
     registrations, virtualservers, consumers = read_repo(root)
-    return render(build_policies(consumer_sets(registrations, virtualservers, consumers)))
+    out = {OUTPUT: render(build_policies(consumer_sets(registrations, virtualservers, consumers)))}
+    enforced = read_enforced(root)
+    if enforced:
+        check_kustomization(root)
+        out[ENFORCED_OUTPUT] = render_enforced(enforced, enforced_rules(registrations, virtualservers, enforced))
+    else:
+        out[ENFORCED_OUTPUT] = None
+    return out
 
 
 def live_drift(root: Path) -> list[str]:
@@ -357,23 +475,36 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     root = Path(args.root).resolve()
     try:
-        text = generate(root)
+        outputs = generate(root)
     except GenError as e:
         print("gen-mcp-tool-authz: ERROR: %s" % e, file=sys.stderr)
         return 2
-    target = root / OUTPUT
-    if args.check:
-        current = target.read_text() if target.exists() else ""
-        if current != text:
-            diff = difflib.unified_diff(current.splitlines(True), text.splitlines(True),
-                                        str(OUTPUT), str(OUTPUT) + " (generated)", n=1)
+    stale = False
+    for rel, text in outputs.items():
+        target = root / rel
+        if args.check:
+            current = target.read_text() if target.exists() else None
+            if current == text:
+                continue
+            stale = True
+            if text is None:
+                print("gen-mcp-tool-authz: %s exists but %s lists no tool. Run tools/gen-mcp-tool-authz.py."
+                      % (rel, ENFORCED_DENY_FILE), file=sys.stderr)
+                continue
+            diff = difflib.unified_diff((current or "").splitlines(True), text.splitlines(True),
+                                        str(rel), str(rel) + " (generated)", n=1)
             sys.stdout.writelines(list(diff)[:60])
             print("\ngen-mcp-tool-authz: %s is stale. Run tools/gen-mcp-tool-authz.py and commit the result."
-                  % OUTPUT, file=sys.stderr)
-            return 1
-    else:
-        target.write_text(text)
-        print("wrote %s" % OUTPUT)
+                  % rel, file=sys.stderr)
+        elif text is None:
+            if target.exists():
+                target.unlink()
+                print("removed %s" % rel)
+        else:
+            target.write_text(text)
+            print("wrote %s" % rel)
+    if stale:
+        return 1
     if args.live:
         try:
             for w in live_drift(root):

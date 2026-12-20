@@ -1,0 +1,43 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
+#
+# Registers the ESPHome Device Builder's own MCP server as a backend of the
+# Kuadrant MCP gateway. Since ESPHome 2026.12 the dashboard on :6052 is the
+# Device Builder, which serves a stateless, tools-only streamable-HTTP MCP
+# endpoint at POST /api/mcp. That replaces the esphome-mcp wrapper
+# (helmrelease.yaml in this directory), which drove the legacy dashboard
+# WebSocket API that 2026.12 removed.
+#
+# The route matches /api/mcp exactly. It is the only path the gateway forwards
+# to the dashboard; the broker's discovery client dials the same URL
+# (MCPServerRegistration spec.path). The dashboard has no password, so no
+# credential is injected (a password would need a token-injecting front, as
+# music-assistant-mcp has). The dashboard answers a request that carries an
+# Origin header with 403; MCP clients send none.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: esphome-device-builder
+spec:
+  hostnames:
+    - esphome-device-builder.mcp.local
+  parentRefs:
+    - name: mcp-gateway
+      namespace: mcp-system
+      sectionName: mcps
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /api/mcp
+      filters:
+        # Strip the consumer/broker bearer before it reaches the dashboard
+        # (fleet-wide MCP backend pattern).
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            remove:
+              - Authorization
+      backendRefs:
+        - name: esphome
+          namespace: home
+          port: 6052

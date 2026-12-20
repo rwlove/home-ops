@@ -194,7 +194,7 @@ Apps where the bjw-s `defaultPodOptions` aren't being inherited at the
 container level. Likely candidates for one-PR-each remediation:
 
 - `collab/{it-tools,nametag,paperless,pump,pump-cv,kitchenowl}`
-- `media/{flaresolverr,immich-power-tools,videodupfinder,theme-park,immichkiosk}`
+- `media/{flaresolverr,immich-power-tools,theme-park,immichkiosk}`
 - `home/wyoming-services-{kokoro,openwakeword,whisper}`
 - `ai/sync-receiver` — **moot, removed 2026-07-06**: deleted along with
   the langgraph-agents fleet it existed solely to serve (rsync-over-ssh

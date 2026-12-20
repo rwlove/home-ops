@@ -302,7 +302,7 @@ The `INIT_POSTGRES_*` block is consumed by an `initContainers:` entry
 in the consuming HelmRelease (typical pattern: a `mendhak/init-pg`-style
 container that creates the DB and grants it to the app user). If the
 app already exists and just needs DB env wiring, look at
-`media/videodupfinder/app/helmrelease.yaml` for the canonical init-container
+`collab/pump/app/helmrelease.yaml` for the canonical init-container
 shape.
 
 ### Step 6: Smoke test before declaring done

@@ -74,17 +74,6 @@ spec:
                         operator: In
                         values:
                           - "true"
-            podAntiAffinity:
-              # Soft: keep other readers of the shares off main's node (a
-              # reader holding a file open turns a replace into a silly
-              # rename). Never leaves main unschedulable.
-              preferredDuringSchedulingIgnoredDuringExecution:
-                - weight: 100
-                  podAffinityTerm:
-                    topologyKey: kubernetes.io/hostname
-                    labelSelector:
-                      matchLabels:
-                        app.kubernetes.io/name: videodupfinder
 
         initContainers:
           migrate:
@@ -118,8 +107,8 @@ spec:
               MEDIAOPS_LOG_LEVEL: &logLevel info
               # Migration 3 imports videodupfinder's catalog once, keeping
               # file ids and carrying its bins as legacy entries. It refuses
-              # while a videodupfinder session is open, so that app is at 0
-              # replicas first. Later starts find migration 3 applied.
+              # while a videodupfinder session is open; that app is removed
+              # in the same change. Later starts find migration 3 applied.
               MEDIAOPS_IMPORT_SOURCE: videodupfinder
               # videodupfinder's in-container mounts for the two library
               # shares (its paths are made root-relative with them).

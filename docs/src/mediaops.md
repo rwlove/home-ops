@@ -44,7 +44,7 @@ ceiling counts as `off`.
 - A revert lowers it the same way; the UI mode is clamped at the next
   stage start.
 - `manual` gates the manual actions (bin, restore, empty bin, promote,
-  link, upgrade). It stays `off` while videodupfinder may still run.
+  link, upgrade). It stays `off` until the library mounts are read-write.
 - `tunables.yaml` holds the schedule, rate limits and thresholds. A bad
   key there turns every stage off; `MediaopsConfigInvalid` fires.
 
@@ -69,8 +69,11 @@ Before the PR that adds the app merges:
 
    Without the label, `mediaops-0` stays Pending.
 3. Confirm videodupfinder has no upgrade or fix job mid-operation. The
-   same PR scales it to 0 replicas: the catalog import (migration 3)
-   refuses while a videodupfinder session is open.
+   same PR removes the videodupfinder app (its HelmRelease, scan PVs and
+   PVCs, network policy, secret, Authelia rule and silences): the catalog
+   import (migration 3) refuses while a videodupfinder session is open.
+   Its database, `postgres-videodupfinder`, stays: mediaops lives in it.
+   The scan PVs are `Retain`, so pruning them leaves the shares untouched.
 
 On first start, `migrate` creates the tables and imports videodupfinder's
 catalog once, keeping its file ids and carrying its bins as read-only
@@ -135,8 +138,8 @@ page.
 
 Revert the PR. The PVs are `Retain`, the old apps' objects are untouched
 and the `mediaops` schema stays in the database (migrations only run
-forward). To bring videodupfinder back, drop its `replicas: 0` in the
-same revert.
+forward). The same revert brings videodupfinder back: its tables are
+still in the database.
 
 ## Logs
 

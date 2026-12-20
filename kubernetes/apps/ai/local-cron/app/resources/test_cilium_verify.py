@@ -2,8 +2,8 @@
 
 Regression bodies are the two false network-triage pages of 2026-11-28 (Hubble
 observer ring buffer read as flow-table exhaustion), the BGP-auth pages of
-2026-11-09/11-30, the 2026-12-06 Omada switch CPU-spike page and the 2026-12-09 BGP
-received-routes page.
+2026-11-09/11-30, the 2026-12-06 Omada switch CPU-spike page, the 2026-12-09 BGP
+received-routes page and the 2026-12-20 BGP advertised-routes page.
 """
 import os
 import unittest
@@ -567,6 +567,146 @@ RECHECK_ROUTES_1213 = (
     "established but 0 routes; re-check in 4h to see if routes populate "
     "during convergence")
 
+
+
+ADV_1220 = (
+    "PROBLEM:\n\n"
+    "- BGP advertised_routes: master2/worker4 advertise 10 routes, most nodes "
+    "at 8 — verify if this reflects intentional extra prefixes (LoadBalancer "
+    "pools, additional static routes) and document baseline."
+)
+ADV_NODES = ["master1", "master2", "master3", "spark"] + [
+    "worker%d" % i for i in range(1, 8)]
+
+
+def _svc(ns, name, policy, ip="192.0.2.10"):
+    return {"metadata": {"namespace": ns, "name": name},
+            "spec": {"type": "LoadBalancer", "externalTrafficPolicy": policy},
+            "status": {"loadBalancer": {"ingress": [{"ip": ip}]}}}
+
+
+def _slice(ns, name, nodes, ready=True):
+    return {"metadata": {"namespace": ns, "labels": {
+                "kubernetes.io/service-name": name}},
+            "endpoints": [{"nodeName": n + ".example.test",
+                           "conditions": {"ready": ready}} for n in nodes]}
+
+
+# The 2026-12-20 shape: 8 Cluster-policy LB services, plus 4 Local ones whose
+# ready endpoints sit on master2+worker4 (x2), worker1+worker2, worker6.
+ADV_SERVICES = [_svc("ns", "c%d" % i, "Cluster") for i in range(8)] + [
+    _svc("net", "gw-ext", "Local"), _svc("net", "gw-int", "Local"),
+    _svc("net", "dns", "Local"), _svc("home", "relay", "Local"),
+    # Ignored: not a LoadBalancer, no IP yet, IPv6-only.
+    {"metadata": {"namespace": "ns", "name": "ci"},
+     "spec": {"type": "ClusterIP"}},
+    {"metadata": {"namespace": "ns", "name": "pending"},
+     "spec": {"type": "LoadBalancer"}, "status": {}},
+    _svc("ns", "v6", "Cluster", ip="2001:db8::1")]
+ADV_SLICES = [
+    _slice("net", "gw-ext", ["master2", "worker4"]),
+    _slice("net", "gw-int", ["master2", "worker4"]),
+    _slice("net", "dns", ["worker1", "worker2"]),
+    _slice("home", "relay", ["worker6"]),
+    _slice("home", "relay", ["worker3"], ready=False),
+    _slice("ns", "c0", ADV_NODES)]
+ADV_LIVE = {"master2": 10.0, "worker4": 10.0, "worker1": 9.0, "worker2": 9.0,
+            "worker6": 9.0}
+
+
+def _adv(overrides=None):
+    vals = {n: ADV_LIVE.get(n, 8.0) for n in ADV_NODES}
+    vals.update(overrides or {})
+
+    def q(expr):
+        return [({"node": n + ".example.test", "afi": "ipv4"}, v)
+                for n, v in vals.items()]
+    return q
+
+
+def _k8s(path):
+    return ADV_SERVICES if "services" in path else ADV_SLICES
+
+
+class BgpAdvertised(unittest.TestCase):
+    def test_expected_counts(self):
+        exp = cilium_verify.expected_advertised(ADV_SERVICES, ADV_SLICES)
+        self.assertEqual(exp[None], 8)
+        self.assertEqual(exp["master2"], 2)
+        self.assertEqual(exp["worker6"], 1)
+        self.assertNotIn("worker3", exp)  # not-ready endpoint
+
+    def test_1220_email_fully_suppressed(self):
+        self.assertTrue(cilium_verify.is_bgp_advertised_claim(ADV_1220))
+        out = cilium_verify.suppress_false_bgp_advertised(
+            ADV_1220, query=_adv(), k8s=_k8s)
+        self.assertNotIn("master2", out)
+        self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_rest_of_body_kept(self):
+        out = cilium_verify.suppress_false_bgp_advertised(
+            ADV_1220 + "\n\n" + OMADA, query=_adv(), k8s=_k8s)
+        self.assertNotIn("master2", out)
+        self.assertIn("AP offline", out)
+
+    def test_lost_cluster_vip_keeps_body(self):
+        self.assertEqual(cilium_verify.suppress_false_bgp_advertised(
+            ADV_1220, query=_adv({"worker5": 7.0}), k8s=_k8s), ADV_1220)
+
+    def test_stale_extra_route_keeps_body(self):
+        self.assertEqual(cilium_verify.suppress_false_bgp_advertised(
+            ADV_1220, query=_adv({"worker7": 9.0}), k8s=_k8s), ADV_1220)
+
+    def test_named_node_without_series_keeps_body(self):
+        body = ADV_1220.replace("worker4", "worker9")
+        self.assertEqual(cilium_verify.suppress_false_bgp_advertised(
+            body, query=_adv(), k8s=_k8s), body)
+
+    def test_k8s_failure_keeps_body(self):
+        def boom(path):
+            raise OSError("no token")
+        self.assertEqual(cilium_verify.suppress_false_bgp_advertised(
+            ADV_1220, query=_adv(), k8s=boom), ADV_1220)
+
+    def test_empty_vector_keeps_body(self):
+        self.assertEqual(cilium_verify.suppress_false_bgp_advertised(
+            ADV_1220, query=lambda expr: [], k8s=_k8s), ADV_1220)
+
+    def test_no_prom_url_keeps_body(self):
+        os.environ.pop("PROM_URL", None)
+        self.assertEqual(
+            cilium_verify.suppress_false_bgp_advertised(ADV_1220), ADV_1220)
+
+    def test_not_claims(self):
+        for body in (
+            "- BGP: 192.0.2.13 is not advertised from worker4, other nodes "
+            "advertise 8 routes.",
+            "- BGP: worker4 advertises 10 routes but the session is idle, "
+            "fewer than others.",
+            "- BGP: master2 advertised routes missing compared to other nodes.",
+            "- BGP: worker7 received 0 routes (others receive 12).",
+        ):
+            self.assertFalse(cilium_verify.is_bgp_advertised_claim(body), body)
+
+    def test_codespan_claim(self):
+        self.assertTrue(cilium_verify.is_bgp_advertised_claim(
+            "- `advertised_routes` on worker4 is `10`, higher than the "
+            "other nodes' `8`."))
+
+    def test_recheck_gate_drops_item(self):
+        os.environ["CILIUM_VERIFY_BGP_ADVERTISED"] = "true"
+        os.environ["PROM_URL"] = "http://prom.invalid"
+        orig_q, orig_k = cilium_verify._query_series, cilium_verify._k8s_items
+        cilium_verify._query_series = lambda url, expr: _adv()(expr)
+        cilium_verify._k8s_items = _k8s
+        try:
+            items = [{"origin": "recheck", "desc": ADV_1220.split("- ", 1)[1]}]
+            self.assertEqual(triage_run.gate_recheck_items(items), [])
+        finally:
+            cilium_verify._query_series = orig_q
+            cilium_verify._k8s_items = orig_k
+            os.environ.pop("CILIUM_VERIFY_BGP_ADVERTISED")
+            os.environ.pop("PROM_URL")
 
 
 class ObservedPodFault(unittest.TestCase):

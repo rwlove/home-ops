@@ -78,14 +78,12 @@ kubectl -n ai wait --for=condition=Ready pod/kagent-e2e-probe --timeout=60s
 #    (/agents/<namespace>/<name>, method SendMessage, role ROLE_USER,
 #    header A2A-Version: 1.0 — kagent-dev/kagent#1160). This is the SAME
 #    underlying surface the MCP tools/call->invoke_agent wrapper local-cron
-#    and friends use, but used directly here because it's the only shape
-#    that exposes the task's `artifacts` — the structural evidence a tool
-#    was actually called. (The MCP wrapper collapses everything down to
-#    final text, which makes the proof dependent on the model choosing to
-#    echo back a magic word — confirmed flaky in practice: the SAME prompt
-#    against the SAME agent sometimes hallucinates "I don't have that
-#    tool" even when it does. Checking for a real function_call artifact
-#    is deterministic where text-matching is not.)
+#    and friends use. The proof is the task's `artifacts`: a real
+#    function_call part is the structural evidence a tool was called.
+#    Never prove it from the reply text alone — the model echoing a magic
+#    word is flaky (the SAME prompt against the SAME agent sometimes
+#    claims "I don't have that tool" when it does). Checking for a
+#    function_call artifact is deterministic where text-matching is not.
 #
 #    Prompt deliberately exercises BOTH legs: a real tool call, then a
 #    real LLM completion. Retries once — one flaky "the model didn't
@@ -143,14 +141,22 @@ rule out a per-agent `egressPolicyRefs` gap.
 
 ### Interactive alternative
 
-If you're a Claude Code session with the kagent-agents MCP tools bound
-(`mcp__kagent-agents__list_agents` /
-`mcp__kagent-agents__invoke_agent`), those call the identical
-controller endpoint and are fine for a quick sanity check — but they
-only return final text, not the tool-call artifacts, so they can't
-make the structural "a tool was really called" assertion above. Use
-them to confirm an agent responds at all; use the recipe above (or the
-raw A2A endpoint directly) for the actual proof.
+If you're a Claude Code session with the kagent-agents MCP tools bound,
+you can make the same structural assertion without the debug pod:
+
+1. `mcp__kagent-agents__invoke_agent` with the canary prompt above. It
+   answers only the final text plus `session_id`, `task_id` and `state`.
+2. `mcp__kagent-agents__get_task` with that `session_id` and `task_id`
+   returns the task's messages and artifacts. PASS needs
+   `state: TASK_STATE_COMPLETED` and an artifact part whose
+   `kagent.dev/a2a/part-type` is `function_call`.
+3. Optionally pass `tool_call: <the call's id>` to `get_task` to see
+   that the tool's response came back (its size shows as
+   `omitted_bytes` if it exceeds `max_bytes`, which must be at least
+   4096).
+
+Verified 2026-12-20 against `e2e-canary`. The pod recipe above stays
+for sessions without these tools.
 
 ## Where to look when it fails
 

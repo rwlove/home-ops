@@ -95,6 +95,18 @@ spec:
               repository: ghcr.io/home-operations/esphome
               tag: 2026.12.1@sha256:9bbbfdc2d3e348fe1af4a51be6198bed9ab30ce789e590baae509af66af79a8a
 
+            # Bind the dashboard and the remote-build peer link to the cluster
+            # interface only. The image's entrypoint passes `--host ""` (every
+            # interface) before these args; argparse keeps the last value. An
+            # interface name binds whatever address the pod gets, so this follows
+            # the dynamic pod IP. Device traffic (OTA, logs, ping) is outbound
+            # and unaffected. In-pod callers use the pod IP, not localhost.
+            args:
+              - --host
+              - eth0
+              - --remote-build-host
+              - eth0
+              - /config
 
             env:
               ESPHOME_DASHBOARD_USE_PING: true

@@ -46,8 +46,18 @@ Second check: configMapGenerator / secretGenerator source files.
   Skipped: generators annotated
   `kustomize.toolkit.fluxcd.io/substitute: disabled` (the fix for a script),
   and files whose owning Kustomization uses a per-app `substituteFrom`,
-  whose keys are not knowable offline. `${VAR:-default}` / `${VAR:=x}` are
-  not matched: a default never fails strict mode.
+  whose keys are not knowable offline.
+
+Defaulted forms. `${VAR:-default}` / `${VAR:=x}` (and the colon-less forms)
+never fail strict mode, which is exactly why they are dangerous: Flux
+silently replaces them with the default at apply time. On 2026-12-20 the
+node-red git-push sidecar's `${GITHUB_TOKEN:-}` became `""`, so it idled with
+the token in its environment and nothing errored (home-ops#17519). So the
+command/args check flags defaulted references too (same rule as `${VAR}`:
+any braced reference there gets a look), and the generator check flags a
+defaulted reference whose name Flux does not define. A defaulted reference
+to a name Flux DOES define (for example `${SECRET_DOMAIN:-x}`) in a
+generated file is a deliberate Flux default and is left alone.
 
 Usage:
     tools/lint-envsubst-shell-vars.py [PATH ...]
@@ -75,6 +85,9 @@ except ImportError:
 # The negative lookbehind is what distinguishes ${VAR} (eaten by envsubst)
 # from $${VAR} (survives as a literal ${VAR} for the shell).
 UNESCAPED_BRACED = re.compile(r"(?<!\$)\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+# The same, with a shell-style default (`:-`, `:=`, `-`, `=`). Flux envsubst
+# resolves these instead of failing, so an unknown name is silently rewritten.
+UNESCAPED_DEFAULTED = re.compile(r"(?<!\$)\$\{([A-Za-z_][A-Za-z0-9_]*):?[-=]")
 
 CONTAINER_KEYS = ("containers", "initContainers")
 SCRIPT_FIELDS = ("command", "args")
@@ -134,6 +147,19 @@ def lint_file(path: Path) -> list[str]:
                     for match in UNESCAPED_BRACED.finditer(entry):
                         if match.group(1) not in seen:
                             seen.append(match.group(1))
+                    defaulted: list[str] = []
+                    for match in UNESCAPED_DEFAULTED.finditer(entry):
+                        if match.group(1) not in defaulted:
+                            defaulted.append(match.group(1))
+                    if defaulted:
+                        names = ", ".join(defaulted)
+                        errors.append(
+                            f"{path}: container '{_container_name(container)}' "
+                            f"{field} has defaulted ${{VAR:-...}}-style "
+                            f"references ({names}). Flux postBuild envsubst "
+                            f"silently replaces them with the default at apply "
+                            f"time. Escape them as $${{VAR:-...}}."
+                        )
                     if seen:
                         rendered = ", ".join(f"${{{v}}}" for v in seen)
                         fixed = ", ".join(f"$${{{v}}}" for v in seen)
@@ -228,6 +254,23 @@ def lint_generators(kustomization: Path, known: set[str], owners) -> list[str]:
                         name = match.group(1)
                         if name not in known and name not in ks_keys and name not in unknown:
                             unknown.append(name)
+                    defaulted: list[str] = []
+                    for match in UNESCAPED_DEFAULTED.finditer(text):
+                        name = match.group(1)
+                        if name not in known and name not in ks_keys and name not in defaulted:
+                            defaulted.append(name)
+                    if defaulted:
+                        names = ", ".join(defaulted)
+                        errors.append(
+                            f"{src}: {gen_key} '{gen.get('name', '<unnamed>')}' "
+                            f"(in {kustomization}) has defaulted ${{VAR:-...}}-style "
+                            f"references to names Flux does not define ({names}). "
+                            f"Strict mode won't catch them: Flux silently replaces "
+                            f"each with its default at apply time. For a script, "
+                            f"add options.annotations {SUBSTITUTE_ANNOTATION}: "
+                            f"disabled to the generator; otherwise escape it as "
+                            f"$${{VAR:-...}}."
+                        )
                     if unknown:
                         rendered = ", ".join(f"${{{v}}}" for v in unknown)
                         errors.append(
@@ -285,8 +328,8 @@ def main(argv: list[str]) -> int:
         print(
             "ERROR: unescaped ${VAR} found inside container command/args or "
             "generated ConfigMap/Secret files — "
-            "Flux postBuild envsubst runs in strict mode and will break "
-            "reconciliation of the whole Kustomization:",
+            "Flux postBuild envsubst either fails the whole Kustomization "
+            "(strict mode) or silently rewrites the reference (a default):",
             file=sys.stderr,
         )
         for msg in all_errors:

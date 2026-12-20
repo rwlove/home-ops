@@ -1,0 +1,54 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumnetworkpolicy_v2.json
+#
+# Ingress DENY for the Device Builder ports (dashboard + /api/mcp on 6052,
+# remote-build peer link on 6055) from same-namespace pods and from nodes.
+#
+# The hole: the baseline `allow-intra-namespace` CNP admits every `home` pod
+# to every other `home` pod, and `allow-host-probes` admits node traffic on
+# every port. The dashboard has no login (by decision), so either path reaches
+# the full Device Builder, including config reads, compiles and OTA, without
+# passing the Authelia-gated route or the MCP gateway's tool authz.
+#
+# Why ingressDeny: Cilium deny always wins over allow, so this overrides the
+# shared baselines without editing them (same pattern as
+# mcp-system/mcp-gateway/app/cnp-ingress-deny.yaml). The legitimate callers
+# are all cross-namespace pod identities and stay allowed by `esphome-allow`
+# (in helmrelease.yaml): envoy (ns `network`, the dashboard route) and the MCP
+# gateway's broker and Istio gateway pods (ns `mcp-system`). A 30-minute Hubble
+# watch on 2026-12-20 saw only those two mcp-system identities on 6052.
+#
+# Not affected:
+# - the esphome-reconciler: it runs commands inside esphome-0 over the
+#   API-server exec stream and fetches /devices from the pod's own IP from
+#   inside the pod (local delivery, no policy);
+# - kubelet: every probe is disabled in helmrelease.yaml;
+# - device traffic: OTA, logs and ping leave over the IoT interface, which
+#   Cilium does not govern.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: esphome-dashboard-ingress-deny
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: esphome
+  ingressDeny:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: home
+      toPorts:
+        - ports:
+            - port: "6052"
+              protocol: TCP
+            - port: "6055"
+              protocol: TCP
+    - fromEntities:
+        - host
+        - remote-node
+      toPorts:
+        - ports:
+            - port: "6052"
+              protocol: TCP
+            - port: "6055"
+              protocol: TCP

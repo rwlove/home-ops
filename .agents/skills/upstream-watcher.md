@@ -94,7 +94,7 @@ HelmRelease points at; only one of three kinds retires:
   tools, the first-party MCP servers). Not a fork. Never retires.
 - **Perpetual packaging wrapper** — exists because upstream ships **no
   pullable image** (private/none), or we add a transport it lacks
-  (e.g. comfyui-mcp, netbox-mcp, time-mcp, esphome-mcp). An upstream
+  (e.g. comfyui-mcp, netbox-mcp, time-mcp). An upstream
   *bug-fix* does not remove the need — keep building. (A wrapper may
   still carry an internal patch — then retire just the patch, not the
   image.)
@@ -116,8 +116,8 @@ off main to get it sooner — wait for the tag. When it ships, in one PR:
    auto-release so a dead fork doesn't keep rebuilding.
 
 If a fork's internal patch has **no** `# workaround:` annotation and no
-tracking issue (an invisible workaround — e.g. the esphome-mcp
-None-guard patch), file the tracking issue first; an un-annotated patch
+tracking issue (an invisible workaround), file the tracking issue
+first; an un-annotated patch
 is outside this skill's scan and will silently never retire.
 
 ## What this is NOT

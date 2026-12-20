@@ -16,8 +16,9 @@ spec:
   successfulJobsHistoryLimit: 3
   jobTemplate:
     spec:
-      # The first run copies everything (~150G at the 60M cap, about 45 min);
-      # later runs copy only new WAL and base backups.
+      # The first run copies everything (~150G, ~187k objects) and may need
+      # more than one run; rclone resumes where the last one stopped. Later
+      # runs copy only new WAL and base backups.
       activeDeadlineSeconds: 20400
       backoffLimit: 1
       ttlSecondsAfterFinished: 604800
@@ -65,6 +66,13 @@ spec:
                   value: /config/rclone.conf
                 - name: RETAIN_DAYS
                   value: "14"
+                # Garage holds ~187k objects, mostly KB-sized Barman WAL files,
+                # so the copy is bound by per-file latency on beast's RAID6
+                # (create + rename + sync over NFS), not bandwidth. Parallel
+                # transfers overlap that latency; 4 managed ~0.3 files/s while
+                # the monthly md check was running (2026-12-20).
+                - name: TRANSFERS
+                  value: "16"
               resources:
                 requests:
                   cpu: 100m

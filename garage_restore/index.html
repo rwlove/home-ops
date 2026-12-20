@@ -1576,6 +1576,67 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#replica-on-beast" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replica on beast
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Replica on beast">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#one-time-setup-done-2026-12-20" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One-time setup (done 2026-12-20)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#new-buckets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        New buckets
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#restore-paths" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Restore paths
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#run-it-now" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run it now
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#gotchas" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2958,6 +3019,67 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#replica-on-beast" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replica on beast
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Replica on beast">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#one-time-setup-done-2026-12-20" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        One-time setup (done 2026-12-20)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#new-buckets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        New buckets
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#restore-paths" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Restore paths
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#run-it-now" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run it now
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#gotchas" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3030,6 +3152,9 @@ the running deployment before executing destructive steps.</p>
   volume (<code>ssd_storage</code>) on a <strong>single SATA SSD</strong> (Samsung 870 EVO 2TB).
   There is <strong>no RAID and no disk redundancy</strong>: one disk failure loses the
   whole Garage substrate. This is not the <code>/mnt/mass_storage</code> RAID6 array.</li>
+<li><strong>Second copy:</strong> the <code>garage-replica</code> CronJob copies every bucket (and
+  the etcd snapshots, which share this disk) to beast's RAID6 array every
+  6h. See <a href="#replica-on-beast">Replica on beast</a>.</li>
 <li>Storage tier (per <code>storage-class.instructions.md</code>):
   S3-compatible, used for CNPG Barman backups + app-level S3
   workloads + offsite-backup destinations.</li>
@@ -3086,8 +3211,10 @@ The substrate is a single SSD with no redundancy, so a disk failure
 produces exactly this scenario.</p>
 <p><strong>What this means in practice:</strong></p>
 <ul>
-<li>All buckets are gone — CNPG Barman backups for all clusters are
-  lost. CNPG clusters revert to "only PGData survives" recovery.</li>
+<li>All buckets are gone from Garage. The replica on beast still holds
+  every bucket as of its last successful run (at most ~6h old): restore
+  from it with <a href="#replica-on-beast">Replica on beast</a> before falling back to
+  "only PGData survives" recovery.</li>
 <li>Offsite-backup staging is gone — but the offsite target (AWS
   Glacier for Immich + Paperless) is independent.</li>
 <li>Apps that rely on Garage for S3 storage have lost their data.</li>
@@ -3112,9 +3239,10 @@ produces exactly this scenario.</p>
 <li>Recreate buckets by reconciling Flux (the
    <code>objectbucketclaim.objectbucket.io/v1alpha1</code> resources in each
    app's manifests will re-request their buckets).</li>
-<li>CNPG clusters: next <code>ScheduledBackup</code> populates the new
-   <code>cnpg-&lt;app&gt;</code> buckets. <strong>Existing data is not recovered</strong> — only
-   future backups. To recover historic data, you needed offsite.</li>
+<li>Restore the bucket contents from the replica on beast
+   (<a href="#replica-on-beast">Replica on beast</a>, path 1) <strong>before</strong> CNPG writes
+   new WAL into the empty buckets. Without the replica, only future
+   backups exist and historic data needs the offsite copy.</li>
 <li>Verify the <code>s3.${SECRET_DOMAIN}</code> route returns 200 from outside
    the cluster.</li>
 </ol>
@@ -3141,6 +3269,76 @@ have data.</p>
 <p>The substrate is on <code>brain</code> and persists across cluster
 destruction by design — that's the whole point of NFS-backed
 Garage. So Scenario C is almost always "intact" in practice.</p>
+<h2 id="replica-on-beast">Replica on beast<a class="headerlink" href="#replica-on-beast" title="Permanent link">&para;</a></h2>
+<p><code>kubernetes/apps/storage/garage/replica/</code> runs the <code>garage-replica</code>
+CronJob every 6h (01:30, 07:30, 13:30, 19:30 ET). With a read-only Garage
+key it copies every bucket, and the etcd snapshot directory, to
+<code>/mnt/mass_storage/kubernetes/garage-replica</code> on beast (RAID6):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>current/&lt;bucket&gt;/            object-for-object copy of each bucket
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>current/etcd-snapshots/      copy of the etcd snapshots
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>deleted/&lt;YYYY-MM-DD&gt;/&lt;src&gt;/  what a sync deleted or overwrote that day (14 days)
+</span></code></pre></div>
+<p>It is a backup, not a mirror:</p>
+<ul>
+<li>Deletes and overwrites land in <code>deleted/&lt;date&gt;/</code> and are kept 14 days,
+  so a Barman retention mistake or a bucket purge cannot empty both copies.</li>
+<li>A run that would delete more than <code>MAX_DELETE</code> (5000) objects from one
+  source fails instead.</li>
+<li>A source that lists empty while its replica does not is <strong>refused</strong>,
+  so a Garage metadata loss is not copied over the replica.</li>
+</ul>
+<p>Both of the last two fail the run, and <code>GarageReplicaStale</code> fires after
+13h without a success. <code>GarageReplicaNeverSucceeded</code> covers a CronJob that
+never worked.</p>
+<h3 id="one-time-setup-done-2026-12-20">One-time setup (done 2026-12-20)<a class="headerlink" href="#one-time-setup-done-2026-12-20" title="Permanent link">&para;</a></h3>
+<ol>
+<li>On beast: <code>mkdir -p /mnt/mass_storage/kubernetes/garage-replica</code>, owned
+   <code>65534:65534</code>, mode 750. The existing <code>/mnt/mass_storage</code> export
+   already covers it.</li>
+<li>Garage key <code>garage-replica-ro</code>, granted <code>--read</code> on every bucket:</li>
+</ol>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>key<span class="w"> </span>create<span class="w"> </span>garage-replica-ro
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>bucket<span class="w"> </span>allow<span class="w"> </span>--read<span class="w"> </span>&lt;bucket&gt;<span class="w"> </span>--key<span class="w"> </span>garage-replica-ro
+</span></code></pre></div>
+<ol>
+<li>1Password item <code>garage-replica</code> (Kubernetes vault) with
+   <code>GARAGE_AWS_ACCESS_KEY_ID</code> and <code>GARAGE_AWS_SECRET_ACCESS_KEY</code>.</li>
+</ol>
+<h3 id="new-buckets">New buckets<a class="headerlink" href="#new-buckets" title="Permanent link">&para;</a></h3>
+<p>The key only sees buckets it has been granted, so <strong>a new bucket is not
+replicated until you grant it</strong>. When provisioning a CNPG backup bucket
+(or any other), also run:</p>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>bucket<span class="w"> </span>allow<span class="w"> </span>--read<span class="w"> </span>&lt;bucket&gt;<span class="w"> </span>--key<span class="w"> </span>garage-replica-ro
+</span></code></pre></div>
+<p>To find ungranted buckets, compare <code>garage bucket list</code> with
+<code>garage key info garage-replica-ro</code>. A bucket deleted from Garage stays in
+<code>current/</code> until removed by hand on beast.</p>
+<h3 id="restore-paths">Restore paths<a class="headerlink" href="#restore-paths" title="Permanent link">&para;</a></h3>
+<ol>
+<li><strong>Rebuild Garage, then copy back</strong> (known-good tooling). Bring Garage
+   back on a new substrate, recreate the keys and buckets, then for each
+   bucket run, from a pod that mounts the replica PVC and has a
+   write-capable key:</li>
+</ol>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>rclone<span class="w"> </span>copy<span class="w"> </span>/replica/current/&lt;bucket&gt;<span class="w"> </span>garage:&lt;bucket&gt;
+</span></code></pre></div>
+<p>Then restore CNPG clusters as usual (<code>cnpg_restore.md</code>). Copy-back time
+   for ~150G over NFS has not been measured; expect hours.
+2. <strong>Serve the replica directly</strong> (fast path, <strong>not yet drilled</strong>). Run
+   <code>rclone serve s3</code> over <code>/replica/current</code> in a temporary pod and point a
+   one-off recovery <code>ObjectStore</code>'s <code>endpointURL</code> at it. Never edit a
+   production <code>ObjectStore</code> for this. Whether barman-cloud restores
+   cleanly against <code>rclone serve s3</code> is unverified, so prefer path 1 until
+   a drill proves it.</p>
+<p>The etcd snapshots in <code>current/etcd-snapshots/</code> are the same encrypted
+files as on brain; restore them per <code>etcd_snapshots.md</code>.</p>
+<h3 id="run-it-now">Run it now<a class="headerlink" href="#run-it-now" title="Permanent link">&para;</a></h3>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span>create<span class="w"> </span>job<span class="w"> </span>--from<span class="o">=</span>cronjob/garage-replica<span class="w"> </span>garage-replica-manual-<span class="k">$(</span>date<span class="w"> </span>+%s<span class="k">)</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span>logs<span class="w"> </span>-f<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>garage-replica
+</span></code></pre></div>
+<p>Each source prints <code>ok</code>, <code>FAILED</code> or <code>REFUSED</code>. A <code>REFUSED</code> bucket was
+emptied in Garage: if that was intended (an app was decommissioned),
+remove <code>current/&lt;bucket&gt;</code> on beast by hand.</p>
 <h2 id="gotchas">Gotchas<a class="headerlink" href="#gotchas" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Garage repair scrub takes hours</strong> on a populated cluster.

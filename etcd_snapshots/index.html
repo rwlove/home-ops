@@ -3136,10 +3136,11 @@ the Job through the <code>etcd-snapshots-pv</code> / <code>etcd-snapshots-pvc</c
 <p><code>/mnt/kubernetes</code> on brain sits on a single SSD logical volume, <strong>not</strong> on
 the RAID6 <code>/mnt/mass_storage</code> array (it is the same filesystem that holds
 the Garage substrate). It is off beast and survives a cluster loss, but it
-does not survive that one disk dying. If you want RAID6 durability, add an
-NFS export under <code>/mnt/mass_storage</code> on brain and change <code>nfs.path</code> in
-<code>nfs-pvc.yaml</code>; or cron an <code>rsync</code> of the directory to the array on brain.
-Either is a change on brain and is done by hand.</p>
+does not survive that one disk dying. Since 2026-12-20 the <code>garage-replica</code>
+CronJob (storage namespace) copies this directory to beast's RAID6 array
+every 6h, under <code>current/etcd-snapshots/</code> (see <code>garage_restore.md</code>, Replica
+on beast). The primary copy stays on brain, so the off-beast property
+above still holds; the beast copy covers the brain-disk loss.</p>
 </div>
 <h2 id="encryption">Encryption<a class="headerlink" href="#encryption" title="Permanent link">&para;</a></h2>
 <p>Snapshots contain every Secret in the cluster, so they are encrypted before

@@ -90,8 +90,17 @@ persona):
   reboot can renumber the drives. Those entries are rejected admin commands,
   not faults. A finding whose headline is a temperature reading is dropped when
   every reading is below 60°C and no thermal fault is observed (threshold
-  figures such as "its 87°C critical mark" are not readings). Tests:
-  `cd resources && PYTHONPATH=. python3 -m unittest test_infra_verify`.
+  figures such as "its 87°C critical mark" are not readings). An iDRAC fault
+  claim ("globalSystemStatus 3 (critical)") is dropped with its fix chunk when
+  every status and redundancy rollup read 3 over the window: IDRAC-MIB
+  ObjectStatusEnum 3 is ok and RedundancyStatusEnum 3 is full. A chunk that
+  names the SEL, AER/PCIe events, disk SMART data, a fan stall, lost PSU input
+  or firmware is kept. A "N years old" battery age is rewritten when it
+  disagrees with the last-replace date the sentence cites. A finding about one
+  UPS that is healthy on every signal (replace indicator 1, replace date ahead,
+  self-test passed within 21 days, online all window, load ≤ 80%, runtime ≥ 10
+  min) is dropped; one naming a real condition, both UPSes or a node is kept.
+  Tests: `cd resources && PYTHONPATH=. python3 -m unittest test_infra_verify`.
 - `cypher-posture-digest` — weekly (Mon 07:30 ET) problems-only security
   posture digest from the read-only `cypher` agent: certificates expiring in
   under 21 days or not Ready, ExternalSecrets not synced, and long-open

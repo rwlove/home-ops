@@ -1033,3 +1033,239 @@ class NvmeHostMissingFromGrowth(unittest.TestCase):
         body = "PROBLEM:\n- NVMe error log entries rising across the fleet."
         out = infra_verify.verify(body, query=prom(), series=s, today=DEC7)
         self.assertEqual(out, body)
+
+
+# --- 2026-12-20: iDRAC enum, battery age, healthy-UPS findings -----------------
+DEC20 = datetime.date(2026, 12, 20)
+BMC_ROLLUPS = (
+    "globalStorageStatus", "globalSystemStatus", "physicalDiskComponentStatus",
+    "powerSupplyStatus", "processorDeviceStatus", "systemBIOSStatus",
+    "systemStateAmperageStatusCombined", "systemStateBatteryStatusCombined",
+    "systemStateChassisIntrusionStatusCombined", "systemStateChassisStatus",
+    "systemStateCoolingDeviceStatusCombined", "systemStateCoolingUnitStatusCombined",
+    "systemStateCoolingUnitStatusRedundancy", "systemStateGlobalSystemStatus",
+    "systemStatePowerSupplyStatusCombined", "systemStatePowerUnitStatusCombined",
+    "systemStatePowerUnitStatusRedundancy", "systemStateProcessorDeviceStatusCombined",
+    "systemStateTemperatureStatusCombined", "systemStateVoltageStatusCombined")
+
+
+def dec20_series(bmc=None, bmc_fail=False, status=None, indicator=None,
+                 runtime=None, load=None):
+    """Live values read 2026-12-20, overridable per test."""
+    bmc = dict({c: 3.0 for c in BMC_ROLLUPS}, **(bmc or {}))
+    base = series_stub(
+        dates={"apc-ups-1500": "06/28/2025", "apc-ups-3000": "02/04/2030"},
+        runtime=runtime or {"apc-ups-1500": 41000.0, "apc-ups-3000": 128500.0},
+        tests={"apc-ups-1500": "12/16/2026", "apc-ups-3000": "12/16/2026"})
+    status = dict({"apc-ups-1500": 2.0, "apc-ups-3000": 2.0}, **(status or {}))
+    indicator = dict({"apc-ups-1500": 1.0, "apc-ups-3000": 1.0}, **(indicator or {}))
+    load = dict({"apc-ups-1500": 25.0, "apc-ups-3000": 29.0}, **(load or {}))
+    replaced = {"apc-ups-1500": "11/05/2020", "apc-ups-3000": "06/04/2025"}
+
+    def s(expr):
+        if expr in (infra_verify.Q_BMC_MAX, infra_verify.Q_BMC_MIN):
+            if bmc_fail:
+                raise OSError("prometheus down")
+            return [({"component": c}, v) for c, v in bmc.items()]
+        if expr == infra_verify.Q_UPS_INDICATOR:
+            return [({"target": t}, v) for t, v in indicator.items()]
+        if expr == infra_verify.Q_UPS_STATUS_MAX:
+            return [({"target": t}, v) for t, v in status.items()]
+        if expr == infra_verify.Q_UPS_LOAD_MAX:
+            return [({"target": t}, v) for t, v in load.items()]
+        if expr == infra_verify.Q_UPS_LAST_REPLACE:
+            return [({"target": t, infra_verify.Q_UPS_LAST_REPLACE: d}, 1.0)
+                    for t, d in replaced.items()]
+        return base(expr)
+    return s
+
+
+UPS1500_BULLET = (
+    "- **Smaller rack UPS battery past due**: Battery replace flag is 1 (no action "
+    "needed by firmware), but the recommended replace date label reads 06/28/2025 "
+    "and last replace was 11/05/2020 — that's ~6 years old, well beyond the "
+    "typical 3-5 year lifespan. Runtime at current 28% load is only ~7 minutes "
+    "(41100 / 6000). Next step: propose a battery replacement.")
+DEC20_EMAIL_A = (
+    "PROBLEM:\n\n" + UPS1500_BULLET + "\n\n"
+    "- **Larger rack UPS battery aging**: Battery replace flag is 1, recommended "
+    "replace date is 02/05/2030, but last replace was 06/04/2025 — ~6.5 years "
+    "old. Runtime at current 32% load is ~19 minutes (113100 / 6000). This is "
+    "within spec per the replace date but aging; propose monitoring and flag for "
+    "replacement when the date arrives.\n\n"
+    "- **Storage host BMC: critical component status**: globalSystemStatus reports "
+    "3 (critical), systemStatePowerSupplyStatusDetails is 0x0303, "
+    "systemStatePowerSupplyStatusCombined is 3, and systemStatePowerUnitStatusCombined "
+    "is 3 — multiple power/critical alerts. Both PSUs report sensor state 1 (ok) "
+    "and show 120V input, but status is 3 (critical/warning in Dell OpenManage). "
+    "Both PSUs also report 11000W output against 12320W rated — likely valid at "
+    "current ~308W draw. Next step: human checks iDRAC web interface to read the "
+    "detailed fault log and confirm whether these are real hardware warnings or a "
+    "known iDRAC reporting artifact.")
+UPS1500_LINE = (
+    "- Small 1500VA UPS battery replacement overdue 539 days (label 06/28/2025 vs "
+    "today 12/20/2026) — human-only: replace battery")
+DEC20_EMAIL_C = (
+    "PROBLEM:\n\n" + UPS1500_LINE + "\n\n"
+    "- Large 3000VA UPS runtime ~21 min (124,900 ticks ÷ 6000) — adequate "
+    "buffer only if load drops\n\n"
+    "- Dell storage host iDRAC: all combined status=3 (power supply, cooling, "
+    "global) while individual sensor states=1 and temps 28–46°C nominal "
+    "— human-only: verify iDRAC redundancy state at console to confirm whether "
+    "both PSUs feed separate UPS circuits")
+DEC20_EMAIL_B = (
+    "PROBLEM:\n\n- UPS 1500VA battery (<internal-ip>): last replaced 11/05/2020, "
+    "~6.1 years old, past the 3–5 year replacement interval. Propose: human-only "
+    "in-place battery cartridge swap during a scheduled window — no planned "
+    "outage, unit stays online during swap.")
+
+
+def v20(body, **kw):
+    logs = []
+    out = infra_verify.verify(body, log=logs.append, query=prom(),
+                              series=dec20_series(**kw), today=DEC20)
+    return out, logs
+
+
+class Dec20Emails(unittest.TestCase):
+    def test_email_a_keeps_only_the_ups1500_finding(self):
+        out, logs = v20(DEC20_EMAIL_A)
+        self.assertIn("Smaller rack UPS battery past due", out)
+        self.assertIn("~6 years old", out)  # true age, untouched
+        self.assertNotIn("Larger rack UPS", out)
+        self.assertNotIn("globalSystemStatus", out)
+        self.assertTrue(any("bmc-status-ok" in l for l in logs), logs)
+        self.assertTrue(any("ups-healthy" in l for l in logs), logs)
+
+    def test_email_c_keeps_only_the_ups1500_finding(self):
+        out, _ = v20(DEC20_EMAIL_C)
+        self.assertIn(UPS1500_LINE, out)
+        self.assertNotIn("3000VA", out)
+        self.assertNotIn("iDRAC", out)
+
+    def test_email_b_is_untouched(self):
+        out, _ = v20(DEC20_EMAIL_B)
+        self.assertEqual(out, DEC20_EMAIL_B)
+
+
+class BmcStatusClaims(unittest.TestCase):
+    """Section 10: ObjectStatusEnum 3 is ok, RedundancyStatusEnum 3 is full."""
+
+    BODY = "PROBLEM:\n\n- beast iDRAC: globalSystemStatus=3 critical, PSU redundancy suspect."
+
+    def test_dropped_when_every_rollup_reads_ok(self):
+        out, _ = v20(self.BODY)
+        self.assertTrue(triage_run.is_empty_finding(out), out)
+
+    def test_fix_chunk_after_it_goes_too(self):
+        out, _ = v20(self.BODY + "\n\nNext step: open the iDRAC web UI.\n\n" + UPS1500_LINE)
+        self.assertNotIn("web UI", out)
+        self.assertIn(UPS1500_LINE, out)
+
+    def test_kept_when_any_rollup_is_not_ok(self):
+        for bad in ({"powerSupplyStatus": 4.0}, {"systemStatePowerUnitStatusRedundancy": 5.0},
+                    {"globalSystemStatus": 2.0}):
+            out, _ = v20(self.BODY, bmc=bad)
+            self.assertEqual(out, self.BODY, bad)
+
+    def test_kept_when_rollups_missing_or_query_fails(self):
+        few = {c: 3.0 for c in BMC_ROLLUPS[:5]}
+        s = dec20_series()
+
+        def sparse(e):
+            if e in (infra_verify.Q_BMC_MAX, infra_verify.Q_BMC_MIN):
+                return [({"component": c}, v) for c, v in few.items()]
+            return s(e)
+        out = infra_verify.verify(self.BODY, query=prom(), series=sparse, today=DEC20)
+        self.assertEqual(out, self.BODY)
+        out, _ = v20(self.BODY, bmc_fail=True)
+        self.assertEqual(out, self.BODY)
+
+    def test_kept_when_it_names_what_rollups_dont_cover(self):
+        for body in (
+                "PROBLEM:\n- beast iDRAC critical: SEL shows a PCIe AER event on slot 3.",
+                "PROBLEM:\n- beast iDRAC warning: disk 2 predictive failure.",
+                "PROBLEM:\n- beast PSU 2 failed: input lost since 04:10.",
+                "PROBLEM:\n- beast iDRAC warning: firmware 7.00 has a known PSU bug."):
+            out, _ = v20(body)
+            self.assertEqual(out, body, body)
+
+    def test_ok_wording_without_fault_word_is_not_a_claim(self):
+        body = "PROBLEM:\n- beast iDRAC: both PSUs present, 308 W draw."
+        out, _ = v20(body)
+        self.assertEqual(out, body)
+
+
+class BatteryAgeFigures(unittest.TestCase):
+    """Section 11: "N years old" against the cited last-replace date."""
+
+    CTX = {"today": DEC20}
+
+    def test_wrong_age_rewritten(self):
+        sent = "Larger UPS: last replace was 06/04/2025 — ~6.5 years old."
+        new, why = infra_verify._battery_age_fix(sent, self.CTX)
+        self.assertIn("1.5 years old", new)
+        self.assertNotIn("6.5", new)
+        self.assertTrue(why)
+
+    def test_true_age_kept(self):
+        for sent in ("last replace was 11/05/2020 — that's ~6 years old.",
+                     "last replaced 11/05/2020, ~6.1 years old, past the interval.",
+                     "replaced 06/04/2025, 18 months old."):
+            self.assertEqual(infra_verify._battery_age_fix(sent, self.CTX), (sent, None), sent)
+
+    def test_recommended_date_is_never_used(self):
+        sent = "recommended replace date 06/28/2025; battery ~6 years old."
+        self.assertEqual(infra_verify._battery_age_fix(sent, self.CTX), (sent, None))
+
+    def test_rewritten_through_verify_when_chunk_survives(self):
+        body = ("PROBLEM:\n- Both UPSes: apc-ups-3000 last replace was 06/04/2025 "
+                "— ~6.5 years old; apc-ups-1500 needs a new battery.")
+        out, logs = v20(body)
+        self.assertIn("1.5 years old", out)
+        self.assertIn("apc-ups-1500 needs a new battery", out)
+
+
+class HealthyUps(unittest.TestCase):
+    """Section 12: a finding about one UPS that is healthy on every signal."""
+
+    BODY = "PROBLEM:\n\n- UPS 3000 runtime ~21 min — adequate buffer only if load drops."
+
+    def test_dropped_when_healthy(self):
+        out, _ = v20(self.BODY)
+        self.assertTrue(triage_run.is_empty_finding(out), out)
+
+    def test_kept_when_any_signal_is_unhealthy(self):
+        body = "PROBLEM:\n\n- UPS 3000 battery aging; propose monitoring."
+        for kw in ({"status": {"apc-ups-3000": 3.0}},
+                   {"indicator": {"apc-ups-3000": 2.0}},
+                   {"runtime": {"apc-ups-1500": 41000.0, "apc-ups-3000": 50000.0}},
+                   {"load": {"apc-ups-3000": 85.0}}):
+            out, _ = v20(body, **kw)
+            self.assertEqual(out, body, kw)
+            self.assertTrue(triage_run.is_empty_finding(v20(body)[0]))
+
+    def test_unhealthy_ups1500_always_kept(self):
+        body = "PROBLEM:\n\n- UPS 1500 runtime ~7 min at 25% load."
+        out, _ = v20(body)
+        self.assertEqual(out, body)
+
+    def test_kept_when_it_names_a_real_condition_or_both_units(self):
+        for body in (
+                "PROBLEM:\n- UPS 3000 NMC firmware is two releases behind.",
+                "PROBLEM:\n- UPS 3000 is a single point of failure for the whole rack.",
+                "PROBLEM:\n- UPS 3000 runtime ~21 min, UPS 1500 ~7 min.",
+                "PROBLEM:\n- UPS 3000 feeds worker4, which is NotReady.",
+                "PROBLEM:\n- UPS 3000 runtime calibration has never been run."):
+            out, _ = v20(body)
+            self.assertEqual(out, body, body)
+
+    def test_unidentified_ups_kept(self):
+        body = "PROBLEM:\n- The rack UPS runtime is ~21 min."
+        out, _ = v20(body)
+        self.assertEqual(out, body)
+
+    def test_kept_when_extra_series_missing(self):
+        out = infra_verify.verify(self.BODY, query=prom(),
+                                  series=series_stub(), today=DEC20)
+        self.assertEqual(out, self.BODY)

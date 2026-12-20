@@ -1,0 +1,17 @@
+---
+# Federated MCP tools the gateway denies on tools/call for EVERY consumer,
+# enforced now rather than in the stage 3 dry-run. tools/gen-mcp-tool-authz.py
+# renders this into
+# kubernetes/apps/mcp-system/mcp-gateway/app/authorizationpolicy-tool-authz-enforced.yaml
+# (one exact method/server/tool rule per entry, no consumer condition).
+#
+# Keep this list short. Each entry is a tool no consumer may ever call through
+# the gateway. The generator refuses an entry that is in any virtual server,
+# because a deny must never take a tool away from a consumer that lists it.
+# Design: docs/src/mcp_gateway_access_design.md ("Enforced deny ahead of stage 4").
+deny:
+  - tool: esphome_set_secret
+    reason: >-
+      The only secrets-writing tool on the ESPHome Device Builder's MCP server.
+      No virtual server lists it; the deny holds even for a caller that knows
+      the name.

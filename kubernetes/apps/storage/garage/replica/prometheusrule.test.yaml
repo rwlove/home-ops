@@ -1,0 +1,103 @@
+---
+# promtool unit tests for the garage-replica alerts in prometheusrule.yaml
+# (GarageReplicaStale, GarageReplicaNeverSucceeded). Not a Kubernetes manifest:
+# deliberately absent from kustomization.yaml, so Flux never applies it. CI
+# (tools/test-prometheusrules.sh) runs it automatically; locally, from the
+# repo root: tools/test-prometheusrules.sh kubernetes
+#
+# promtool's clock starts at epoch 0, so time() == eval_time in seconds and a
+# series value of 0 means "last success at epoch 0" (age == eval_time).
+# Thresholds under test: Stale > 13h for 1h; NeverSucceeded absent for 14h.
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Healthy: a success is recorded every 6h, so age never exceeds 6h.
+  - name: stale - healthy 6h cadence does not fire
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{namespace="storage", cronjob="garage-replica"}'
+        values: "0+21600x3000"
+    alert_rule_test:
+      - eval_time: 2d
+        alertname: GarageReplicaStale
+        exp_alerts: []
+
+  # One missed run plus a slow one (age just under 13h) must not fire, and
+  # past 13h the 1h `for` still holds it pending.
+  - name: stale - one missed run does not fire
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{namespace="storage", cronjob="garage-replica"}'
+        values: "0x2000"
+    alert_rule_test:
+      - eval_time: 12h50m
+        alertname: GarageReplicaStale
+        exp_alerts: []
+      - eval_time: 13h50m
+        alertname: GarageReplicaStale
+        exp_alerts: []
+
+  # Stalled: last success at epoch 0, nothing since; fires after 13h + 1h.
+  - name: stale - two missed runs fires
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{namespace="storage", cronjob="garage-replica"}'
+        values: "0x2000"
+    alert_rule_test:
+      - eval_time: 14h30m
+        alertname: GarageReplicaStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: storage
+              cronjob: garage-replica
+            exp_annotations:
+              summary: No successful Garage replica run in over 13h
+              description: |
+                garage-replica last succeeded 14h 30m 0s ago
+                (schedule is every 6h). The copy of every CNPG Barman archive and
+                the etcd snapshots on beast is going stale; Garage itself is on a
+                single non-RAID disk. Read the last run with
+                kubectl -n storage logs -l app.kubernetes.io/name=garage-replica --tail=100
+                and look for REFUSED / FAILED lines. See docs/src/garage_restore.md
+                (Replica on beast).
+
+  # Never succeeded: metric absent. Pending until 14h, firing after.
+  - name: never-succeeded - absent metric fires after 14h
+    interval: 1m
+    input_series:
+      - series: 'up{job="unrelated"}'
+        values: "1x2000"
+    alert_rule_test:
+      - eval_time: 13h
+        alertname: GarageReplicaNeverSucceeded
+        exp_alerts: []
+      - eval_time: 14h30m
+        alertname: GarageReplicaNeverSucceeded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              cronjob: garage-replica
+              namespace: storage
+            exp_annotations:
+              summary: garage-replica has never completed successfully
+              description: |
+                kube_cronjob_status_last_successful_time for garage-replica has been
+                absent for 14h. First-run setup is probably incomplete (the
+                directory on beast or the garage-replica item in 1Password). See
+                docs/src/garage_restore.md (Replica on beast).
+
+  # Present metric: NeverSucceeded stays quiet.
+  - name: never-succeeded - present metric does not fire
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{namespace="storage", cronjob="garage-replica"}'
+        values: "0+21600x3000"
+    alert_rule_test:
+      - eval_time: 1d
+        alertname: GarageReplicaNeverSucceeded
+        exp_alerts: []

@@ -63,10 +63,11 @@ the Job through the `etcd-snapshots-pv` / `etcd-snapshots-pvc` static NFS volume
     `/mnt/kubernetes` on brain sits on a single SSD logical volume, **not** on
     the RAID6 `/mnt/mass_storage` array (it is the same filesystem that holds
     the Garage substrate). It is off beast and survives a cluster loss, but it
-    does not survive that one disk dying. If you want RAID6 durability, add an
-    NFS export under `/mnt/mass_storage` on brain and change `nfs.path` in
-    `nfs-pvc.yaml`; or cron an `rsync` of the directory to the array on brain.
-    Either is a change on brain and is done by hand.
+    does not survive that one disk dying. Since 2026-12-20 the `garage-replica`
+    CronJob (storage namespace) copies this directory to beast's RAID6 array
+    every 6h, under `current/etcd-snapshots/` (see `garage_restore.md`, Replica
+    on beast). The primary copy stays on brain, so the off-beast property
+    above still holds; the beast copy covers the brain-disk loss.
 
 ## Encryption
 

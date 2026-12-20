@@ -1,0 +1,91 @@
+#!/bin/sh
+# Copy every Garage bucket, plus the etcd snapshots, to the replica on beast.
+#
+# Garage keeps its data on one non-RAID SSD on brain (replication_factor 1), and
+# the etcd snapshots share that disk. This job keeps a second copy on beast's
+# RAID6 array, so losing that disk no longer loses every CNPG Barman archive.
+# Runbook: docs/src/garage_restore.md (Replica on beast).
+#
+# Layout under $DEST:
+#   current/<bucket>/           object-for-object copy of each bucket
+#   current/etcd-snapshots/     copy of the etcd snapshot directory
+#   deleted/<YYYY-MM-DD>/<src>/ anything a sync deleted or overwrote that day,
+#                               kept $RETAIN_DAYS days, so a bad delete or a
+#                               Barman retention mistake can't empty both copies
+#
+# Flux envsubst rewrites the braced ${VAR} form in this ConfigMap, so shell
+# variables here are always written unbraced ($VAR), and defaults come from the
+# CronJob's env, not from ${VAR:-default}.
+set -eu
+
+: "$DEST" "$ETCD_SRC" "$RETAIN_DAYS" "$MAX_DELETE" "$BWLIMIT"
+
+STAMP=$(date -u +%Y-%m-%d)
+fail=0
+
+[ -w "$DEST" ] || { echo "FATAL: $DEST is not writable (check ownership of the export directory on beast)" >&2; exit 1; }
+
+# sync_one SRC DST NAME: mirror SRC to DST, moving deletions into the dated
+# backup dir. Refuses when the source is empty but the replica is not: an empty
+# source after a Garage metadata loss must not be "replicated" as a mass delete.
+sync_one() {
+  src=$1
+  dst=$2
+  name=$3
+  if [ -z "$(rclone lsf --max-depth 1 "$src" 2>/dev/null)" ] && [ -d "$dst" ] && [ -n "$(ls -A "$dst")" ]; then
+    echo "REFUSED $name: source lists empty but the replica is not; not syncing" >&2
+    fail=1
+    return 0
+  fi
+  if rclone sync "$src" "$dst" \
+    --backup-dir "$DEST/deleted/$STAMP/$name" \
+    --max-delete "$MAX_DELETE" \
+    --bwlimit "$BWLIMIT" \
+    --checkers 16 \
+    --transfers 4 \
+    --stats 10m \
+    --stats-one-line \
+    --log-level NOTICE; then
+    echo "ok $name"
+  else
+    echo "FAILED $name" >&2
+    fail=1
+  fi
+}
+
+buckets=$(rclone lsf garage: --dirs-only | sed 's:/$::')
+if [ -z "$buckets" ]; then
+  echo "FATAL: the replica key can list no buckets" >&2
+  exit 1
+fi
+echo "===== replica run $STAMP: $(echo "$buckets" | wc -l) buckets ====="
+
+for b in $buckets; do
+  sync_one "garage:$b" "$DEST/current/$b" "$b"
+done
+
+sync_one "$ETCD_SRC" "$DEST/current/etcd-snapshots" etcd-snapshots
+
+# Prune dated deletion dirs older than RETAIN_DAYS. Names are compared as
+# YYYY-MM-DD strings, so only directories in that exact shape are touched.
+cutoff=$(date -u -d "@$(($(date +%s) - RETAIN_DAYS * 86400))" +%Y-%m-%d)
+if [ -d "$DEST/deleted" ]; then
+  for d in "$DEST"/deleted/*; do
+    [ -d "$d" ] || continue
+    day=$(basename "$d")
+    case "$day" in
+      [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+      *) continue ;;
+    esac
+    if [ "$day" \< "$cutoff" ]; then
+      echo "prune deleted/$day (older than $RETAIN_DAYS days)"
+      rm -rf "$d"
+    fi
+  done
+fi
+
+if [ "$fail" -ne 0 ]; then
+  echo "===== replica run $STAMP finished WITH FAILURES =====" >&2
+  exit 1
+fi
+echo "===== replica run $STAMP complete ====="

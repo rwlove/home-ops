@@ -15,6 +15,9 @@ the running deployment before executing destructive steps.
   volume (`ssd_storage`) on a **single SATA SSD** (Samsung 870 EVO 2TB).
   There is **no RAID and no disk redundancy**: one disk failure loses the
   whole Garage substrate. This is not the `/mnt/mass_storage` RAID6 array.
+- **Second copy:** the `garage-replica` CronJob copies every bucket (and
+  the etcd snapshots, which share this disk) to beast's RAID6 array every
+  6h. See [Replica on beast](#replica-on-beast).
 - Storage tier (per `storage-class.instructions.md`):
   S3-compatible, used for CNPG Barman backups + app-level S3
   workloads + offsite-backup destinations.
@@ -74,8 +77,10 @@ produces exactly this scenario.
 
 **What this means in practice:**
 
-- All buckets are gone — CNPG Barman backups for all clusters are
-  lost. CNPG clusters revert to "only PGData survives" recovery.
+- All buckets are gone from Garage. The replica on beast still holds
+  every bucket as of its last successful run (at most ~6h old): restore
+  from it with [Replica on beast](#replica-on-beast) before falling back to
+  "only PGData survives" recovery.
 - Offsite-backup staging is gone — but the offsite target (AWS
   Glacier for Immich + Paperless) is independent.
 - Apps that rely on Garage for S3 storage have lost their data.
@@ -101,9 +106,10 @@ produces exactly this scenario.
 5. Recreate buckets by reconciling Flux (the
    `objectbucketclaim.objectbucket.io/v1alpha1` resources in each
    app's manifests will re-request their buckets).
-6. CNPG clusters: next `ScheduledBackup` populates the new
-   `cnpg-<app>` buckets. **Existing data is not recovered** — only
-   future backups. To recover historic data, you needed offsite.
+6. Restore the bucket contents from the replica on beast
+   ([Replica on beast](#replica-on-beast), path 1) **before** CNPG writes
+   new WAL into the empty buckets. Without the replica, only future
+   backups exist and historic data needs the offsite copy.
 7. Verify the `s3.${SECRET_DOMAIN}` route returns 200 from outside
    the cluster.
 
@@ -129,6 +135,95 @@ have data.
 The substrate is on `brain` and persists across cluster
 destruction by design — that's the whole point of NFS-backed
 Garage. So Scenario C is almost always "intact" in practice.
+
+## Replica on beast
+
+`kubernetes/apps/storage/garage/replica/` runs the `garage-replica`
+CronJob every 6h (01:30, 07:30, 13:30, 19:30 ET). With a read-only Garage
+key it copies every bucket, and the etcd snapshot directory, to
+`/mnt/mass_storage/kubernetes/garage-replica` on beast (RAID6):
+
+```text
+current/<bucket>/            object-for-object copy of each bucket
+current/etcd-snapshots/      copy of the etcd snapshots
+deleted/<YYYY-MM-DD>/<src>/  what a sync deleted or overwrote that day (14 days)
+```
+
+It is a backup, not a mirror:
+
+- Deletes and overwrites land in `deleted/<date>/` and are kept 14 days,
+  so a Barman retention mistake or a bucket purge cannot empty both copies.
+- A run that would delete more than `MAX_DELETE` (5000) objects from one
+  source fails instead.
+- A source that lists empty while its replica does not is **refused**,
+  so a Garage metadata loss is not copied over the replica.
+
+Both of the last two fail the run, and `GarageReplicaStale` fires after
+13h without a success. `GarageReplicaNeverSucceeded` covers a CronJob that
+never worked.
+
+### One-time setup (done 2026-12-20)
+
+1. On beast: `mkdir -p /mnt/mass_storage/kubernetes/garage-replica`, owned
+   `65534:65534`, mode 750. The existing `/mnt/mass_storage` export
+   already covers it.
+2. Garage key `garage-replica-ro`, granted `--read` on every bucket:
+
+   ```sh
+   kubectl -n storage exec deploy/garage -c app -- /garage key create garage-replica-ro
+   kubectl -n storage exec deploy/garage -c app -- /garage bucket allow --read <bucket> --key garage-replica-ro
+   ```
+
+3. 1Password item `garage-replica` (Kubernetes vault) with
+   `GARAGE_AWS_ACCESS_KEY_ID` and `GARAGE_AWS_SECRET_ACCESS_KEY`.
+
+### New buckets
+
+The key only sees buckets it has been granted, so **a new bucket is not
+replicated until you grant it**. When provisioning a CNPG backup bucket
+(or any other), also run:
+
+```sh
+kubectl -n storage exec deploy/garage -c app -- /garage bucket allow --read <bucket> --key garage-replica-ro
+```
+
+To find ungranted buckets, compare `garage bucket list` with
+`garage key info garage-replica-ro`. A bucket deleted from Garage stays in
+`current/` until removed by hand on beast.
+
+### Restore paths
+
+1. **Rebuild Garage, then copy back** (known-good tooling). Bring Garage
+   back on a new substrate, recreate the keys and buckets, then for each
+   bucket run, from a pod that mounts the replica PVC and has a
+   write-capable key:
+
+   ```sh
+   rclone copy /replica/current/<bucket> garage:<bucket>
+   ```
+
+   Then restore CNPG clusters as usual (`cnpg_restore.md`). Copy-back time
+   for ~150G over NFS has not been measured; expect hours.
+2. **Serve the replica directly** (fast path, **not yet drilled**). Run
+   `rclone serve s3` over `/replica/current` in a temporary pod and point a
+   one-off recovery `ObjectStore`'s `endpointURL` at it. Never edit a
+   production `ObjectStore` for this. Whether barman-cloud restores
+   cleanly against `rclone serve s3` is unverified, so prefer path 1 until
+   a drill proves it.
+
+The etcd snapshots in `current/etcd-snapshots/` are the same encrypted
+files as on brain; restore them per `etcd_snapshots.md`.
+
+### Run it now
+
+```sh
+kubectl -n storage create job --from=cronjob/garage-replica garage-replica-manual-$(date +%s)
+kubectl -n storage logs -f -l app.kubernetes.io/name=garage-replica
+```
+
+Each source prints `ok`, `FAILED` or `REFUSED`. A `REFUSED` bucket was
+emptied in Garage: if that was intended (an app was decommissioned),
+remove `current/<bucket>` on beast by hand.
 
 ## Gotchas
 

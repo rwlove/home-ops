@@ -38,6 +38,38 @@ spec:
           reloader.stakater.com/auto: "true"
 
         type: statefulset
+        initContainers:
+          # Native sidecar (restartPolicy: Always). Node-RED commits the
+          # project on every Deploy but never pushes; this pushes those
+          # commits to the GitHub remote, fast-forward only. Script and
+          # guards: resources/git-push.sh. Same image as Frigate's snapshot
+          # sidecar.
+          git-push:
+            image:
+              repository: docker.io/alpine/git
+              tag: "v2.56.1@sha256:9715cfe170c5ace9f686bf65e325bca30296b8ad7ba20a910e4db2df17a224d5"
+            command: ["/bin/sh", "/opt/git-push/git-push.sh"]
+            # optional: a native sidecar starts before the app, so a missing
+            # Secret would otherwise hold Node-RED itself in Init.
+            envFrom:
+              - secretRef:
+                  name: node-red-git
+                  optional: true
+            resources:
+              requests:
+                cpu: 5m
+                memory: 16Mi
+              limits:
+                memory: 128Mi
+            restartPolicy: Always
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+              seccompProfile:
+                type: RuntimeDefault
         containers:
           app:
             image:
@@ -112,6 +144,21 @@ spec:
               - path: /data/settings.js
                 subPath: settings.js
                 readOnly: true
+      git-push-script:
+        type: configMap
+        name: node-red-git-push
+        defaultMode: 0555
+        advancedMounts:
+          node-red:
+            git-push:
+              - path: /opt/git-push
+                readOnly: true
+      git-push-tmp:
+        type: emptyDir
+        advancedMounts:
+          node-red:
+            git-push:
+              - path: /tmp
     networkpolicies:
       allow:
         type: cilium

@@ -20,6 +20,16 @@ IoT devices and services together. Deployed as an app-template
 - **Persistence:** flows and credentials live on the `node-red-data-pvc`
   Longhorn volume (projects mode enabled).
 - **Runs as UID/GID 568** with `NET_ADMIN`/`NET_RAW` for IoT probing.
+- **Git push:** Node-RED commits the project on every Deploy (Projects
+  workflow mode `auto`) but has no auto-push. The `git-push` native sidecar
+  (`app/resources/git-push.sh`) pushes those commits to the project's GitHub
+  remote every 10 minutes. It's fast-forward only: it never force-pushes or
+  pulls, and refuses any commit that touches a credential file
+  (`flows_cred.json` is gitignored). It authenticates with a fine-grained
+  PAT scoped to that one repo, from 1Password via the `node-red-git`
+  ExternalSecret; the token is mounted only in the sidecar, never in the
+  Node-RED container. If local history diverges from the remote, it logs an
+  error and stops pushing until someone reconciles by hand.
 
 ## Integrations
 

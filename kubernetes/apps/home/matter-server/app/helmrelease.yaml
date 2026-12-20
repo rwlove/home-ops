@@ -63,10 +63,19 @@ spec:
             args:
               - --storage-path=/data
               - --primary-interface=net1
+              # WebSocket API only (not Matter fabric traffic, which follows
+              # --primary-interface): listen on the pod's cluster IP rather
+              # than every interface. $(POD_IP) is expanded by the kubelet
+              # from the env var below.
+              - --listen-address=$(POD_IP)
               - --log-level=debug
               - --log-level-sdk=info
 
             env:
+              POD_IP:
+                valueFrom:
+                  fieldRef:
+                    fieldPath: status.podIP
               MATTER_SERVER__INSTANCE_NAME: *app
               MATTER_SERVER__PORT: &httpPort 5580
               MATTER_SERVER__APPLICATION_URL: &host "{{ .Release.Name }}.${SECRET_DOMAIN}"

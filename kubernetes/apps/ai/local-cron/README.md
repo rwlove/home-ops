@@ -18,7 +18,8 @@ The load-bearing design points:
   Loki HTTP API, summarizes on Ollama, and posts one themed HTML email via
   notify-mcp (`/send`). None of that touches the k8s API, so the SA has zero RBAC
   and `automountServiceAccountToken: false`. Future API needs get scoped
-  read-only RBAC — never the MCP broker (the standing fleet rule for unattended loops).
+  read-only RBAC on their own SA (`local-cron-storage-verify`,
+  `local-cron-network-verify` in `app/rbac.yaml`) — never the MCP broker (the standing fleet rule for unattended loops).
 - **Pure curl, no custom image.** The job runs `docker.io/alpine/k8s`
   (carries `curl` + `jq`), so there is no image to build/publish and no
   Gate-0 auth spike.
@@ -131,7 +132,15 @@ persona):
   also words the misread as a question. A claimed BGP authentication problem (`MissingAuthSecret`, "no auth
   configured", MD5) is dropped the same way when every
   `cilium_bgp_control_plane_session_state` series stayed established over the
-  window: the sessions are unauthenticated by design. A claimed Omada device
+  window: the sessions are unauthenticated by design. A claim that per-node
+  BGP advertised-route counts differ ("master2/worker4 advertise 10 routes,
+  most nodes at 8") is dropped with its fix when every node's
+  `cilium_bgp_control_plane_advertised_routes` equals its expected count:
+  Cluster-policy LoadBalancer IPs (announced from every node) plus
+  Local-policy LoadBalancer IPs with a ready endpoint on that node. The counts
+  differ by design. This verifier reads Services and EndpointSlices through
+  its own SA, `local-cron-network-verify` (get/list on those two kinds only,
+  `rbac.yaml`), the only reason this CronJob mounts a token. A claimed Omada device
   CPU/memory spike is dropped with its fix when every device the chunk names
   (by name or management IP) averaged under 80% CPU and memory over the last
   30 minutes of `omada_device_{cpu,mem}_percentage`. Switch management CPUs

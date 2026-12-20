@@ -46,8 +46,10 @@ spec:
         spec:
           nodeSelector:
             kubernetes.io/arch: amd64
-          serviceAccountName: local-cron
-          automountServiceAccountToken: false
+          # Scoped read-only SA (get/list services + endpointslices, see
+          # rbac.yaml) for the CILIUM_VERIFY_BGP_ADVERTISED backstop only.
+          serviceAccountName: local-cron-network-verify
+          automountServiceAccountToken: true
           # Never (not OnFailure): a failed attempt's pod and logs are KEPT, and
           # any retry runs in a fresh pod.
           restartPolicy: Never
@@ -109,6 +111,16 @@ spec:
                 # count ... remains 0" read off the CiliumBGPNodeConfig status
                 # (written on peer events only, so it held the pre-UPDATE 0).
                 - name: CILIUM_VERIFY_BGP_ROUTES
+                  value: "true"
+                # Deterministic backstop (resources/cilium_verify.py): a claim
+                # that per-node BGP advertised-route counts differ is dropped
+                # with its fix when every node's count equals its expected
+                # count: Cluster-policy LB IPs (announced from every node) plus
+                # Local-policy LB IPs with a ready endpoint on that node. The
+                # counts differ by design. 2026-12-20: "master2/worker4
+                # advertise 10 routes, most nodes at 8" (two Local gateways on
+                # those nodes).
+                - name: CILIUM_VERIFY_BGP_ADVERTISED
                   value: "true"
                 # Deterministic backstop (resources/cilium_verify.py): a claimed
                 # Omada device CPU/memory spike is dropped with its fix when

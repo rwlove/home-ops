@@ -161,7 +161,10 @@ def correct_free_figures(body, log=None, query=None):
 
 
 # --- 3. Pending-only alerts --------------------------------------------------
-_ALERT_TOKEN = re.compile(r"\b[A-Za-z][A-Za-z0-9]{5,}\b")
+# Alphanumeric runs, so "_" separates: the 2026-12-20 06:18 mail wrote
+# "NodeDiskIOSaturation_pending_dm-10", which a \b-bounded token read as one
+# unknown word, leaving the chunk with no named alert.
+_ALERT_TOKEN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9]{5,}(?![A-Za-z0-9])")
 _PENDING_WORD = re.compile(r"(?i)\bpending\b")
 Q_ALERTS_SEEN = "count by (alertname) (max_over_time(ALERTS[6h]))"
 Q_ALERTS_NOW = "count by (alertname, alertstate) (ALERTS)"

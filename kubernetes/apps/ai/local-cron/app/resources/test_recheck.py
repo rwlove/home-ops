@@ -88,6 +88,30 @@ class MailShape(unittest.TestCase):
         self.assertEqual(recheck.strip_tag("- a\nPROBLEM: b"), "- a\nPROBLEM: b")
         self.assertEqual(recheck.strip_tag("Problematic sensor"), "Problematic sensor")
 
+    def test_drop_stale_recheck_note(self):
+        f = recheck.drop_stale_recheck_note
+        # The 2026-12-20 06:18 mail line (the camera had been re-checked already).
+        self.assertEqual(
+            f("observability/probe/reolink-frontdoor/BlackboxIoTDeviceUnreachable"
+              " \u2014 probe_success=0; recheck in 15 min"),
+            "observability/probe/reolink-frontdoor/BlackboxIoTDeviceUnreachable"
+            " \u2014 probe_success=0")
+        self.assertEqual(f("x is down. Re-check in 15m."), "x is down")
+        self.assertEqual(f("x is down, recheck again in ~10 minutes"), "x is down")
+        self.assertEqual(f("x down \u2014 recheck in 15 min. Proposed fix: restart x."),
+                         "x down. Proposed fix: restart x.")
+        # Not a stale note: no duration, or a different verb.
+        self.assertEqual(f("recheck the PVC size first"), "recheck the PVC size first")
+        self.assertEqual(f("check in 15 min"), "check in 15 min")
+        # All there is: kept, so the item never mails empty.
+        self.assertEqual(f("recheck in 15 min"), "recheck in 15 min")
+
+    def test_recheck_mail_strips_stale_note(self):
+        it = {"key": "k1", "origin": "problem", "desc": "d",
+              "text": "probe reolink-frontdoor down \u2014 probe_success=0; recheck in 15 min"}
+        body = triage_run.recheck_mail([(it, "present")])
+        self.assertEqual(body, "- probe reolink-frontdoor down \u2014 probe_success=0")
+
     def test_as_bullet(self):
         self.assertEqual(recheck.as_bullet("1. x\nmore"), "- x\n  more")
         self.assertEqual(recheck.as_bullet("**x** down"), "- **x** down")

@@ -170,6 +170,22 @@ def strip_tag(body):
     return _LEAD_TAG.sub("", body or "", count=1).strip()
 
 
+# The agent's own "recheck in 15 min" / "re-check in 15m" note. Every mailed
+# item has already been re-checked by the runner, so in the mail the note is
+# stale and reads as an instruction to Rob (2026-12-20 06:18: a camera confirmed
+# down 15 min earlier still said "recheck in 15 min").
+_STALE_RECHECK = re.compile(
+    r"(?i)[ \t]*[;,.:\u2014-]*[ \t]*\bre-?check(?:[ \t]+again)?[ \t]+in[ \t]+"
+    r"(?:~|about[ \t]+)?\d+[ \t]*(?:m|mins?|minutes?)\b(?:\.(?=\s*\Z))?")
+
+
+def drop_stale_recheck_note(text):
+    """text without the agent's "recheck in N min" note (kept if that is all
+    there is, so an item never mails empty)."""
+    out = _STALE_RECHECK.sub("", text or "").rstrip()
+    return out if out.strip(" \t;,.:-*_`") else (text or "")
+
+
 def as_bullet(text):
     """One mail list item: a leading "- ", continuation lines indented so
     markdown keeps them inside the item."""

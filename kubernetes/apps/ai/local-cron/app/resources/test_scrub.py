@@ -60,6 +60,36 @@ class Hosts(unittest.TestCase):
             out, _ = scrub.scrub("brain.example.test:9100: age-move.service failed")
         self.assertEqual(out, "brain:9100: age-move.service failed")
 
+    def test_bare_env_domain_glued_to_host_is_dropped(self):
+        # The 2026-12-20 06:18 mail: the model wrote host/domain/alert, with no
+        # host label in front of the domain, so the FQDN rule never matched.
+        with mock.patch.dict(os.environ, {"SCRUB_DOMAINS": "example.test"}):
+            out, n = scrub.scrub("- beast/example.test/NodeDiskIOSaturation_pending_dm-10"
+                                 " \u2014 pending on sdj; monitor")
+        self.assertEqual(out, "- beast/NodeDiskIOSaturation_pending_dm-10"
+                              " \u2014 pending on sdj; monitor")
+        self.assertEqual(n, 1)
+        with mock.patch.dict(os.environ, {"SCRUB_DOMAINS": "example.test"}):
+            self.assertEqual(scrub.scrub("beast:example.test down")[0], "beast down")
+
+    def test_bare_env_domain_alone_gets_placeholder(self):
+        with mock.patch.dict(os.environ, {"SCRUB_DOMAINS": "example.test"}):
+            out, n = scrub.scrub("the example.test zone; see https://example.test/x "
+                                 "and EXAMPLE.TEST.")
+        self.assertEqual(out, "the <internal-domain> zone; see https://<internal-domain>/x "
+                              "and <internal-domain>.")
+        self.assertEqual(n, 3)
+
+    def test_bare_domain_lookalikes_untouched(self):
+        with mock.patch.dict(os.environ, {"SCRUB_DOMAINS": "example.test"}):
+            for text in ("notexample.test", "example.testing", "example.test.org",
+                         "example.test-two", "a bare svc and local and lan word"):
+                self.assertEqual(scrub.scrub(text), (text, 0), text)
+
+    def test_fqdn_still_wins_over_bare(self):
+        with mock.patch.dict(os.environ, {"SCRUB_DOMAINS": "example.test"}):
+            self.assertEqual(scrub.scrub("beast.example.test:9100/x")[0], "beast:9100/x")
+
     def test_bad_env_domain_ignored(self):
         with mock.patch.dict(os.environ, {"SCRUB_DOMAINS": "x.test;evil, ("}):
             self.assertEqual(scrub.scrub("hello world")[0], "hello world")

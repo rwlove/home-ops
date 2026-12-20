@@ -32,6 +32,23 @@ command, this lint will flag it. That is intentional: it is worth an
 explicit look, because it means the container's behaviour depends on
 cluster-config/cluster-secrets rendering correctly.
 
+Second check: configMapGenerator / secretGenerator source files.
+  A file a kustomization.yaml generates into a ConfigMap or Secret goes
+  through the same strict envsubst, comments included. On 2026-12-20 a
+  comment in garage-replica's replicate.sh that mentioned `${VAR}` failed
+  the Kustomization (home-ops#17512). Config files there legitimately use
+  Flux variables (`${SECRET_DOMAIN}`), so this check only flags a braced
+  name that Flux does NOT define for that file:
+    * cluster-config keys (kubernetes/flux/meta/cluster-config.yaml),
+    * cluster-secrets keys as stubbed in .github/flate-supply.yaml,
+    * the owning Flux Kustomization's postBuild.substitute keys (the
+      nearest ancestor directory that some ks.yaml `path:` points at).
+  Skipped: generators annotated
+  `kustomize.toolkit.fluxcd.io/substitute: disabled` (the fix for a script),
+  and files whose owning Kustomization uses a per-app `substituteFrom`,
+  whose keys are not knowable offline. `${VAR:-default}` / `${VAR:=x}` are
+  not matched: a default never fails strict mode.
+
 Usage:
     tools/lint-envsubst-shell-vars.py [PATH ...]
 
@@ -130,6 +147,101 @@ def lint_file(path: Path) -> list[str]:
     return errors
 
 
+SUBSTITUTE_ANNOTATION = "kustomize.toolkit.fluxcd.io/substitute"
+GENERATOR_KEYS = ("configMapGenerator", "secretGenerator")
+CLUSTER_CONFIG = Path("kubernetes/flux/meta/cluster-config.yaml")
+FLATE_SUPPLY = Path(".github/flate-supply.yaml")
+# The cluster-wide substituteFrom sources every tier parent injects; any other
+# substituteFrom entry is per-app and its keys are unknown offline.
+CLUSTER_WIDE_SOURCES = {("ConfigMap", "cluster-config"), ("Secret", "cluster-secrets")}
+
+
+def _cluster_wide_vars() -> set[str]:
+    known: set[str] = set()
+    for doc in _iter_yaml_docs(CLUSTER_CONFIG):
+        if isinstance(doc, dict):
+            known.update((doc.get("data") or {}).keys())
+    for doc in _iter_yaml_docs(FLATE_SUPPLY):
+        if isinstance(doc, dict) and (doc.get("metadata") or {}).get("name") == "cluster-secrets":
+            known.update((doc.get("stringData") or doc.get("data") or {}).keys())
+    return known
+
+
+def _flux_ks_by_path(roots: list[Path]) -> dict[Path, tuple[set[str], bool]]:
+    """Map each Flux Kustomization `path:` to (substitute keys, has per-app substituteFrom)."""
+    owners: dict[Path, tuple[set[str], bool]] = {}
+    for f in find_yaml_files(roots):
+        for doc in _iter_yaml_docs(f):
+            if not isinstance(doc, dict) or doc.get("kind") != "Kustomization":
+                continue
+            if not str(doc.get("apiVersion", "")).startswith("kustomize.toolkit.fluxcd.io/"):
+                continue
+            spec = doc.get("spec") or {}
+            path = spec.get("path")
+            if not isinstance(path, str):
+                continue
+            post = spec.get("postBuild") or {}
+            keys = set((post.get("substitute") or {}).keys())
+            per_app = any(
+                (src.get("kind"), src.get("name")) not in CLUSTER_WIDE_SOURCES
+                for src in post.get("substituteFrom") or []
+                if isinstance(src, dict)
+            )
+            owners[Path(path).resolve()] = (keys, per_app)
+    return owners
+
+
+def _owner(directory: Path, owners: dict[Path, tuple[set[str], bool]]):
+    d = directory.resolve()
+    for candidate in (d, *d.parents):
+        if candidate in owners:
+            return owners[candidate]
+    return (set(), False)
+
+
+def lint_generators(kustomization: Path, known: set[str], owners) -> list[str]:
+    errors: list[str] = []
+    for doc in _iter_yaml_docs(kustomization):
+        if not isinstance(doc, dict):
+            continue
+        global_ann = ((doc.get("generatorOptions") or {}).get("annotations")) or {}
+        ks_keys, per_app = _owner(kustomization.parent, owners)
+        if per_app:
+            continue
+        for gen_key in GENERATOR_KEYS:
+            for gen in doc.get(gen_key) or []:
+                if not isinstance(gen, dict):
+                    continue
+                ann = {**global_ann, **(((gen.get("options") or {}).get("annotations")) or {})}
+                if ann.get(SUBSTITUTE_ANNOTATION) == "disabled":
+                    continue
+                for entry in gen.get("files") or []:
+                    if not isinstance(entry, str):
+                        continue
+                    src = kustomization.parent / entry.split("=", 1)[-1]
+                    try:
+                        text = src.read_text(encoding="utf-8")
+                    except (OSError, UnicodeDecodeError):
+                        continue
+                    unknown: list[str] = []
+                    for match in UNESCAPED_BRACED.finditer(text):
+                        name = match.group(1)
+                        if name not in known and name not in ks_keys and name not in unknown:
+                            unknown.append(name)
+                    if unknown:
+                        rendered = ", ".join(f"${{{v}}}" for v in unknown)
+                        errors.append(
+                            f"{src}: {gen_key} '{gen.get('name', '<unnamed>')}' "
+                            f"(in {kustomization}) contains {rendered}, which Flux "
+                            f"does not define, so strict envsubst will fail the "
+                            f"Kustomization (comments count). For a script, add "
+                            f"options.annotations {SUBSTITUTE_ANNOTATION}: "
+                            f"disabled to the generator; otherwise escape it as "
+                            f"$${{VAR}}."
+                        )
+    return errors
+
+
 def find_yaml_files(roots: list[Path]) -> list[Path]:
     found: list[Path] = []
     for root in roots:
@@ -163,9 +275,16 @@ def main(argv: list[str]) -> int:
     for f in files:
         all_errors.extend(lint_file(f))
 
+    known = _cluster_wide_vars()
+    owners = _flux_ks_by_path(args.paths or [Path("kubernetes")])
+    for f in files:
+        if f.name == "kustomization.yaml":
+            all_errors.extend(lint_generators(f, known, owners))
+
     if all_errors:
         print(
-            "ERROR: unescaped ${VAR} found inside container command/args — "
+            "ERROR: unescaped ${VAR} found inside container command/args or "
+            "generated ConfigMap/Secret files — "
             "Flux postBuild envsubst runs in strict mode and will break "
             "reconciliation of the whole Kustomization:",
             file=sys.stderr,

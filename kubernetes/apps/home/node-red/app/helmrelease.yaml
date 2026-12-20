@@ -51,6 +51,12 @@ spec:
               NODE_RED__PORT: &httpPort 1880
               NODE_RED__APPLICATION_URL: &host "{{ .Release.Name }}.${SECRET_DOMAIN}"
               NODE_RED__LOG_LEVEL: info
+              # Pod IP via the downward API; settings.js binds the editor and
+              # admin API to it (uiHost) instead of every interface.
+              POD_IP:
+                valueFrom:
+                  fieldRef:
+                    fieldPath: status.podIP
 
             resources:
               requests:
@@ -97,6 +103,15 @@ spec:
     persistence:
       data:
         existingClaim: node-red-data-pvc
+      settings:
+        type: configMap
+        name: node-red-settings
+        advancedMounts:
+          node-red:
+            app:
+              - path: /data/settings.js
+                subPath: settings.js
+                readOnly: true
     networkpolicies:
       allow:
         type: cilium

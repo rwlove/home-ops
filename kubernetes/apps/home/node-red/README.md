@@ -11,6 +11,12 @@ IoT devices and services together. Deployed as an app-template
 - **IoT VLAN:** a Multus secondary NIC (`node-red-iot-static`) attaches the
   pod directly to the IoT VLAN (20) so flows can reach IoT devices, mDNS,
   and broadcasts; the pod is pinned via node affinity to `vlan-iot` nodes.
+- **Settings:** `settings.js` is Git-managed
+  (`app/resources/settings.js`, ConfigMap `node-red-settings`, mounted
+  read-only at `/data/settings.js`). It binds the editor and admin API to
+  the pod's cluster IP (`uiHost` from the downward-API `POD_IP`), not
+  every interface. The credential key is not in `settings.js`; it stays
+  on the data volume.
 - **Persistence:** flows and credentials live on the `node-red-data-pvc`
   Longhorn volume (projects mode enabled).
 - **Runs as UID/GID 568** with `NET_ADMIN`/`NET_RAW` for IoT probing.

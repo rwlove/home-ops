@@ -4006,6 +4006,24 @@ Longhorn volume raised nothing. What watches what:</p>
 <td>critical or warning</td>
 </tr>
 <tr>
+<td>iDRAC fan critical or past its RPM threshold, by fan name</td>
+<td><code>DellIdracFanCritical</code>, <code>DellIdracFanWarning</code></td>
+<td>snmp-exporter (coolingDeviceTable)</td>
+<td>critical or warning</td>
+</tr>
+<tr>
+<td>iDRAC physical-disk predictive failure (SMART), by disk name</td>
+<td><code>DellIdracPhysicalDiskPredictiveFailure</code></td>
+<td>snmp-exporter (physicalDiskSmartAlertIndication)</td>
+<td>warning</td>
+</tr>
+<tr>
+<td>iDRAC virtual disk failed or degraded (inert while beast's disks are non-RAID)</td>
+<td><code>DellIdracVirtualDiskFailed</code>, <code>DellIdracVirtualDiskDegraded</code></td>
+<td>snmp-exporter (virtualDiskTable)</td>
+<td>critical, warning</td>
+</tr>
+<tr>
 <td>NVMe SMART disappears (drive off the bus)</td>
 <td><code>SmartDeviceDisappeared</code></td>
 <td>smartctl-exporter, serial-aware</td>
@@ -4040,11 +4058,29 @@ Longhorn volume raised nothing. What watches what:</p>
   is 3 ok, 4 nonCriticalUpper, 5 criticalUpper, 6 nonRecoverableUpper,
   7 nonCriticalLower, 8 criticalLower, 9 nonRecoverableLower, 10 failed.
   Readings and thresholds are tenths of a degree C.</li>
-<li><strong>What the iDRAC exporter cannot see.</strong> Per-fan state (only the combined
-  cooling status and cooling redundancy are exported), virtual disk state, a
-  physical-disk predictive-failure flag (a predictive failure surfaces as
-  <code>physicalDiskComponentStatus</code> nonCritical) and the SEL are not in the SNMP
-  walk. Adding them means extending the exporter module's walk, not a rule.</li>
+<li><strong>Fan, disk and SEL enums.</strong> <code>coolingDeviceStatus</code> uses the same 10-value
+  enum as <code>temperatureProbeStatus</code>; 7 (nonCriticalLower) sits numerically
+  between criticalUpper and criticalLower, so a plain <code>&gt;= 5</code> is wrong: critical
+  is 5, 6, 8, 9, 10. <code>virtualDiskState</code> is 1 unknown, 2 online, 3 failed,
+  4 degraded; <code>virtualDiskComponentStatus</code> is the ObjectStatusEnum.
+  <code>physicalDiskSmartAlertIndication</code> is 0 no, 1 yes.</li>
+<li><strong>Virtual-disk alerts are inert on beast today.</strong> Its eight disks are
+  non-RAID (<code>physicalDiskState</code> 8, nonraid), the iDRAC's virtualDiskTable
+  returns No Such Object, and the exporter emits no <code>virtualDisk*</code> series. The
+  rules exist for the day a RAID virtual disk is created; do not read their
+  silence as "RAID is healthy".</li>
+<li><strong>The SEL is covered indirectly, not scraped.</strong> The Dell MIB has no
+  system-level event-log health object: <code>systemStateTable</code> has no log-status
+  column, and the only log scalar, <code>numEventLogEntries</code>, is a count. The
+  per-record <code>eventLogTable</code> carries free-text strings, which the exporter does
+  not walk. A critical SEL event normally moves a component or global rollup
+  (<code>DellIdracComponentCritical</code> / <code>NonCritical</code>), the per-sensor rules above, or
+  <code>DellIdracRedundancyLost</code>; read the SEL itself with <code>racadm getsel</code> on beast.
+  The exporter's <code>dell</code> module is an extended copy of the generator output
+  (the generator config is not in the repo); to add objects, regenerate the new
+  stock definitions with <code>snmp-generator</code> against the Dell <code>IDRAC-MIB-SMIv2</code> and
+  splice them into both <code>dell</code> and <code>dell_walk</code> in <code>resources/snmp.yaml</code>, then
+  bump the <code>home-ops/snmp-config-rev</code> stamp in the HelmRelease.</li>
 <li><strong>iDRAC is a backstop for the slot-4 card, not the detector.</strong> The card is
   passive, has no iDRAC inventory entry, and the exporter walks no SEL or
   PCIe-device table. Whether a fatal PCIe error moves any health rollup is

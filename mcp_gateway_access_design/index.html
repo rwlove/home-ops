@@ -2187,6 +2187,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Enforced deny ahead of stage 4">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#verification-mcp-conformance-check-f" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Verification: mcp-conformance Check F
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -3204,6 +3221,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Enforced deny ahead of stage 4">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#verification-mcp-conformance-check-f" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Verification: mcp-conformance Check F
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -3486,7 +3520,8 @@ header its route sets. It denies nothing yet. See
 <a href="#call-time-authorization-stage-3">Call-time authorization (stage 3)</a>.</p>
 <p><strong>2026-12-20: one tool denied for real, ahead of stage 4.</strong> <code>esphome_set_secret</code>
 gets a 403 on every consumer route. That's one enforced policy with one exact
-rule, next to the dry-run ones. See
+rule, next to the dry-run ones. mcp-conformance Check F proves the 403 on
+every route, every run. See
 <a href="#enforced-deny-ahead-of-stage-4">Enforced deny ahead of stage 4</a>.</p>
 </blockquote>
 <p>Owner: home-ops
@@ -4021,9 +4056,12 @@ counter.</p>
 <p>Some tools no consumer should ever call, whatever the soak shows. Those are
 denied now, enforced, instead of waiting for the whole policy to flip.</p>
 <ul>
-<li><strong>List:</strong> <code>tools/mcp-tool-authz-enforced-deny.yaml</code> (a <code>tool</code> and a
-  <code>reason</code> per entry). Today it holds one tool, <code>esphome_set_secret</code>, the
-  ESPHome Device Builder's only secrets-writing tool.</li>
+<li><strong>List:</strong> <code>tools/mcp-tool-authz-enforced-deny.yaml</code>. Each entry has a
+  <code>tool</code>, a <code>reason</code> and <code>empty_args_rejected</code>: where the backend refuses a
+  call with arguments <code>{}</code> before the tool acts, because Check F sends exactly
+  that call every run (see below). Today it holds one tool,
+  <code>esphome_set_secret</code>, the ESPHome Device Builder's only secrets-writing
+  tool.</li>
 <li><strong>Output:</strong> the generator renders the list into
   <code>authorizationpolicy-tool-authz-enforced.yaml</code>: one AuthorizationPolicy,
   <code>mcp-tool-authz-enforced-deny</code>, with no <code>istio.io/dry-run</code> annotation.
@@ -4038,10 +4076,17 @@ denied now, enforced, instead of waiting for the whole policy to flip.</p>
 <li>A tool owned by the unprefixed registration. After a prefix rename, the
     name would otherwise fall to the wrong server and the rule would match
     nothing.</li>
-<li>A wildcard in a tool name, a missing reason, or a duplicate entry.</li>
+<li>A wildcard in a tool name, a missing reason or <code>empty_args_rejected</code>,
+    or a duplicate entry.</li>
 <li>The output file missing from the mcp-gateway kustomization, which would
     leave the policy unapplied.</li>
-<li><code>--check</code> covers both files.</li>
+<li>The conformance mirror (below) missing from the mcp-conformance
+    ConfigMap.</li>
+<li><code>--check</code> covers all three generated files.</li>
+<li><strong>Conformance mirror:</strong> the generator also writes
+  <code>mcp-conformance/app/resources/enforced-deny.json</code>, the same list resolved
+  to tool, server and upstream name, and the mcp-conformance ConfigMap ships
+  it. Check F reads it, so nothing in the probe names <code>set_secret</code>.</li>
 <li><strong>Same mechanism as stage 3.</strong> The rule keys on the router-set headers that
   Check E's negative controls already prove are overwritten before RBAC. The
   live filter order (<code>envoy.filters.http.ext_proc</code> before
@@ -4078,7 +4123,54 @@ denied now, enforced, instead of waiting for the whole policy to flip.</p>
 <code>envoy_http_rbac</code> with <code>authz_enforce_result="denied"</code> on
 <code>job="mcp-system/mcp-gateway-istio"</code>, and the
 <code>ns[mcp-system]-policy[mcp-tool-authz-enforced-deny]-rule[0]</code> key under
-<code>rules</code> in the RBAC filter's <code>config_dump</code>.</p>
+<code>rules</code> in the RBAC filter's <code>config_dump</code>. Check F's own calls count there:
+one deny per consumer route per run, so 12 an hour with three routes. A
+higher rate means someone else is calling a denied tool.</p>
+<h4 id="verification-mcp-conformance-check-f">Verification: mcp-conformance Check F<a class="headerlink" href="#verification-mcp-conformance-check-f" title="Permanent link">&para;</a></h4>
+<p>Every 15 minutes, for each tool in the mirror, on each consumer route whose
+session opened in Check A, the probe sends <code>tools/call</code> with arguments <code>{}</code>:</p>
+<ul>
+<li><strong>403 <code>RBAC: access denied</code>:</strong> the deny holds. It also proves the tool is
+  still in its backend's catalog. No <code>tools/list</code> can show that, because no
+  virtual server lists a denied tool, and <code>discover_tools</code> is filtered by
+  virtual server too. The router answers a name it can't resolve itself
+  (<code>MCP error -32602: Tool not found</code>, HTTP 200) before the RBAC filter runs,
+  so only a tool the router found can get the 403.</li>
+<li><strong>"Tool not found" while the backend still serves other tools:</strong> finding,
+  <em>enforced-deny tool is gone from its backend</em>. An upstream rename leaves
+  the new name undenied and unlisted, but callable by name. If the whole
+  backend is gone, Check A reports it and Check F stays quiet.</li>
+<li><strong>Anything else</strong> (a 200, the backend's own error, a 5xx): finding,
+  <em>enforced deny not effective</em>. The policy is missing or detached, or the
+  router no longer sets the values the rule matches. The probe's <code>{}</code> is
+  refused by the backend before the tool acts, so the probe changes nothing
+  even then.</li>
+</ul>
+<p>A failure is confirmed once on a fresh session before it counts. It's not
+held by the previous-run gate. A missing or malformed mirror is a finding
+too, so the check can't switch itself off quietly. The calls carry
+<code>User-Agent: mcp-conformance-probe</code>, so the stage 3 soak query drops their
+shadow denies.</p>
+<p>How Check F was proven before merge (2026-12-20), against the same local
+replica with the production images:</p>
+<ul>
+<li>The probe's own Check F code, pointed at the replica, got 403 on the
+  kagent, laptop and Open WebUI routes, with no finding.</li>
+<li>With the enforced policy removed (dry-run policies only), every route
+  reported <em>enforced deny not effective</em>. The backend answered
+  <code>invalid_args: Missing required argument: name</code>, and the writable test
+  instance's <code>secrets.yaml</code> hash didn't change.</li>
+<li>With the list naming a tool the backend doesn't have (a stand-in for an
+  upstream rename), every route got "Tool not found" from the router, and
+  the probe reported the tool gone from its backend.</li>
+<li>The backend's refusal of <code>{}</code> is in its code: in esphome-device-builder
+  1.30.2, <code>ToolRegistry.call</code> runs <code>validate_args</code> before the handler, and
+  <code>set_secret</code> requires <code>name</code> and <code>value</code>. The production image is the same
+  build.</li>
+<li>A JSON-RPC batch (<code>[list_devices, set_secret]</code>, in either order) gets HTTP
+  400 <code>invalid request body</code> from the router. Batches never reach the RBAC
+  filter or a backend, so a batch can't carry a denied call past the rule.</li>
+</ul>
 <p>Rollback: revert the PR, or remove the entry and regenerate. That deletes
 the policy. It's an xDS push with no restart.</p>
 <h3 id="stage-4-what-flips">Stage 4: what flips<a class="headerlink" href="#stage-4-what-flips" title="Permanent link">&para;</a></h3>

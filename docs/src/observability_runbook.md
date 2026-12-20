@@ -476,7 +476,7 @@ retried and recover on their own).
 
 Those only see Loki's own request path. A broken shipping hop upstream
 of Loki is silent to them: a scheme-less Vector sink address dropped
-every pod log for 15+ days with no alert (#16134). Three rules in
+every pod log for 15+ days with no alert (#16134). Four rules in
 `kube-prometheus-stack/app/prometheusrule-vector-log-ingestion.yaml`
 (unit-tested by the sibling `.test.yaml`) cover the pipeline:
 
@@ -485,6 +485,7 @@ every pod log for 15+ days with no alert (#16134). Three rules in
 | `VectorSinkErrors` | a vector-agent sink reports component errors for 10m | warning |
 | `VectorAgentSinkStalled` | one agent's `kubernetes` sink delivers <0.1 events/s for 15m (every agent normally ships >1.6/s; this catches both dropped sends and a blocked sink back-pressuring its source) | warning |
 | `LokiIngestStalled` | Loki receives <10 lines/s for 15m (normal floor ~266/s), or the metric is absent; the only view of the aggregator → Loki hop, which is not scraped | critical |
+| `MediacorrectorLogFilterNotDropping` | the mediacorrector Job has been active for 20m but the aggregator's `drop_mediacorrector` filter discarded nothing (`vector_component_discarded_events_total`, scraped from the aggregator's `:9598` by the `vector-aggregator` PodMonitor); its log lines may be reaching Loki. Inspect by count only. Routed to email | warning |
 
 If none of those are firing but Grafana shows no log data:
 

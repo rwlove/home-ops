@@ -24,6 +24,14 @@ spec:
     #
     # No `vector_component_errors_total` series exists until a component
     # first errors, so VectorSinkErrors evaluates empty when healthy.
+    #   - MediacorrectorLogFilterNotDropping: the aggregator's
+    #     `drop_mediacorrector` filter keeps that app's per-file log lines
+    #     out of Loki. A Vector `filter` reports each dropped event in
+    #     vector_component_discarded_events_total{intentional="true"}
+    #     (verified against the pinned image). While the Job runs, that
+    #     counter must climb; flat means the filter regressed (or the
+    #     aggregator is not scraped), and the lines may be in Loki.
+    #
     # Unit tests: prometheusrule-vector-log-ingestion.test.yaml.
     - name: vector-log-ingestion
       rules:
@@ -75,3 +83,24 @@ spec:
           for: 15m
           labels:
             severity: critical
+        - alert: MediacorrectorLogFilterNotDropping
+          annotations:
+            description: |-
+              The mediacorrector Job has been active for 20m but the
+              vector-aggregator `drop_mediacorrector` filter has discarded
+              nothing in that time. Either the filter regressed and that app's
+              log lines are reaching Loki (check Loki for the app label by
+              count only, never read the lines, and fix
+              vector/aggregator/resources/vector.yaml), or the aggregator
+              metrics are not being scraped (check the vector-aggregator
+              PodMonitor and the Prometheus target).
+            summary: Vector is not dropping mediacorrector logs while the Job runs
+          expr: |-
+            (
+              sum(increase(vector_component_discarded_events_total{job="observability/vector-aggregator", component_id="drop_mediacorrector"}[20m])) or vector(0)
+            ) == 0
+            and on()
+            max(kube_job_status_active{namespace="media", job_name=~"mediacorrector-.*"}) > 0
+          for: 20m
+          labels:
+            severity: warning

@@ -9,6 +9,12 @@ api:
 
 # Sources
 sources:
+  # Vector's own metrics, served on :9598 for Prometheus (PodMonitor
+  # vector-aggregator). MediacorrectorLogFilterNotDropping reads
+  # vector_component_discarded_events_total{component_id="drop_mediacorrector"}.
+  internal_metrics_source:
+    type: internal_metrics
+
   kubernetes_source:
     address: 0.0.0.0:6000
     type: vector
@@ -94,6 +100,11 @@ transforms:
 
 # Sinks
 sinks:
+  prometheus_metrics:
+    type: prometheus_exporter
+    address: 0.0.0.0:9598
+    inputs: ["internal_metrics_source"]
+
   loki_kubernetes:
     type: loki
     inputs:

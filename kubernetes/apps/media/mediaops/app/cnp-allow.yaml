@@ -1,0 +1,43 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumnetworkpolicy_v2.json
+# Selects by the instance label: in an app-template release with more than
+# one controller, app.kubernetes.io/name identifies the controller, while
+# instance is the release (every mediaops pod).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: mediaops-allow
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/instance: mediaops
+  # Additive — default-deny is what triggers the lockdown.
+  enableDefaultDeny:
+    egress: false
+    ingress: false
+  ingress:
+    # HTTPRoute on the internal envoy gateway → mediaops:8000. Pinned to the
+    # internal gateway: the external gateway's pods share the envoy label.
+    # Metrics and health (9090) are reached by Prometheus through the
+    # baseline allow-monitoring-scrape and by the kubelet from the host.
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: network
+            app.kubernetes.io/name: envoy
+            gateway.networking.k8s.io/gateway-name: internal
+      toPorts:
+        - ports:
+            - port: "8000"
+              protocol: TCP
+  egress:
+    # CNPG: postgres-videodupfinder in databases (Pattern B). The databases
+    # side is postgres-videodupfinder-consumers in
+    # databases/cloudnative-pg/app/cnp-allow-postgres-consumers.yaml.
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: databases
+            cnpg.io/cluster: postgres-videodupfinder
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP

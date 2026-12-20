@@ -1,0 +1,21 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ./cnp-allow.yaml
+  - ./cnp-deny.yaml
+  - ./helmrelease.yaml
+  - ./nfs-pvc.yaml
+  - ./prometheusrule.yaml
+configMapGenerator:
+  # Mounted as a directory (not subPath) so edits reach the pod without a
+  # restart; the app re-reads both files before each stage run.
+  - name: mediaops-config
+    files:
+      - ceilings.yaml=./resources/mediaops-config/ceilings.yaml
+      - tunables.yaml=./resources/mediaops-config/tunables.yaml
+generatorOptions:
+  disableNameSuffixHash: true
+  annotations:
+    kustomize.toolkit.fluxcd.io/substitute: disabled

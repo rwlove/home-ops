@@ -1,0 +1,119 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+# mediaops alerts that apply while every stage is off (design 10.4, rules 13
+# to 16). Stage, executor and encode rules arrive with their stages. Every
+# Mediaops* warning goes to email (route in kube-prometheus-stack's
+# alertmanagerconfig.yaml); criticals page. Rules that use absent() set
+# namespace themselves so the critical-inhibits-warning rule (equal on
+# alertname + namespace) pairs the two tiers. Tests:
+# prometheusrule.test.yaml (not applied; CI runs it).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: mediaops-rules
+spec:
+  groups:
+    - name: mediaops.availability
+      rules:
+        # Prometheus cannot scrape main. Every other mediaops rule is
+        # silent on a vanished series, so this is the backstop.
+        - alert: MediaopsScrapeDown
+          annotations:
+            summary: Prometheus cannot scrape mediaops
+            description: |
+              up{job="mediaops"} has been 0 for 15m, so no other mediaops
+              alert can fire. Check the pod first:
+              `kubectl -n media get pod mediaops-0` and its events, then the
+              metrics port (9090) and the mediaops CNPs.
+          expr: |-
+            up{job="mediaops"} == 0
+          for: 15m
+          labels:
+            severity: warning
+        # The target is up but the app's own series are gone: a build that
+        # stopped exporting, or a renamed metric.
+        - alert: MediaopsMetricsAbsent
+          annotations:
+            summary: mediaops is up but exports no stage metrics
+            description: |
+              The mediaops target is up, yet mediaops_stage_mode has been
+              absent for 15m. Every stage rule depends on it. Check the
+              running image's version against the one these rules were
+              written for, and `curl :9090/metrics` in the pod.
+          expr: |-
+            absent(mediaops_stage_mode{job="mediaops"})
+            and on() (up{job="mediaops"} == 1)
+          for: 15m
+          labels:
+            severity: warning
+            namespace: media
+        # Database unreachable from main, or main not running at all.
+        # Two tiers: email at 15m, page at 1h; the inhibit rule keeps the
+        # page from also mailing.
+        - alert: MediaopsDatabaseUnavailable
+          annotations:
+            summary: mediaops cannot reach its database (or is not running)
+            description: |
+              mediaops_db_up has been 0, or no mediaops target has been up,
+              for 15m. Check the CNPG cluster first
+              (`kubectl -n databases get cluster postgres-videodupfinder`),
+              then the mediaops pod and its init container (a failed
+              migrate keeps the pod from starting).
+          expr: |-
+            (max(mediaops_db_up{job="mediaops"}) == 0)
+            or on() absent(up{job="mediaops"} == 1)
+          for: 15m
+          labels:
+            severity: warning
+            namespace: media
+        - alert: MediaopsDatabaseUnavailable
+          annotations:
+            summary: mediaops has been without its database for an hour
+            description: |
+              mediaops_db_up has been 0, or no mediaops target has been up,
+              for 1h. Nothing mediaops plans or runs can proceed. Check the
+              CNPG cluster (`kubectl -n databases get cluster
+              postgres-videodupfinder`), then the mediaops pod and its
+              migrate init container.
+          expr: |-
+            (max(mediaops_db_up{job="mediaops"}) == 0)
+            or on() absent(up{job="mediaops"} == 1)
+          for: 1h
+          labels:
+            severity: critical
+            namespace: media
+    - name: mediaops.config
+      rules:
+        # The database is behind the build: a migration did not finish.
+        - alert: MediaopsMigrationBlocked
+          annotations:
+            summary: mediaops schema is older than the running build
+            description: |
+              mediaops_db_schema_version has been below
+              mediaops_db_expected_schema_version for 15m, so a migration
+              did not finish. Read the migrate init container's log (ids and
+              reason codes only), then roll the image back or fix forward;
+              migrations never run backwards.
+          expr: |-
+            mediaops_db_schema_version{job="mediaops"}
+            < mediaops_db_expected_schema_version{job="mediaops"}
+          for: 15m
+          labels:
+            severity: warning
+        # A stage's config input failed validation, so that stage is off.
+        - alert: MediaopsConfigInvalid
+          annotations:
+            summary: mediaops stage {{ $labels.stage }} has invalid config
+            description: |
+              mediaops_config_valid{stage="{{ $labels.stage }}"} has been 0
+              for 15m: one of its inputs (ceilings or tunables in Git, or
+              the roots file, delete list or organize rules in 1Password)
+              failed validation, so the stage is off and nothing ran on bad
+              config. The Info page names the fault by line number and
+              reason code; fix the file and the stage resumes at its UI mode
+              on the next load.
+          expr: |-
+            mediaops_config_valid{job="mediaops"} == 0
+          for: 15m
+          labels:
+            severity: warning

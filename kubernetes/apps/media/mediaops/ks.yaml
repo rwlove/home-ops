@@ -1,0 +1,53 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fluxcd-community/flux2-schemas/main/kustomization-kustomize-v1.json
+# wait: true is the missing-key guard: every required 1Password field is a
+# strict template reference, so a missing field fails its ExternalSecret,
+# this Kustomization never goes Ready, and the app below never applies.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: &app mediaops-secrets
+spec:
+  commonMetadata:
+    labels:
+      app.kubernetes.io/name: *app
+  targetNamespace: media
+  path: ./kubernetes/apps/media/mediaops/secrets
+  interval: 30m
+  timeout: 5m
+  wait: true
+  dependsOn:
+    - name: onepassword-connect
+      namespace: external-secrets
+  healthCheckExprs:
+    - apiVersion: external-secrets.io/v1
+      kind: ExternalSecret
+      current: status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fluxcd-community/flux2-schemas/main/kustomization-kustomize-v1.json
+# The database cluster (and the mediaops roles and schema on it) is the
+# videodupfinder Kustomization in databases; the name stays while that
+# cluster is kept.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: &app mediaops
+spec:
+  commonMetadata:
+    labels:
+      app.kubernetes.io/name: *app
+  targetNamespace: media
+  path: ./kubernetes/apps/media/mediaops/app
+  interval: 30m
+  timeout: 10m
+  wait: false
+  dependsOn:
+    - name: videodupfinder
+      namespace: databases
+    - name: mediaops-secrets
+      namespace: media
+  postBuild:
+    substituteFrom:
+      # PV hosts and exports only; no credentials.
+      - kind: Secret
+        name: mediaops-vars

@@ -1113,5 +1113,181 @@ class NamedPodsManifest(unittest.TestCase):
             self.assertEqual(rbac.count('verbs: ["get"]'), 2)
 
 
+# --------------------------------------------------------------------------
+# Check F -- the enforced deny. Responses below are the ones the prod broker
+# image (as the Envoy ext_proc router) and istio/proxyv2 1.32.2 returned in the
+# local replica on 2026-12-20.
+# --------------------------------------------------------------------------
+RBAC_403 = (None, None, 0.05, "http-error 403: RBAC: access denied")
+TOOL_NOT_FOUND = ({"jsonrpc": "2.0", "id": 3, "result": {
+    "content": [{"type": "text", "text": "MCP error -32602: Tool not found"}], "isError": True}}, {}, 0.05, None)
+BACKEND_REJECTS_EMPTY = ({"jsonrpc": "2.0", "id": 3, "result": {
+    "content": [{"type": "text", "text": "invalid_args: Missing required argument: name"}], "isError": True}},
+    {}, 0.2, None)
+CALL_OK = ({"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": "{}"}]}}, {}, 0.2, None)
+UNAVAILABLE_503 = (None, None, 0.1, "http-error 503: upstream connect error")
+DENY_ENTRY = {"tool": "esphome_set_secret", "server": "mcp-system/esphome-tools", "upstream": "set_secret"}
+F_PROFILES = PROFILES + [{"name": "open-webui", "path": "/openwebui/mcp", "virtualserver": "mcp-system/openwebui",
+                          "vs_header": None}]
+F_REGISTRATIONS = [{"registration": "esphome-tools", "prefix": "esphome_"},
+                   {"registration": "alpha-tools", "prefix": "alpha_"}]
+
+
+class DenyOutcome(unittest.TestCase):
+    def test_classification(self):
+        self.assertEqual(m.deny_outcome(False, "http-error 403: RBAC: access denied"), "denied")
+        self.assertEqual(m.deny_outcome(False, 'tool-reported error: {"text": "MCP error -32602: Tool not found"}'),
+                         "not-found")
+        # anything that got past the RBAC filter, including a backend refusal
+        for ok, err in ((True, None), (False, "http-error 403: Forbidden"), (False, "http-error 503: x"),
+                        (False, "tool-reported error: invalid_args: Missing required argument: name"),
+                        (False, "transport-error: timeout")):
+            self.assertEqual(m.deny_outcome(ok, err), "reached", err)
+
+
+class LoadEnforcedDeny(unittest.TestCase):
+    def write(self, text):
+        import tempfile
+        f = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        self.addCleanup(os.unlink, f.name)
+        f.write(text)
+        f.close()
+        return f.name
+
+    def test_valid(self):
+        entries, err = m.load_enforced_deny(self.write(json.dumps({"deny": [DENY_ENTRY]})))
+        self.assertEqual((entries, err), ([DENY_ENTRY], None))
+
+    def test_broken_files_are_errors_not_an_empty_list(self):
+        for text in ("", "{", json.dumps({"tools": []}), json.dumps({"deny": [{"tool": "x"}]})):
+            with self.subTest(text=text):
+                entries, err = m.load_enforced_deny(self.write(text))
+                self.assertIsNone(entries)
+                self.assertTrue(err)
+        entries, err = m.load_enforced_deny("/nonexistent/enforced-deny.json")
+        self.assertIsNone(entries)
+        self.assertIn("nonexistent", err)
+
+    def test_repo_mirror_loads(self):
+        path = os.path.join(os.path.dirname(__file__), "enforced-deny.json")
+        entries, err = m.load_enforced_deny(path)
+        self.assertIsNone(err)
+        self.assertEqual(entries, [DENY_ENTRY])
+
+
+class CheckF(unittest.TestCase):
+    def setUp(self):
+        for target in ("mcp_conformance.log", "mcp_conformance.close_session"):
+            p = mock.patch(target)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(m, "mcp_session", side_effect=lambda t, path, vs: ("sid-" + path, [], None))
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(m, "load_enforced_deny", return_value=([DENY_ENTRY], None))
+        self.load = p.start()
+        self.addCleanup(p.stop)
+
+    def run_f(self, responses, reachable=("kagent", "laptop", "open-webui"),
+              live=("esphome_list_devices", "alpha_read"), registrations=F_REGISTRATIONS):
+        """responses: {path: [_post return values, in call order]} for the tools/call."""
+        queues = {k: list(v) for k, v in responses.items()}
+        sent = []
+
+        def fake_post(url, headers, payload, timeout):
+            path = url.split(m.BROKER_HOST, 1)[1]
+            sent.append((path, payload["method"], payload["params"]["name"], payload["params"]["arguments"]))
+            return queues[path].pop(0)
+
+        sleep = mock.Mock()
+        with mock.patch.object(m, "_post", side_effect=fake_post):
+            f = m.check_f_enforced_deny("tok", F_PROFILES, set(reachable), set(live), registrations, sleep=sleep)
+        return f, sent, sleep
+
+    def test_denied_everywhere_passes_and_sends_empty_arguments(self):
+        f, sent, sleep = self.run_f({p["path"]: [RBAC_403] for p in F_PROFILES})
+        self.assertEqual(f, [])
+        self.assertEqual(sent, [(p["path"], "tools/call", "esphome_set_secret", {}) for p in F_PROFILES])
+        sleep.assert_not_called()
+
+    def test_route_closed_in_check_a_is_skipped(self):
+        f, sent, _ = self.run_f({"/kagent/mcp/stateful": [RBAC_403]}, reachable=("kagent",))
+        self.assertEqual(f, [])
+        self.assertEqual([s[0] for s in sent], ["/kagent/mcp/stateful"])
+
+    def test_call_reaching_the_backend_is_reported_for_that_route_only(self):
+        f, sent, sleep = self.run_f({"/kagent/mcp/stateful": [RBAC_403],
+                                     "/laptop/mcp/stateful": [BACKEND_REJECTS_EMPTY, BACKEND_REJECTS_EMPTY],
+                                     "/openwebui/mcp": [RBAC_403]})
+        self.assertEqual(len(f), 1)
+        self.assertIn("ENFORCED DENY NOT EFFECTIVE (esphome_set_secret)", f[0])
+        self.assertIn("on the route used by Claude Code on the laptop.", f[0])
+        self.assertNotIn("kagent agents", f[0])
+        self.assertIn("server mcp-system/esphome-tools, tool set_secret", f[0])
+        self.assertIn("Missing required argument: name", f[0])
+        sleep.assert_called_once_with(m.CONFIRM_DELAY_S)
+        self.assertEqual(len(sent), 4)  # the laptop call was confirmed once
+
+    def test_a_successful_call_is_not_effective_too(self):
+        f, _, _ = self.run_f({p["path"]: [CALL_OK, CALL_OK] for p in F_PROFILES})
+        self.assertEqual(len(f), 1)
+        self.assertIn("ENFORCED DENY NOT EFFECTIVE", f[0])
+        self.assertIn("the kagent agents, Claude Code on the laptop and Open WebUI chats", f[0])
+        self.assertIn("the call succeeded", f[0])
+
+    def test_transient_failure_confirmed_as_denied_is_not_reported(self):
+        f, sent, sleep = self.run_f({"/kagent/mcp/stateful": [UNAVAILABLE_503, RBAC_403],
+                                     "/laptop/mcp/stateful": [RBAC_403], "/openwebui/mcp": [RBAC_403]})
+        self.assertEqual(f, [])
+        sleep.assert_called_once()
+
+    def test_tool_gone_while_its_backend_serves_is_reported(self):
+        f, _, _ = self.run_f({p["path"]: [TOOL_NOT_FOUND, TOOL_NOT_FOUND] for p in F_PROFILES})
+        self.assertEqual(len(f), 1)
+        self.assertIn("ENFORCED-DENY TOOL IS GONE FROM ITS BACKEND (esphome_set_secret)", f[0])
+        self.assertIn("mcp-system/esphome-tools", f[0])
+
+    def test_tool_gone_with_its_whole_backend_is_left_to_check_a(self):
+        f, _, _ = self.run_f({p["path"]: [TOOL_NOT_FOUND, TOOL_NOT_FOUND] for p in F_PROFILES},
+                             live=("alpha_read",))
+        self.assertEqual(f, [])
+
+    def test_backend_serving_uses_the_longest_prefix(self):
+        entry = {"tool": "beta_drop", "server": "mcp-system/beta-tools", "upstream": "drop"}
+        regs = [{"registration": "beta-tools", "prefix": "beta_"}, {"registration": "betarw-tools", "prefix": "beta_rw_"}]
+        self.assertFalse(m.backend_serving(entry, {"beta_rw_get"}, regs))
+        self.assertTrue(m.backend_serving(entry, {"beta_rw_get", "beta_list"}, regs))
+        self.assertTrue(m.backend_serving(entry, {"beta_rw_get"}, None))  # no registry: plain prefix match
+
+    def test_unreadable_list_is_a_finding(self):
+        self.load.return_value = (None, "/app/enforced-deny.json: FileNotFoundError")
+        f, sent, _ = self.run_f({})
+        self.assertEqual(len(f), 1)
+        self.assertIn("CAN'T READ THE ENFORCED-DENY LIST", f[0])
+        self.assertEqual(sent, [])
+
+    def test_empty_list_checks_nothing(self):
+        self.load.return_value = ([], None)
+        f, sent, _ = self.run_f({})
+        self.assertEqual((f, sent), ([], []))
+
+
+class EnforcedDenyManifest(unittest.TestCase):
+    def test_no_denied_tool_is_ever_called_with_real_arguments(self):
+        """Check B canaries and Check E controls are called with real arguments;
+        a denied tool may only ever be sent the {} Check F sends."""
+        manifest = load_manifest()
+        entries, err = m.load_enforced_deny(os.path.join(os.path.dirname(__file__), "enforced-deny.json"))
+        self.assertIsNone(err)
+        called = {b["canary"]["tool"] for b in manifest["backends"] if b.get("canary")}
+        called |= {c["tool"] for c in manifest["authz_negative_controls"]}
+        for e in entries:
+            self.assertNotIn(e["tool"], called)
+
+    def test_mirror_ships_in_the_configmap(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "kustomization.yaml")) as f:
+            self.assertIn("- enforced-deny.json=./resources/enforced-deny.json", f.read())
+
+
 if __name__ == "__main__":
     unittest.main()

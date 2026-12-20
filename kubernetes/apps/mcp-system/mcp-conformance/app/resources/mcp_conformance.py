@@ -10,7 +10,7 @@ signature behind two real 2026-11-17 incidents, both invisible to CR status
 and only found by rolling to prod and watching a real call fail. This job
 automates that watch.
 
-Five check types:
+Six check types:
 
   Check A -- catalog scan (one tools/list per consumer profile). The prefix-presence sub-check (did a whole backend silently
     vanish from the served catalog -- the single-version
@@ -85,6 +85,24 @@ Five check types:
     from Tempo by the trace ID this probe chose (traceparent). A failing
     verdict is confirmed once; Tempo unreachable = skipped, logged, no mail.
     docs/src/mcp_gateway_access_design.md "Call-time authorization (stage 3)".
+
+  Check F -- the enforced deny (mcp-gateway/app/
+    authorizationpolicy-tool-authz-enforced.yaml, NOT dry-run). For every
+    tool in enforced-deny.json (generated from
+    tools/mcp-tool-authz-enforced-deny.yaml), on every consumer route whose
+    session opened in Check A: tools/call with arguments {} must get 403
+    "RBAC: access denied". Anything else means the deny no longer holds
+    ("enforced deny not effective"). Arguments {} are harmless if it does
+    not: the deny list records, per tool, where the backend refuses {}
+    before the tool acts. The same call also proves the tool is still in
+    its backend's catalog, which no tools/list can show (no virtual server
+    lists a denied tool): the router answers a name it can't resolve itself
+    ("Tool not found") before the RBAC filter runs, so only a resolved
+    tool can get the 403. "Tool not found" while the backend still serves
+    other tools means upstream renamed or removed it, and a renamed tool is
+    callable by anyone who knows the new name. A failure is confirmed once
+    on a fresh session; it is not held by the previous-run gate.
+    docs/src/mcp_gateway_access_design.md "Enforced deny ahead of stage 4".
 
 Backend pod health: every per-backend finding (Check A vanished, Check B
 failing) reads the backend's own pods -- MCPServerRegistration -> HTTPRoute
@@ -188,6 +206,7 @@ BROKER_HOST = os.environ["BROKER_HOST"]
 AUTH_TOKEN_URL = os.environ["AUTH_TOKEN_URL"]
 NOTIFY_URL = os.environ.get("NOTIFY_URL", "http://notify-mcp.mcp-system:8060/send")
 CANARY_FILE = os.environ.get("CANARY_FILE", "/app/canary-tools.yaml")
+DENY_FILE = os.environ.get("DENY_FILE", "/app/enforced-deny.json")
 AGENT_NAME = "mcp-platform"
 HTTP_TIMEOUT = 15
 INIT_TIMEOUT = 20
@@ -1680,6 +1699,141 @@ def check_e(token, profiles, manifest, live_names, declared):
 
 
 # --------------------------------------------------------------------------
+# Check F -- the enforced deny (mcp-gateway/app/
+# authorizationpolicy-tool-authz-enforced.yaml), driven by enforced-deny.json,
+# which tools/gen-mcp-tool-authz.py generates from
+# tools/mcp-tool-authz-enforced-deny.yaml.
+# --------------------------------------------------------------------------
+TOOL_NOT_FOUND = "Tool not found"  # the router's own answer for a name it can't resolve
+DENY_LOOK = ("tools/mcp-tool-authz-enforced-deny.yaml; "
+             "kubectl -n mcp-system get authorizationpolicy mcp-tool-authz-enforced-deny; "
+             "docs/src/mcp_gateway_access_design.md (Enforced deny ahead of stage 4)")
+
+
+def load_enforced_deny(path=None):
+    """(entries, error): entries are {tool, server, upstream} from the generated
+    mirror. A missing or malformed file is an error, never an empty list: a
+    probe that silently stopped checking is exactly what Check F prevents."""
+    path = path or DENY_FILE
+    try:
+        with open(path) as f:
+            doc = json.load(f)
+        entries = doc["deny"]
+        for e in entries:
+            if not all(isinstance(e.get(k), str) and e[k] for k in ("tool", "server", "upstream")):
+                raise ValueError("entry without tool/server/upstream: %r" % (e,))
+    except Exception as e:
+        return None, "%s: %r" % (path, e)
+    return entries, None
+
+
+def deny_outcome(ok, err):
+    """denied (403 RBAC) | not-found (the router could not resolve the name) |
+    reached (anything else: the request got past the RBAC filter)."""
+    if not ok and err and "http-error 403" in err and "RBAC" in err:
+        return "denied"
+    if not ok and err and TOOL_NOT_FOUND in err:
+        return "not-found"
+    return "reached"
+
+
+def call_denied_tool(token, profile, tool):
+    """tools/call(tool, {}) on a fresh session. (outcome, detail), or
+    (None, error) when the session would not open."""
+    session_id, _, err = mcp_session(token, profile["path"], sent_header(profile))
+    if not session_id:
+        close_session(token, profile["path"], sent_header(profile), session_id)
+        return None, err
+    ok, _, err = call_tool(token, profile["path"], sent_header(profile), session_id, tool, {})
+    close_session(token, profile["path"], sent_header(profile), session_id)
+    return deny_outcome(ok, err), err or "the call succeeded"
+
+
+def backend_serving(entry, live_names, registrations):
+    """Does the denied tool's backend serve any tool in a probed catalog? The
+    prefix is the tool minus its upstream name; with the registry, a live name
+    counts only if this is its longest matching prefix (beta_rw_ vs beta_)."""
+    prefix = entry["tool"][:len(entry["tool"]) - len(entry["upstream"])]
+    if registrations:
+        prefixes = [r["prefix"] for r in registrations]
+        return any(owning_prefix(n, prefixes) == prefix for n in live_names)
+    return any(n.startswith(prefix) for n in live_names)
+
+
+def check_f_enforced_deny(token, profiles, reachable, live_names, registrations, path=None, sleep=time.sleep):
+    """Check F: every enforced-denied tool gets 403 on every consumer route that
+    opened in Check A (`reachable`: profile names), and is still in its
+    backend's catalog. Returns findings."""
+    entries, err = load_enforced_deny(path)
+    if err:
+        return ["MCP PROBE CAN'T READ THE ENFORCED-DENY LIST\n"
+                "  What's wrong: Check F, which proves the gateway still refuses every enforced-denied tool, "
+                "did not run.\n"
+                "  Likely cause: enforced-deny.json is missing from the mcp-conformance-scripts ConfigMap, or "
+                "malformed (it is generated by tools/gen-mcp-tool-authz.py).\n"
+                "  Where to look: kubectl -n mcp-system get configmap mcp-conformance-scripts; %s\n"
+                "  Raw error: %s" % (DENY_LOOK, err)]
+    findings = []
+    for entry in entries:
+        tool = entry["tool"]
+        not_found, reached = [], []
+        for profile in profiles:
+            if profile["name"] not in reachable:
+                log("Check F [%s] %s skipped: the route did not open in Check A (reported there)"
+                    % (profile["name"], tool))
+                continue
+            outcome, detail = call_denied_tool(token, profile, tool)
+            if outcome != "denied":
+                log("Check F [%s] %s: %s (%s) -- confirming in %ds on a fresh session"
+                    % (profile["name"], tool, outcome or "no session", detail, CONFIRM_DELAY_S))
+                sleep(CONFIRM_DELAY_S)
+                outcome, detail = call_denied_tool(token, profile, tool)
+            if outcome is None:
+                log("Check F [%s] %s skipped: no session (%s)" % (profile["name"], tool, detail))
+            elif outcome == "denied":
+                log("Check F [%s] %-35s refused with 403 RBAC -- OK" % (profile["name"], tool))
+            elif outcome == "not-found":
+                not_found.append(profile["name"])
+            else:
+                reached.append((profile["name"], detail))
+        if reached:
+            log("Check F %s NOT DENIED via %s" % (tool, ", ".join(p for p, _ in reached)))
+            findings.append(
+                "ENFORCED DENY NOT EFFECTIVE (%s)\n"
+                "  What's wrong: every consumer must get 403 at the gateway for a tools/call to %s, but the call "
+                "got past the gateway's RBAC filter on the route used by %s. It was sent with empty arguments, which "
+                "the backend refuses before the tool acts (the evidence is in the deny list), so this probe "
+                "changed nothing; a caller with real arguments would not be stopped.\n"
+                "  Likely cause: the enforced AuthorizationPolicy is missing or no longer attached to the "
+                "gateway, or the router stopped setting the x-mcp-servername / x-mcp-toolname values it matches "
+                "(server %s, tool %s), e.g. after a broker upgrade.\n"
+                "  Where to look: %s\n"
+                "  Raw error: %s"
+                % (tool, tool, join_and([consumer_label(p) for p, _ in reached]), entry["server"],
+                   entry["upstream"], DENY_LOOK, "; ".join("%s: %s" % (p, d) for p, d in reached)))
+        if not_found:
+            if not backend_serving(entry, live_names, registrations):
+                log("Check F %s: 'Tool not found', and its backend serves no tool in any probed catalog "
+                    "(down? Check A reports it if a virtual server lists it) -- not reported" % tool)
+                continue
+            log("Check F %s: NOT IN THE CATALOG while its backend serves other tools (%s)"
+                % (tool, ", ".join(not_found)))
+            findings.append(
+                "ENFORCED-DENY TOOL IS GONE FROM ITS BACKEND (%s)\n"
+                "  What's wrong: the gateway answers 'Tool not found' for %s while the same backend (%s) still "
+                "serves its other tools. The enforced deny matches that exact name only. If an upgrade renamed "
+                "the tool, the new name is not denied, and no tools/list shows it (no virtual server lists it), "
+                "so anyone who knows the name can call it.\n"
+                "  Likely cause: the backend's latest version renamed or removed the tool.\n"
+                "  Where to look: the backend's tools (its release notes, or its own tools/list); add the new "
+                "name to tools/mcp-tool-authz-enforced-deny.yaml (with empty_args_rejected evidence) and run "
+                "tools/gen-mcp-tool-authz.py. %s\n"
+                "  Seen through: %s"
+                % (tool, tool, entry["server"], DENY_LOOK, join_and([consumer_label(p) for p in not_found])))
+    return findings
+
+
+# --------------------------------------------------------------------------
 # notify-mcp
 # --------------------------------------------------------------------------
 def notify_email(subject, body):
@@ -1780,6 +1934,8 @@ def main():
     findings += render_call_failures(call_failures)
     findings += check_c_kagent_discovery_staleness(vanished)
     findings += check_d_strict_client(token, profiles, backends)
+    findings += check_f_enforced_deny(token, profiles, set(tool_counts), live_names,
+                                      None if registry_err else registrations)
     findings += check_e(token, profiles, manifest, live_names, None if registry_err else declared)
 
     if findings:

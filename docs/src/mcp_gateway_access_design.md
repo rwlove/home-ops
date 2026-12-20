@@ -55,7 +55,8 @@ its hard constraints carry forward here unchanged.
 >
 > **2026-12-20: one tool denied for real, ahead of stage 4.** `esphome_set_secret`
 > gets a 403 on every consumer route. That's one enforced policy with one exact
-> rule, next to the dry-run ones. See
+> rule, next to the dry-run ones. mcp-conformance Check F proves the 403 on
+> every route, every run. See
 > [Enforced deny ahead of stage 4](#enforced-deny-ahead-of-stage-4).
 
 Owner: home-ops
@@ -548,9 +549,12 @@ counter.
 Some tools no consumer should ever call, whatever the soak shows. Those are
 denied now, enforced, instead of waiting for the whole policy to flip.
 
-- **List:** `tools/mcp-tool-authz-enforced-deny.yaml` (a `tool` and a
-  `reason` per entry). Today it holds one tool, `esphome_set_secret`, the
-  ESPHome Device Builder's only secrets-writing tool.
+- **List:** `tools/mcp-tool-authz-enforced-deny.yaml`. Each entry has a
+  `tool`, a `reason` and `empty_args_rejected`: where the backend refuses a
+  call with arguments `{}` before the tool acts, because Check F sends exactly
+  that call every run (see below). Today it holds one tool,
+  `esphome_set_secret`, the ESPHome Device Builder's only secrets-writing
+  tool.
 - **Output:** the generator renders the list into
   `authorizationpolicy-tool-authz-enforced.yaml`: one AuthorizationPolicy,
   `mcp-tool-authz-enforced-deny`, with no `istio.io/dry-run` annotation.
@@ -565,10 +569,17 @@ denied now, enforced, instead of waiting for the whole policy to flip.
   - A tool owned by the unprefixed registration. After a prefix rename, the
     name would otherwise fall to the wrong server and the rule would match
     nothing.
-  - A wildcard in a tool name, a missing reason, or a duplicate entry.
+  - A wildcard in a tool name, a missing reason or `empty_args_rejected`,
+    or a duplicate entry.
   - The output file missing from the mcp-gateway kustomization, which would
     leave the policy unapplied.
-  - `--check` covers both files.
+  - The conformance mirror (below) missing from the mcp-conformance
+    ConfigMap.
+  - `--check` covers all three generated files.
+- **Conformance mirror:** the generator also writes
+  `mcp-conformance/app/resources/enforced-deny.json`, the same list resolved
+  to tool, server and upstream name, and the mcp-conformance ConfigMap ships
+  it. Check F reads it, so nothing in the probe names `set_secret`.
 - **Same mechanism as stage 3.** The rule keys on the router-set headers that
   Check E's negative controls already prove are overwritten before RBAC. The
   live filter order (`envoy.filters.http.ext_proc` before
@@ -605,7 +616,56 @@ After merge: a `tools/call` of `esphome_set_secret` through
 `envoy_http_rbac` with `authz_enforce_result="denied"` on
 `job="mcp-system/mcp-gateway-istio"`, and the
 `ns[mcp-system]-policy[mcp-tool-authz-enforced-deny]-rule[0]` key under
-`rules` in the RBAC filter's `config_dump`.
+`rules` in the RBAC filter's `config_dump`. Check F's own calls count there:
+one deny per consumer route per run, so 12 an hour with three routes. A
+higher rate means someone else is calling a denied tool.
+
+#### Verification: mcp-conformance Check F
+
+Every 15 minutes, for each tool in the mirror, on each consumer route whose
+session opened in Check A, the probe sends `tools/call` with arguments `{}`:
+
+- **403 `RBAC: access denied`:** the deny holds. It also proves the tool is
+  still in its backend's catalog. No `tools/list` can show that, because no
+  virtual server lists a denied tool, and `discover_tools` is filtered by
+  virtual server too. The router answers a name it can't resolve itself
+  (`MCP error -32602: Tool not found`, HTTP 200) before the RBAC filter runs,
+  so only a tool the router found can get the 403.
+- **"Tool not found" while the backend still serves other tools:** finding,
+  *enforced-deny tool is gone from its backend*. An upstream rename leaves
+  the new name undenied and unlisted, but callable by name. If the whole
+  backend is gone, Check A reports it and Check F stays quiet.
+- **Anything else** (a 200, the backend's own error, a 5xx): finding,
+  *enforced deny not effective*. The policy is missing or detached, or the
+  router no longer sets the values the rule matches. The probe's `{}` is
+  refused by the backend before the tool acts, so the probe changes nothing
+  even then.
+
+A failure is confirmed once on a fresh session before it counts. It's not
+held by the previous-run gate. A missing or malformed mirror is a finding
+too, so the check can't switch itself off quietly. The calls carry
+`User-Agent: mcp-conformance-probe`, so the stage 3 soak query drops their
+shadow denies.
+
+How Check F was proven before merge (2026-12-20), against the same local
+replica with the production images:
+
+- The probe's own Check F code, pointed at the replica, got 403 on the
+  kagent, laptop and Open WebUI routes, with no finding.
+- With the enforced policy removed (dry-run policies only), every route
+  reported *enforced deny not effective*. The backend answered
+  `invalid_args: Missing required argument: name`, and the writable test
+  instance's `secrets.yaml` hash didn't change.
+- With the list naming a tool the backend doesn't have (a stand-in for an
+  upstream rename), every route got "Tool not found" from the router, and
+  the probe reported the tool gone from its backend.
+- The backend's refusal of `{}` is in its code: in esphome-device-builder
+  1.30.2, `ToolRegistry.call` runs `validate_args` before the handler, and
+  `set_secret` requires `name` and `value`. The production image is the same
+  build.
+- A JSON-RPC batch (`[list_devices, set_secret]`, in either order) gets HTTP
+  400 `invalid request body` from the router. Batches never reach the RBAC
+  filter or a backend, so a batch can't carry a denied call past the rule.
 
 Rollback: revert the PR, or remove the entry and regenerate. That deletes
 the policy. It's an xDS push with no restart.

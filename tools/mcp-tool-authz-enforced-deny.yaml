@@ -8,6 +8,13 @@
 # Keep this list short. Each entry is a tool no consumer may ever call through
 # the gateway. The generator refuses an entry that is in any virtual server,
 # because a deny must never take a tool away from a consumer that lists it.
+#
+# mcp-conformance Check F calls every listed tool with arguments {} through
+# every consumer route, every run, and requires 403 (it reads the generated
+# mirror, mcp-conformance/app/resources/enforced-deny.json). If the deny ever
+# stops matching, that call reaches the backend, so each entry records in
+# `empty_args_rejected` where the backend refuses {} before the tool acts.
+# Re-check it when the backend's version changes.
 # Design: docs/src/mcp_gateway_access_design.md ("Enforced deny ahead of stage 4").
 deny:
   - tool: esphome_set_secret
@@ -15,3 +22,8 @@ deny:
       The only secrets-writing tool on the ESPHome Device Builder's MCP server.
       No virtual server lists it; the deny holds even for a caller that knows
       the name.
+    empty_args_rejected: >-
+      esphome-device-builder 1.30.2: ToolRegistry.call (esphome_device_builder/mcp/tools.py)
+      runs validate_args before the handler, and set_secret declares name and value
+      required (api/mcp/tools.py), so {} returns "invalid_args: Missing required
+      argument: name" and config/set_secret is never reached.

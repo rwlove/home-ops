@@ -6,6 +6,7 @@ real backend names) and runs the generator against it.
 Run: tools/test-gen-mcp-tool-authz.py
 """
 
+import json
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,9 @@ OUT = "kubernetes/apps/mcp-system/mcp-gateway/app/authorizationpolicy-tool-authz
 ENF_OUT = "kubernetes/apps/mcp-system/mcp-gateway/app/authorizationpolicy-tool-authz-enforced.yaml"
 DENY_FILE = "tools/mcp-tool-authz-enforced-deny.yaml"
 KUST = "apps/mcp-system/mcp-gateway/app/kustomization.yaml"
+MIRROR = "kubernetes/apps/mcp-system/mcp-conformance/app/resources/enforced-deny.json"
+CONF_KUST = "apps/mcp-system/mcp-conformance/app/kustomization.yaml"
+EVIDENCE = "the backend rejects {} before acting (test)"
 
 
 def reg(name, prefix=None):
@@ -57,7 +61,13 @@ def base_tree():
             route("mcp-gateway-one", [("X-Mcp-Virtualserver", "mcp-system/one"), ("X-Mcp-Consumer", "one")])],
         "apps/mcp-system/mcp-gateway/app/httproute-two.yaml": [
             route("mcp-gateway-two", [("X-Mcp-Virtualserver", "mcp-system/two"), ("X-Mcp-Consumer", "two")])],
+        CONF_KUST: [conformance_kust()],
     }
+
+
+def conformance_kust(files=("probe.py=./resources/probe.py", "enforced-deny.json=./resources/enforced-deny.json")):
+    return {"apiVersion": "kustomize.config.k8s.io/v1beta1", "kind": "Kustomization",
+            "configMapGenerator": [{"name": "mcp-conformance-scripts", "files": list(files)}]}
 
 
 def kust(*resources):
@@ -73,7 +83,7 @@ def enforced_tree():
 
 
 def deny(*entries):
-    return {"deny": [{"tool": t, "reason": "test"} for t in entries]}
+    return {"deny": [{"tool": t, "reason": "test", "empty_args_rejected": EVIDENCE} for t in entries]}
 
 
 class GenTest(unittest.TestCase):
@@ -339,8 +349,11 @@ class EnforcedDenyTest(GenTest):
 
     def test_bad_entries_fail(self):
         cases = {
-            "wildcard": ({"deny": [{"tool": "alpha_*", "reason": "x"}]}, "wildcard"),
+            "wildcard": ({"deny": [{"tool": "alpha_*", "reason": "x", "empty_args_rejected": EVIDENCE}]}, "wildcard"),
             "no reason": ({"deny": [{"tool": "alpha_write"}]}, "needs a `reason`"),
+            "no evidence": ({"deny": [{"tool": "alpha_write", "reason": "x"}]}, "needs `empty_args_rejected`"),
+            "blank evidence": ({"deny": [{"tool": "alpha_write", "reason": "x", "empty_args_rejected": " "}]},
+                               "needs `empty_args_rejected`"),
             "duplicate": (deny("alpha_write", "alpha_write"), "listed twice"),
             "not a list": ({"deny": "alpha_write"}, "top-level `deny:` list"),
             "exactly a prefix": (deny("alpha_"), "exactly the prefix"),
@@ -380,6 +393,60 @@ class EnforcedDenyTest(GenTest):
         subprocess.run([sys.executable, str(SCRIPT), "--root", str(root)], check=True, capture_output=True)
         self.assertFalse((root / ENF_OUT).exists())
         self.assertEqual(check().returncode, 0)
+
+    def mirror(self, tree, deny_list=None):
+        keep = []
+        res, _ = self.run_gen(tree, keep=keep, deny_list=deny_list)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return keep[0], json.loads((keep[0] / MIRROR).read_text())
+
+    def test_mirror_lists_each_tool_resolved(self):
+        """mcp-conformance Check F reads this: it must name the exact server and
+        upstream tool the enforced rule matches."""
+        _, doc = self.mirror(enforced_tree(), deny("alpha_write", "beta_rw_drop"))
+        self.assertEqual(doc["deny"], [
+            {"tool": "alpha_write", "server": "mcp-system/alpha-tools", "upstream": "write"},
+            {"tool": "beta_rw_drop", "server": "mcp-system/betarw-tools", "upstream": "drop"},
+        ])
+        self.assertIn("do not edit by hand", doc["_generated"])
+
+    def test_mirror_is_written_empty_without_a_deny_list(self):
+        # The ConfigMap always ships the key, so the file always exists.
+        _, doc = self.mirror(base_tree())
+        self.assertEqual(doc["deny"], [])
+
+    def test_mirror_must_ship_in_the_conformance_configmap(self):
+        cases = {
+            "entry missing": [conformance_kust(files=("probe.py=./resources/probe.py",))],
+            "wrong key": [conformance_kust(files=("deny.json=./resources/enforced-deny.json",))],
+        }
+        for name, docs in cases.items():
+            with self.subTest(case=name):
+                tree = enforced_tree()
+                tree[CONF_KUST] = docs
+                res, _ = self.run_gen(tree, deny_list=deny("alpha_write"))
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn("mcp-conformance would never see the enforced-deny list", res.stderr)
+        tree = enforced_tree()
+        del tree[CONF_KUST]
+        res, _ = self.run_gen(tree, deny_list=deny("alpha_write"))
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("does not exist", res.stderr)
+
+    def test_check_mode_covers_the_mirror(self):
+        root, doc = self.mirror(enforced_tree(), deny("alpha_write"))
+        doc["deny"][0]["upstream"] = "write_v2"  # a hand edit
+        (root / MIRROR).write_text(json.dumps(doc, indent=2) + "\n")
+        stale = subprocess.run([sys.executable, str(SCRIPT), "--root", str(root), "--check"],
+                               capture_output=True, text=True, check=False)
+        self.assertEqual(stale.returncode, 1)
+        self.assertIn("enforced-deny.json is stale", stale.stderr)
+
+    def test_repo_mirror_matches_the_enforced_list(self):
+        repo = SCRIPT.resolve().parent.parent
+        doc = json.loads((repo / MIRROR).read_text())
+        self.assertEqual(doc["deny"], [{"tool": "esphome_set_secret", "server": "mcp-system/esphome-tools",
+                                        "upstream": "set_secret"}])
 
     def test_repo_enforced_list_is_exact_and_listed_nowhere(self):
         """The real repo: the enforced policy denies exactly esphome set_secret

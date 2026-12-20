@@ -3336,7 +3336,14 @@ files as on brain; restore them per <code>etcd_snapshots.md</code>.</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span>create<span class="w"> </span>job<span class="w"> </span>--from<span class="o">=</span>cronjob/garage-replica<span class="w"> </span>garage-replica-manual-<span class="k">$(</span>date<span class="w"> </span>+%s<span class="k">)</span>
 </span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span>logs<span class="w"> </span>-f<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>garage-replica
 </span></code></pre></div>
-<p>Each source prints <code>ok</code>, <code>FAILED</code> or <code>REFUSED</code>. A <code>REFUSED</code> bucket was
+<p>Progress prints every 10 minutes. Each source prints <code>ok</code>, <code>FAILED</code> or
+<code>REFUSED</code>.</p>
+<p>The copy is bound by per-file latency, not bandwidth: Garage holds ~187k
+objects, mostly KB-sized WAL files. While beast's RAID6 runs its monthly
+<code>check</code> scrub (<code>cat /proc/mdstat</code> on beast), each small synced write takes
+seconds, and a run can crawl to well under one file per second. That's
+expected; don't throttle the scrub. The next run after it finishes catches
+up, since rclone resumes where the last run stopped. A <code>REFUSED</code> bucket was
 emptied in Garage: if that was intended (an app was decommissioned),
 remove <code>current/&lt;bucket&gt;</code> on beast by hand.</p>
 <h2 id="gotchas">Gotchas<a class="headerlink" href="#gotchas" title="Permanent link">&para;</a></h2>

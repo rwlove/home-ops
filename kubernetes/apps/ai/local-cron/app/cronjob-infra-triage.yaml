@@ -105,6 +105,11 @@ spec:
                 # condition claim ("MemoryPressure=true" on named nodes, ranges or
                 # "all nodes") is dropped when kube_node_status_condition shows
                 # that status never held on any named node in the window.
+                # An iDRAC fault claim is dropped when every status/redundancy
+                # rollup read 3 (ok/full) all window; a wrong "N years old"
+                # battery age is rewritten from the cited last-replace date; a
+                # finding about one UPS that is healthy on every signal is
+                # dropped.
                 # Any failure passes the body through.
                 - name: INFRA_VERIFY
                   value: "true"
@@ -146,7 +151,16 @@ spec:
                     with any age you state. upsAdvTestDiagnosticsResults 1 =
                     passed, 2 = failed. upsAdvTestDiagnosticSchedule 8 =
                     biweeklySinceLastTest, so a test up to ~14 days old is on
-                    schedule, not overdue. Power: for each rack UPS, the battery-replace flag, last
+                    schedule, not overdue. Battery age is today minus the
+                    upsBasicBatteryLastReplaceDate LABEL (MM/DD/YYYY), never the
+                    recommended replace date. iDRAC metric semantics (public
+                    IDRAC-MIB): every *Status / *StatusCombined value is
+                    ObjectStatusEnum, 3 = ok, 4 = nonCritical, 5 = critical,
+                    6 = nonRecoverable (never cite 3 as a fault); the
+                    *StatusRedundancy values read 3 = full redundancy.
+                    powerSupplySensorState 1 = presence detected.
+                    powerSupplyOutputWatts and powerSupplyRatedInputWattage are
+                    tenths of a watt. Power: for each rack UPS, the battery-replace flag, last
                     self-test result and age, estimated runtime at current load
                     against a graceful-shutdown budget, load against the load
                     alerts, and any on-battery event in the last 24h (duration,

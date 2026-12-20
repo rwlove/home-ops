@@ -19,6 +19,14 @@ spec:
     #   bulk copy while its member disks sat 3-5% busy with queue ~0.3; 4
     #   of the 8 firing episodes in 30d were md0). The dm devices stacked
     #   on each array and the member disks stay covered.
+    # Plus one suppression: nothing fires on a host while any of its md
+    # arrays is in check/resync/recovering. beast's weekly raid-check
+    # (Sunday 01:00 ET) scrubs the 98 TB RAID6 for ~23h and drives all 9
+    # members past aqu-sq 10 on its own (2026-12-20: each member ~132 MB/s,
+    # zero workload IO on the array). node-exporter has no md-member label,
+    # so this is host-wide: for the scrub's duration the host's other
+    # disks lose this alert too. Drive failure stays covered by the SMART
+    # and drive-missing alerts, and md degradation by NodeRAIDDegraded.
     - name: node-exporter.node-disk-io
       rules:
         - alert: NodeDiskIOSaturation
@@ -28,7 +36,10 @@ spec:
               This symptom might indicate disk saturation.
             runbook_url: https://runbooks.prometheus-operator.dev/runbooks/node/nodediskiosaturation
             summary: Disk IO queue is high.
-          expr: rate(node_disk_io_time_weighted_seconds_total{device=~"(/dev/)?(mmcblk.p.+|nvme.+|rbd.+|sd.+|vd.+|xvd.+|dm-.+|dasd.+)",job="node-exporter",instance!~"security-storage.*"}[5m]) > 10
+          expr: |
+            rate(node_disk_io_time_weighted_seconds_total{device=~"(/dev/)?(mmcblk.p.+|nvme.+|rbd.+|sd.+|vd.+|xvd.+|dm-.+|dasd.+)",job="node-exporter",instance!~"security-storage.*"}[5m]) > 10
+            unless on (instance)
+            max by (instance) (node_md_state{job="node-exporter",state=~"check|resync|recovering"} == 1)
           for: 30m
           labels:
             severity: warning

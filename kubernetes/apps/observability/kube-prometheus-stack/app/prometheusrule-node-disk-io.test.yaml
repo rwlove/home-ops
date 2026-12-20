@@ -1,0 +1,129 @@
+---
+# promtool unit tests for NodeDiskIOSaturation in prometheusrule-node-disk-io.yaml.
+# Not a Kubernetes manifest: deliberately absent from kustomization.yaml, so
+# Flux never applies it. CI (tools/test-prometheusrules.sh) runs it
+# automatically; locally, from the repo root:
+# tools/test-prometheusrules.sh kubernetes
+#
+# Threshold under test: rate(io_time_weighted) > 10 for 30m. A counter rising
+# 12/s gives aqu-sq 12. The md-scrub suppression is host-wide: any md array on
+# the instance in check/resync/recovering mutes every disk on that instance.
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Saturated disk, no md activity: fires after 30m.
+  - name: saturated disk with md idle fires
+    interval: 1m
+    input_series:
+      - series: 'node_disk_io_time_weighted_seconds_total{job="node-exporter", instance="host-a:9100", device="sdi"}'
+        values: "0+720x90"
+      - series: 'node_md_state{job="node-exporter", instance="host-a:9100", device="md0", state="check"}'
+        values: "0x90"
+      - series: 'node_md_state{job="node-exporter", instance="host-a:9100", device="md0", state="active"}'
+        values: "1x90"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: NodeDiskIOSaturation
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: NodeDiskIOSaturation
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node-exporter
+              instance: host-a:9100
+              device: sdi
+            exp_annotations:
+              summary: Disk IO queue is high.
+              description: |
+                Disk IO queue (aqu-sq) is high on sdi at host-a:9100, has been above 10 for the last 30 minutes, is currently at 12.00.
+                This symptom might indicate disk saturation.
+              runbook_url: https://runbooks.prometheus-operator.dev/runbooks/node/nodediskiosaturation
+
+  # The 2026-12-20 case: weekly raid-check saturates the members. Silent.
+  - name: md check in progress suppresses member saturation
+    interval: 1m
+    input_series:
+      - series: 'node_disk_io_time_weighted_seconds_total{job="node-exporter", instance="host-a:9100", device="sdi"}'
+        values: "0+720x90"
+      - series: 'node_disk_io_time_weighted_seconds_total{job="node-exporter", instance="host-a:9100", device="sdj"}'
+        values: "0+720x90"
+      - series: 'node_md_state{job="node-exporter", instance="host-a:9100", device="md0", state="check"}'
+        values: "1x90"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: NodeDiskIOSaturation
+        exp_alerts: []
+
+  # resync and recovering (rebuild after a disk swap) also suppress.
+  - name: md resync and recovering suppress
+    interval: 1m
+    input_series:
+      - series: 'node_disk_io_time_weighted_seconds_total{job="node-exporter", instance="host-a:9100", device="sdi"}'
+        values: "0+720x90"
+      - series: 'node_md_state{job="node-exporter", instance="host-a:9100", device="md0", state="resync"}'
+        values: "1x90"
+      - series: 'node_disk_io_time_weighted_seconds_total{job="node-exporter", instance="host-b:9100", device="sdc"}'
+        values: "0+720x90"
+      - series: 'node_md_state{job="node-exporter", instance="host-b:9100", device="md1", state="recovering"}'
+        values: "1x90"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: NodeDiskIOSaturation
+        exp_alerts: []
+
+  # A scrub on one host does not mute another host.
+  - name: md check on another host does not suppress
+    interval: 1m
+    input_series:
+      - series: 'node_disk_io_time_weighted_seconds_total{job="node-exporter", instance="host-a:9100", device="nvme0n1"}'
+        values: "0+720x90"
+      - series: 'node_md_state{job="node-exporter", instance="host-b:9100", device="md0", state="check"}'
+        values: "1x90"
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: NodeDiskIOSaturation
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node-exporter
+              instance: host-a:9100
+              device: nvme0n1
+            exp_annotations:
+              summary: Disk IO queue is high.
+              description: |
+                Disk IO queue (aqu-sq) is high on nvme0n1 at host-a:9100, has been above 10 for the last 30 minutes, is currently at 12.00.
+                This symptom might indicate disk saturation.
+              runbook_url: https://runbooks.prometheus-operator.dev/runbooks/node/nodediskiosaturation
+
+  # The scrub ends while the disk is still saturated: the alert restarts its
+  # 30m `for` from the end of the scrub, not from the start of the IO.
+  - name: saturation after the check ends fires after a fresh 30m
+    interval: 1m
+    input_series:
+      - series: 'node_disk_io_time_weighted_seconds_total{job="node-exporter", instance="host-a:9100", device="sdi"}'
+        values: "0+720x120"
+      - series: 'node_md_state{job="node-exporter", instance="host-a:9100", device="md0", state="check"}'
+        values: "1x60 0x60"
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: NodeDiskIOSaturation
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: NodeDiskIOSaturation
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node-exporter
+              instance: host-a:9100
+              device: sdi
+            exp_annotations:
+              summary: Disk IO queue is high.
+              description: |
+                Disk IO queue (aqu-sq) is high on sdi at host-a:9100, has been above 10 for the last 30 minutes, is currently at 12.00.
+                This symptom might indicate disk saturation.
+              runbook_url: https://runbooks.prometheus-operator.dev/runbooks/node/nodediskiosaturation

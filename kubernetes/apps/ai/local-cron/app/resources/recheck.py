@@ -16,7 +16,8 @@ waiting:
      (`triage-recheck-<agent>`), so the history survives the stateless pod.
   4. The runner sleeps RECHECK_DELAY_SECONDS, then re-checks. With HA_VERIFY on,
      an item naming HA entities is answered from live HA state first
-     (ha_verify.recheck_verdict). An item that names
+     (ha_verify.recheck_verdict); with INFRA_VERIFY on, a UPS battery-due
+     item is answered from Prometheus (infra_verify.recheck_verdict). An item that names
      a Prometheus alert (`<namespace>/<AlertName>`, or an alert name anywhere in
      its description) is answered from live ALERTS (item_verdict), with
      instances Alertmanager silences or inhibits counted as acknowledged

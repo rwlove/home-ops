@@ -862,3 +862,31 @@ class AlertmanagerActive(unittest.TestCase):
     def test_bad_shape_raises(self):
         with self.assertRaises(ValueError):
             self._call({"error": "nope"})
+
+
+UPS_OVERDUE = ("PROBLEM:\n- Small 1500VA UPS battery replacement overdue (label "
+               "06/28/2025) — human-only: replace battery")
+
+
+class InfraRecheck(unittest.TestCase):
+    """A battery-due finding is re-checked from Prometheus, never re-asked:
+    the 2026-12-20 manual run lost the true UPS 1500 finding to a CLEARED."""
+
+    def _run(self, replies, **kw):
+        import test_infra_verify
+        series = test_infra_verify.dec20_series(**kw)
+        with mock.patch.object(triage_run.infra_verify, "_series",
+                               side_effect=lambda _u, e, _s: series(e)), \
+                mock.patch.object(triage_run.infra_verify.cilium_verify, "_query",
+                                  return_value=[]), \
+                mock.patch.dict(os.environ, {"INFRA_VERIFY": "true"}):
+            return run_main(replies, prom={"unused": []})
+
+    def test_overdue_battery_mailed_without_reask(self):
+        _, mail, calls, logs, _, _ = self._run([UPS_OVERDUE])
+        self.assertEqual(len(calls), 1)  # the agent is never re-asked
+        self.assertIn("1500VA UPS", mail.call_args[0][1])
+        self.assertTrue(any("answered from live UPS battery state" in m for m in logs), logs)
+
+    def test_off_when_infra_verify_is_off(self):
+        self.assertIsNone(triage_run._infra_verdict({"desc": UPS_OVERDUE}))

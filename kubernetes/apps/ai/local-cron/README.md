@@ -268,7 +268,11 @@ named alerts no longer depend on the model. A `PROBLEM:` bullet naming the same
 alert as a `RECHECK:` item is dropped, so the re-check alone decides it. With
 `HA_VERIFY=true`, an item naming HA entities is answered first from live HA
 state (`ha_verify.recheck_verdict`): still down, or unchanged since the sweep,
-is present; a recovered outage is cleared.
+is present; a recovered outage is cleared. With `INFRA_VERIFY=true`, a UPS
+battery-due item (overdue replace date, replace indicator 2, battery older than
+5 years) is answered from Prometheus (`infra_verify.recheck_verdict`): a replace
+date can't pass and un-pass in 15 minutes, and on 2026-12-20 the agent re-check
+answered CLEARED for the overdue UPS 1500 battery.
 
 Every `PROBLEM:` finding is re-checked too, not only `RECHECK:` items
 (2026-12-11: every mailed item must have been confirmed). The gated `PROBLEM:`

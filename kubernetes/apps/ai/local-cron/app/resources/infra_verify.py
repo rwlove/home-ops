@@ -203,6 +203,17 @@ prompt-steering) the claims are tested here.
    overdue date) is KEPT; so is every chunk when any of those series is
    missing.
 
+13. DETERMINISTIC RE-CHECK OF BATTERY-DUE FINDINGS (added 2026-12-20: a
+   manual run's UPS 1500 "battery 540 days past its replace date" finding was
+   re-asked after the 15-minute wait, the agent answered CLEARED, and nothing
+   was mailed). A replace date can't pass and un-pass in 15 minutes, so
+   recheck_verdict() answers such an item from Prometheus instead of the
+   agent: "present" when every UPS it names is due (recommended replace date
+   before today, replace indicator 2, or last replace more than
+   BATTERY_MAX_AGE_DAYS ago), "cleared" when none is, None (ask the agent)
+   when it names no known UPS, the claim is mixed, or any query fails.
+   triage_run calls it from run_recheck when INFRA_VERIFY is on.
+
 FAIL-SAFE DIRECTION: PROM_URL unset, Prometheus unreachable, an empty or
 unparseable result -> the body is returned UNCHANGED. A verify failure must
 never bury a real finding.
@@ -1232,6 +1243,55 @@ def _ups_healthy_fix(chunk, h):
             "online all %s, runtime ~%.0f min" % (
                 t, rec.strftime("%Y-%m-%d"), (today - tested).days, WINDOW,
                 h["runtime"][t]))
+
+
+# --- 13. deterministic re-check of battery-due findings ------------------------
+_BATTERY_ITEM = re.compile(r"(?i)batter|replac")
+_BATTERY_DUE = re.compile(
+    r"(?i)overdue|past[ \t]+(?:due|its|the|their)|expired|"
+    r"beyond[^.\n]{0,30}(?:life|interval)|"
+    r"replace(?:ment)?[ \t]+(?:is[ \t]+)?(?:needed|required|due)|"
+    r"needs?[ \t]+(?:a[ \t]+)?(?:new[ \t]+)?batter")
+
+
+def recheck_verdict(text, series=None, today=None):
+    """Deterministic re-check of one battery-due finding: "present", "cleared",
+    or None when Prometheus can't tell and the agent is asked instead."""
+    try:
+        text = text or ""
+        if not (_UPS.search(text) and _BATTERY_ITEM.search(text)
+                and _BATTERY_DUE.search(text)):
+            return None
+        prom_url = os.environ.get("PROM_URL", "").rstrip("/")
+        if series is None and not prom_url:
+            return None
+        import datetime
+        today = today or datetime.date.today()
+        dates = {l.get("target", ""): _parse_date(l.get(Q_REPLACE_DATE, ""))
+                 for l, _v in _series(prom_url, Q_REPLACE_DATE, series)}
+        replaced = {l.get("target", ""): _parse_date(l.get(Q_UPS_LAST_REPLACE, ""))
+                    for l, _v in _series(prom_url, Q_UPS_LAST_REPLACE, series)}
+        indicator = {l.get("target", ""): v
+                     for l, v in _series(prom_url, Q_UPS_INDICATOR, series)}
+        named = [t for t in sorted(dates) if _digits_in(t, text)]
+        if not named:
+            cited = {_parse_date(d.group(1)) for d in _DATE_TXT.finditer(text)} - {None}
+            named = [t for t in sorted(dates)
+                     if cited & {dates.get(t), replaced.get(t)} - {None}]
+        if not named or any(dates.get(t) is None or t not in indicator for t in named):
+            return None
+
+        def due(t):
+            r = replaced.get(t)
+            return (dates[t] < today or indicator[t] == 2
+                    or (r is not None and (today - r).days > BATTERY_MAX_AGE_DAYS))
+        if all(due(t) for t in named):
+            return "present"
+        if not any(due(t) for t in named):
+            return "cleared"
+        return None
+    except Exception:  # noqa: BLE001 -- unknown, let the agent answer
+        return None
 
 
 def verify(body, log=None, query=None, series=None, today=None):

@@ -595,6 +595,12 @@ def _ha_verdict(item, since):
     return ha_verify.recheck_verdict(item.get("text") or item["desc"], since)
 
 
+def _infra_verdict(item):
+    if os.environ.get("INFRA_VERIFY") != "true":
+        return None
+    return infra_verify.recheck_verdict(item.get("text") or item["desc"])
+
+
 def gate_recheck_items(items):
     """Drop RECHECK-origin items the cilium verifiers already disprove, before
     the wait. Without this, a claim the agent wrote under both tags lost its
@@ -684,12 +690,16 @@ def run_recheck(items, delay, per_call, since=None):
         verdicts, ask = {}, []
         query = _prom_query()
         live = _alertmanager_live()
-        n_ha = 0
+        n_ha = n_infra = 0
         for it in items:
             v = _ha_verdict(it, since)
             if v:
                 n_ha += 1
-            elif query:
+            else:
+                v = _infra_verdict(it)
+                if v:
+                    n_infra += 1
+            if not v and query:
                 try:
                     v = recheck.item_verdict(it, query, live)
                 except Exception as e:  # noqa: BLE001 -- fall back to the agent
@@ -700,9 +710,11 @@ def run_recheck(items, delay, per_call, since=None):
                 ask.append(it)
         if n_ha:
             log("recheck: %d item(s) answered from live HA state" % n_ha)
-        if len(verdicts) > n_ha:
+        if n_infra:
+            log("recheck: %d item(s) answered from live UPS battery state" % n_infra)
+        if len(verdicts) > n_ha + n_infra:
             log("recheck: %d item(s) answered from live alert state"
-                % (len(verdicts) - n_ha))
+                % (len(verdicts) - n_ha - n_infra))
         if ask:
             text, state, turn = a2a_client.call_agent_detail(
                 AGENT_URL, AGENT, recheck.recheck_prompt(ask, minutes),

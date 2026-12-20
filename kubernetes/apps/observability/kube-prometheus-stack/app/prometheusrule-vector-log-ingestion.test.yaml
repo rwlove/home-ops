@@ -1,6 +1,7 @@
 ---
 # promtool unit tests for prometheusrule-vector-log-ingestion.yaml
-# (VectorSinkErrors, VectorAgentSinkStalled, LokiIngestStalled). Not a
+# (VectorSinkErrors, VectorAgentSinkStalled, LokiIngestStalled,
+# MediacorrectorLogFilterNotDropping). Not a
 # Kubernetes manifest: deliberately absent from kustomization.yaml.
 #
 # Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
@@ -185,3 +186,65 @@ tests:
                 VectorSinkErrors / VectorAgentSinkStalled, the vector-aggregator
                 pod, and Loki itself (see observability_runbook.md, "Loki
                 ingestion stalled").
+
+  # Job active the whole time. Filter discarding (counter climbing): quiet.
+  # Counter flat from t=10m (filter regressed): the 20m increase reaches 0
+  # at t=30m, fires after `for: 20m`, i.e. by t=50m, and not at t=40m.
+  # Series entirely absent (aggregator not scraped) behaves the same.
+  - name: mediacorrector filter not dropping while job runs
+    interval: 1m
+    input_series:
+      - series: 'kube_job_status_active{namespace="media", job_name="mediacorrector-29999999"}'
+        values: "1+0x90"
+      - series: 'vector_component_discarded_events_total{job="observability/vector-aggregator", pod="vector-aggregator-a", component_id="drop_mediacorrector"}'
+        values: "0+30x10 300+0x80"
+      - series: 'vector_component_discarded_events_total{job="observability/vector-aggregator", pod="vector-aggregator-b", component_id="drop_mediacorrector"}'
+        values: "0+30x10 300+0x80"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: MediacorrectorLogFilterNotDropping
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: MediacorrectorLogFilterNotDropping
+        exp_alerts: []
+      - eval_time: 55m
+        alertname: MediacorrectorLogFilterNotDropping
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Vector is not dropping mediacorrector logs while the Job runs
+              description: |-
+                The mediacorrector Job has been active for 20m but the
+                vector-aggregator `drop_mediacorrector` filter has discarded
+                nothing in that time. Either the filter regressed and that app's
+                log lines are reaching Loki (check Loki for the app label by
+                count only, never read the lines, and fix
+                vector/aggregator/resources/vector.yaml), or the aggregator
+                metrics are not being scraped (check the vector-aggregator
+                PodMonitor and the Prometheus target).
+
+  # Healthy run: counter keeps climbing while the Job is active. Quiet.
+  - name: mediacorrector filter dropping while job runs is quiet
+    interval: 1m
+    input_series:
+      - series: 'kube_job_status_active{namespace="media", job_name="mediacorrector-29999999"}'
+        values: "1+0x90"
+      - series: 'vector_component_discarded_events_total{job="observability/vector-aggregator", pod="vector-aggregator-a", component_id="drop_mediacorrector"}'
+        values: "0+30x90"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: MediacorrectorLogFilterNotDropping
+        exp_alerts: []
+
+  # No Job running (the other 16h of the day): a flat or absent counter must
+  # not fire.
+  - name: no active job stays quiet
+    interval: 1m
+    input_series:
+      - series: 'kube_job_status_active{namespace="media", job_name="mediacorrector-29999999"}'
+        values: "0+0x90"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: MediacorrectorLogFilterNotDropping
+        exp_alerts: []

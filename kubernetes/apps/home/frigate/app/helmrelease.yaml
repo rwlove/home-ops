@@ -238,6 +238,26 @@ spec:
         globalMounts:
           - path: /media/frigate/recordings
 
+      # go2rtc's first -config file is /config/go2rtc_homekit.yml, a HomeKit
+      # persistence file; the feature is unused and the file is always empty.
+      # Least privilege: present it as /dev/null so nothing go2rtc writes to
+      # it persists across a restart.
+      #
+      # Deliberately NOT a read-only file (e.g. a ConfigMap subPath): the s6
+      # go2rtc run script truncates this file (`: > file`, under errexit) on
+      # every start, so a read-only mount makes the script fail with EROFS and
+      # go2rtc never starts. Writes to /dev/null succeed, so startup is
+      # unchanged. Frigate's own go2rtc config is rendered to /dev/shm and
+      # loaded second, so it is not affected.
+      go2rtc-homekit:
+        type: hostPath
+        hostPath: /dev/null
+        hostPathType: CharDevice
+        advancedMounts:
+          frigate:
+            app:
+              - path: /config/go2rtc_homekit.yml
+
       snapshot-script:
         type: configMap
         name: frigate-snapshot-script

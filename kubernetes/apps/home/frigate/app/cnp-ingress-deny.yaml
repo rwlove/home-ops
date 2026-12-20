@@ -1,0 +1,89 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumnetworkpolicy_v2.json
+#
+# Least privilege for Frigate's network surface: only the callers that use
+# go2rtc (1984 TCP+UDP), the Frigate API (5000, and the authenticated 8971)
+# and the RTSP restream (8554) may reach them from inside the `home`
+# namespace or from a node.
+#
+# The gap: the baseline `allow-intra-namespace` CNP admits every `home` pod to
+# every other `home` pod, and `allow-host-probes` admits node traffic on every
+# port, so these ports were reachable by pods and node processes that have no
+# reason to use them, and not only through the Authelia-gated route that
+# fronts them for people.
+#
+# Why ingressDeny: Cilium deny always wins over allow, so this overrides the
+# shared baselines without editing them (same pattern as
+# home/esphome/app/cnp-ingress-deny.yaml and
+# mcp-system/mcp-gateway/app/cnp-ingress-deny.yaml).
+#
+# Exempt `home` callers (found with a 30-minute Hubble watch on 2026-12-20,
+# cross-checked against the manifests in this repo):
+# - home-assistant (app.kubernetes.io/name=home-assistant): the Frigate
+#   integration polls :5000 and pulls streams from :8554 / :1984; also granted
+#   explicitly by `frigate-allow` in helmrelease.yaml.
+# - birdcam-youtube: its restreamer pulls rtsp://frigate.home:8554/birdcam.
+# Expressions in one selector are AND-ed, so a `home` source is denied only
+# when its app.kubernetes.io/name is in none of the admitted values. A pod
+# with no such label matches NotIn (Kubernetes label-selector semantics) and
+# is denied, which is the safe direction.
+#
+# Not affected:
+# - cross-namespace callers (envoy in `network` for :5000, Prometheus in
+#   `observability` for the metrics scrape): the `fromEndpoints` below only
+#   match `home` pods, so `frigate-allow` and the baselines still govern them;
+# - kubelet: every probe is disabled in helmrelease.yaml, so nothing needs
+#   `host` on these ports;
+# - Frigate's own calls to go2rtc (127.0.0.1:1984 inside the pod): loopback is
+#   not subject to policy;
+# - camera pulls on the security VLAN (secondary NIC, bypasses Cilium);
+# - the 8555 WebRTC media port, which carries no management surface.
+#
+# Not a default-deny trigger (ingressDeny only subtracts); additive to the
+# existing allows. Rollback: revert the PR that added this file (or delete the
+# CNP); Flux removes it and the baseline allows take effect again.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: frigate-ingress-deny
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: frigate
+  ingressDeny:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: home
+          matchExpressions:
+            - key: app.kubernetes.io/name
+              operator: NotIn
+              values:
+                - birdcam-youtube
+                - home-assistant
+      toPorts:
+        - ports:
+            - port: "1984"
+              protocol: TCP
+            - port: "1984"
+              protocol: UDP
+            - port: "5000"
+              protocol: TCP
+            - port: "8554"
+              protocol: TCP
+            - port: "8971"
+              protocol: TCP
+    - fromEntities:
+        - host
+        - remote-node
+      toPorts:
+        - ports:
+            - port: "1984"
+              protocol: TCP
+            - port: "1984"
+              protocol: UDP
+            - port: "5000"
+              protocol: TCP
+            - port: "8554"
+              protocol: TCP
+            - port: "8971"
+              protocol: TCP

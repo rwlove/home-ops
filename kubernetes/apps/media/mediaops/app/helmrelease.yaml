@@ -1,0 +1,330 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fluxcd-community/flux2-schemas/main/helmrelease-helm-v2.json
+# mediaops main controller (containers repo, mediaops/). Phase 2 of the
+# build: catalog scans, problem checks and the legacy-bin walk, all
+# read-only. Every root is mounted read-only and every ceiling is off, so
+# nothing here changes a file. The encoder CronJob is added with the encode
+# stage.
+#
+# Merge changes here outside 21:00-07:00 ET: a pod-template change restarts
+# main, and a daytime merge never splits a night between two versions.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: &app mediaops
+  labels:
+    # The schema only migrates forward (goose), so the parent patch sets
+    # upgrade retries to 0.
+    home-ops.io/forward-only-migrations: "true"
+spec:
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+
+  interval: 30m
+  values:
+    controllers:
+      mediaops:
+        type: statefulset
+        annotations:
+          # Restart on a credentials or roots change only. Not
+          # reloader.stakater.com/auto: a ConfigMap edit (a ceiling) must not
+          # restart the pod and cancel a scan; the app re-reads it instead.
+          secret.reloader.stakater.com/reload: mediaops-main
+
+        pod:
+          annotations:
+            # A library scan runs for hours and an eviction cancels it. This
+            # must sit on the pod: the descheduler ignores controller
+            # annotations.
+            descheduler.alpha.kubernetes.io/prefer-no-eviction: "true"
+          # Neither container calls the API server.
+          automountServiceAccountToken: false
+          # Long enough to reach the next journal point; the journal makes
+          # an interrupted action safe to resume.
+          terminationGracePeriodSeconds: 120
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1116
+            runAsGroup: 1001
+            # No fsGroup: the kubelet does not chown NFS volumes, so an
+            # fsGroup would only add an unwanted supplementary gid. The
+            # primary group 1001 is the media group.
+            seccompProfile:
+              type: RuntimeDefault
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      # The beast-hosted VM nodes: reads from the source
+                      # host take the 10G path and writes to the library
+                      # shares never cross a physical link.
+                      - key: topology.kubernetes.io/zone
+                        operator: In
+                        values:
+                          - zone-beast
+                      - key: nvidia.com/gpu.present
+                        operator: DoesNotExist
+                      # Set on exactly the nodes that will be on the
+                      # shares' rw client list (design Q33: two), so
+                      # placement does not move when the export posture
+                      # changes. See the app README.
+                      - key: home-ops.io/mediaops
+                        operator: In
+                        values:
+                          - "true"
+
+        initContainers:
+          migrate:
+            image: &image
+              repository: ghcr.io/rwlove/mediaops
+              tag: v0.2.0@sha256:6d6aeb29b1a7e5f89c8382b2b20779cb247e3ca488d3ec07bddbaa7e4c390b4a
+            args:
+              - migrate
+            env:
+              # The only place the owner role's credentials appear.
+              MEDIAOPS_DB_USER:
+                secretKeyRef:
+                  name: mediaops-main
+                  key: DB_OWNER_USER
+              MEDIAOPS_DB_PASSWORD:
+                secretKeyRef:
+                  name: mediaops-main
+                  key: DB_OWNER_PASSWORD
+              MEDIAOPS_DB_HOST: &dbHost
+                secretKeyRef:
+                  name: mediaops-main
+                  key: DB_HOST
+              MEDIAOPS_DB_NAME: &dbName
+                secretKeyRef:
+                  name: mediaops-main
+                  key: DB_NAME
+              # TLS without CA verification: the cluster CA Secret also holds
+              # the CA key, so it is not copied into media.
+              MEDIAOPS_DB_SSLMODE: &sslmode require
+              MEDIAOPS_ROOTS_FILE: &rootsFile /secrets/roots/roots.conf
+              MEDIAOPS_LOG_LEVEL: &logLevel info
+              # Migration 3 imports videodupfinder's catalog once, keeping
+              # file ids and carrying its bins as legacy entries. It refuses
+              # while a videodupfinder session is open; that app is removed
+              # in the same change. Later starts find migration 3 applied.
+              MEDIAOPS_IMPORT_SOURCE: videodupfinder
+              # videodupfinder's in-container mounts for the two library
+              # shares (its paths are made root-relative with them).
+              MEDIAOPS_IMPORT_HIGH_PREFIX: /mnt/scan
+              MEDIAOPS_IMPORT_LOW_PREFIX: /mnt/scan2
+            securityContext: &securityContext
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+            resources:
+              requests:
+                cpu: 50m
+                memory: 128Mi
+              limits:
+                memory: 512Mi
+
+        containers:
+          app:
+            image: *image
+            args:
+              - serve
+            env:
+              MEDIAOPS_DB_USER:
+                secretKeyRef:
+                  name: mediaops-main
+                  key: DB_MAIN_USER
+              MEDIAOPS_DB_PASSWORD:
+                secretKeyRef:
+                  name: mediaops-main
+                  key: DB_MAIN_PASSWORD
+              MEDIAOPS_DB_HOST: *dbHost
+              MEDIAOPS_DB_NAME: *dbName
+              MEDIAOPS_DB_SSLMODE: *sslmode
+              MEDIAOPS_ROOTS_FILE: *rootsFile
+              MEDIAOPS_CONFIG_DIR: /config
+              MEDIAOPS_DELETE_LIST_FILE: /secrets/delete-list/delete-list.conf
+              MEDIAOPS_ORGANIZE_RULES_FILE: /secrets/organize/organize-rules.conf
+              # The UI serves a request only when Remote-User is present and
+              # Remote-Groups (set by Authelia via the gateway) has this group.
+              MEDIAOPS_ADMIN_GROUP: lldap_admin
+              MEDIAOPS_LISTEN_ADDR: ":8000"
+              MEDIAOPS_METRICS_ADDR: ":9090"
+              # Ids only in container logs: names stay in the UI's
+              # operations log (Postgres, admin only).
+              MEDIAOPS_LOG_NAMES: "off"
+              MEDIAOPS_LOG_LEVEL: *logLevel
+              # The old app's bins, listed read-only and skipped by scans.
+              MEDIAOPS_LEGACY_BINS: |
+                high:.videodupfinder-bin
+                low:.videodupfinder-bin
+              HOME: /tmp
+              XDG_CACHE_HOME: /tmp/.cache
+            probes:
+              # Health is served on the metrics port: the UI port refuses
+              # host traffic (cnp-deny.yaml), and the kubelet probes from the
+              # host.
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: &metricsPort 9090
+                  periodSeconds: 5
+                  failureThreshold: 60
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /healthz
+                    port: *metricsPort
+                  periodSeconds: 30
+                  timeoutSeconds: 3
+                  failureThreshold: 3
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /readyz
+                    port: *metricsPort
+                  periodSeconds: 15
+                  timeoutSeconds: 3
+                  failureThreshold: 3
+            # Starting point copied from videodupfinder (Goldilocks there:
+            # a 4K scan OOMKilled it twice at 2Gi).
+            resources:
+              requests:
+                cpu: 500m
+                memory: 3Gi
+              limits:
+                memory: 6Gi
+            securityContext: *securityContext
+
+    service:
+      app:
+        controller: mediaops
+        ports:
+          http:
+            port: &httpPort 8000
+          metrics:
+            port: *metricsPort
+
+    serviceMonitor:
+      app:
+        serviceName: *app
+        endpoints:
+          - port: metrics
+            scheme: http
+            path: /metrics
+            interval: 1m
+            scrapeTimeout: 10s
+
+    route:
+      app:
+        annotations:
+          glance/name: "Mediaops"
+          glance/show: "true"
+          glance/id: "Media"
+        hostnames:
+          - "{{ .Release.Name }}.${SECRET_DOMAIN}"
+        # Gated by internal-default-extauth (Authelia); the host is in the
+        # admin-tier rule in auth/authelia/app/configmap.yaml.
+        parentRefs:
+          - name: internal
+            namespace: network
+            sectionName: https
+        rules:
+          - backendRefs:
+              - identifier: app
+                port: *httpPort
+
+    persistence:
+      config:
+        type: configMap
+        name: mediaops-config
+        advancedMounts:
+          mediaops:
+            app:
+              - path: /config
+                readOnly: true
+      # One entry per multi-line key, each a directory mount (no subPath),
+      # so each file exists on its own and updates in place.
+      roots:
+        type: secret
+        name: mediaops-main
+        items:
+          - key: ROOTS_CONFIG
+            path: roots.conf
+        advancedMounts:
+          mediaops:
+            migrate:
+              - path: /secrets/roots
+                readOnly: true
+            app:
+              - path: /secrets/roots
+                readOnly: true
+      delete-list:
+        type: secret
+        name: mediaops-main
+        items:
+          - key: DELETE_REGEX_LIST
+            path: delete-list.conf
+        advancedMounts:
+          mediaops:
+            app:
+              - path: /secrets/delete-list
+                readOnly: true
+      organize:
+        type: secret
+        name: mediaops-main
+        items:
+          - key: ORGANIZE_RULES
+            path: organize-rules.conf
+        advancedMounts:
+          mediaops:
+            app:
+              - path: /secrets/organize
+                readOnly: true
+      tmp:
+        type: emptyDir
+        sizeLimit: 1Gi
+        advancedMounts:
+          mediaops:
+            migrate:
+              - path: /tmp
+            app:
+              - path: /tmp
+      # The three roots, read-only through the side-by-side plan-only phase
+      # (design Q12): no stage changes files yet. Flipping one to writable
+      # costs a pod restart. The mount paths match ROOTS_CONFIG and, for the
+      # two library shares, videodupfinder's.
+      source:
+        type: persistentVolumeClaim
+        existingClaim: mediaops-source-pvc
+        advancedMounts:
+          mediaops:
+            app:
+              - path: /mnt/source
+                readOnly: true
+      low:
+        type: persistentVolumeClaim
+        existingClaim: mediaops-low-pvc
+        advancedMounts:
+          mediaops:
+            app:
+              - path: /mnt/scan2
+                readOnly: true
+      high:
+        type: persistentVolumeClaim
+        existingClaim: mediaops-high-pvc
+        advancedMounts:
+          mediaops:
+            app:
+              - path: /mnt/scan
+                readOnly: true

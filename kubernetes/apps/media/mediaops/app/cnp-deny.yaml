@@ -1,0 +1,56 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumnetworkpolicy_v2.json
+#
+# Same-namespace DENY for mediaops. The baseline allow-intra-namespace CNP
+# (selector {}) admits every media pod to every port of every other media
+# pod, and an allow list cannot take that back; Cilium deny always wins over
+# allow, so this closes it without editing the shared baseline.
+#
+# - Ingress from any media pod that is not mediaops: denied. The UI trusts
+#   the gateway's Remote-User / Remote-Groups headers, so only the internal
+#   envoy gateway (cnp-allow.yaml) may reach the UI port; header trust and
+#   this policy stand or fall together.
+# - Egress to any media pod that is not mediaops: denied. mediaops talks to
+#   Postgres and nothing else in the cluster.
+# - Ingress from host and remote-node on the UI port: denied. The kubelet
+#   probes /healthz on the metrics port (9090) instead, so probes keep
+#   working.
+#
+# A source pod missing the instance label matches NotIn (label-selector
+# semantics), so it is denied too. Not a default-deny trigger: deny rules
+# only subtract. Prove the precedence with Hubble after merge (a pod in
+# media, one in ai and one in mcp-system dropped at 8000; envoy allowed).
+# Rollback: revert the PR that added this file.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: mediaops-deny
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/instance: mediaops
+  ingressDeny:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: media
+          matchExpressions:
+            - key: app.kubernetes.io/instance
+              operator: NotIn
+              values:
+                - mediaops
+    - fromEntities:
+        - host
+        - remote-node
+      toPorts:
+        - ports:
+            - port: "8000"
+              protocol: TCP
+  egressDeny:
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: media
+          matchExpressions:
+            - key: app.kubernetes.io/instance
+              operator: NotIn
+              values:
+                - mediaops

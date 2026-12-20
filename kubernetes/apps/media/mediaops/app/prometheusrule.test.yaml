@@ -1,0 +1,238 @@
+---
+# promtool unit tests for the mediaops alerts in prometheusrule.yaml. Not a
+# Kubernetes manifest: it is deliberately absent from kustomization.yaml, so
+# Flux never applies it.
+#
+# CI runs every `*prometheusrule.test.yaml` automatically
+# (.github/workflows/promtool.yaml -> tools/test-prometheusrules.sh). Run it
+# locally (needs yq + docker or podman) from the repo root:
+#
+#   tools/test-prometheusrules.sh
+#
+# Series are sampled every 1m so none goes stale inside the 5m lookback.
+# Labels mirror the real scrape: job="mediaops" from the ServiceMonitor, one
+# pod, namespace media.
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: scrape down fires after 15m; healthy target is quiet
+    interval: 1m
+    input_series:
+      - series: 'up{job="mediaops", namespace="media", pod="mediaops-0"}'
+        values: "0x30"
+      - series: 'up{job="mediaops-other", namespace="media", pod="x"}'
+        values: "1x30"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: MediaopsScrapeDown
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: MediaopsScrapeDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: mediaops
+              namespace: media
+              pod: mediaops-0
+            exp_annotations:
+              summary: Prometheus cannot scrape mediaops
+              description: |
+                up{job="mediaops"} has been 0 for 15m, so no other mediaops
+                alert can fire. Check the pod first:
+                `kubectl -n media get pod mediaops-0` and its events, then the
+                metrics port (9090) and the mediaops CNPs.
+
+  - name: healthy app is quiet on every rule
+    interval: 1m
+    input_series:
+      - series: 'up{job="mediaops", namespace="media", pod="mediaops-0"}'
+        values: "1x90"
+      - series: 'mediaops_db_up{job="mediaops", namespace="media", pod="mediaops-0"}'
+        values: "1x90"
+      - series: 'mediaops_stage_mode{job="mediaops", namespace="media", pod="mediaops-0", stage="dedupe"}'
+        values: "0x90"
+      - series: 'mediaops_config_valid{job="mediaops", namespace="media", pod="mediaops-0", stage="dedupe"}'
+        values: "1x90"
+      - series: 'mediaops_db_schema_version{job="mediaops", namespace="media", pod="mediaops-0"}'
+        values: "3x90"
+      - series: 'mediaops_db_expected_schema_version{job="mediaops", namespace="media", pod="mediaops-0"}'
+        values: "3x90"
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: MediaopsScrapeDown
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: MediaopsMetricsAbsent
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: MediaopsDatabaseUnavailable
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: MediaopsMigrationBlocked
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: MediaopsConfigInvalid
+        exp_alerts: []
+
+  - name: metrics absent while up; quiet when the target itself is down
+    interval: 1m
+    input_series:
+      - series: 'up{job="mediaops", namespace="media", pod="mediaops-0"}'
+        values: "1x20 0x30"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: MediaopsMetricsAbsent
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: MediaopsMetricsAbsent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: media
+              job: mediaops
+            exp_annotations:
+              summary: mediaops is up but exports no stage metrics
+              description: |
+                The mediaops target is up, yet mediaops_stage_mode has been
+                absent for 15m. Every stage rule depends on it. Check the
+                running image's version against the one these rules were
+                written for, and `curl :9090/metrics` in the pod.
+      # Target down: that is MediaopsScrapeDown's job, not this rule's.
+      - eval_time: 45m
+        alertname: MediaopsMetricsAbsent
+        exp_alerts: []
+
+  - name: database down warns at 15m and pages at 1h
+    interval: 1m
+    input_series:
+      - series: 'up{job="mediaops", namespace="media", pod="mediaops-0"}'
+        values: "1x90"
+      - series: 'mediaops_db_up{job="mediaops", namespace="media", pod="mediaops-0"}'
+        values: "0x90"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: MediaopsDatabaseUnavailable
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: MediaopsDatabaseUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: media
+            exp_annotations:
+              summary: mediaops cannot reach its database (or is not running)
+              description: |
+                mediaops_db_up has been 0, or no mediaops target has been up,
+                for 15m. Check the CNPG cluster first
+                (`kubectl -n databases get cluster postgres-videodupfinder`),
+                then the mediaops pod and its init container (a failed
+                migrate keeps the pod from starting).
+      - eval_time: 65m
+        alertname: MediaopsDatabaseUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: media
+            exp_annotations:
+              summary: mediaops cannot reach its database (or is not running)
+              description: |
+                mediaops_db_up has been 0, or no mediaops target has been up,
+                for 15m. Check the CNPG cluster first
+                (`kubectl -n databases get cluster postgres-videodupfinder`),
+                then the mediaops pod and its init container (a failed
+                migrate keeps the pod from starting).
+          - exp_labels:
+              severity: critical
+              namespace: media
+            exp_annotations:
+              summary: mediaops has been without its database for an hour
+              description: |
+                mediaops_db_up has been 0, or no mediaops target has been up,
+                for 1h. Nothing mediaops plans or runs can proceed. Check the
+                CNPG cluster (`kubectl -n databases get cluster
+                postgres-videodupfinder`), then the mediaops pod and its
+                migrate init container.
+
+  - name: no running target counts as database unavailable
+    interval: 1m
+    input_series:
+      - series: 'up{job="unrelated", namespace="media", pod="x"}'
+        values: "1x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: MediaopsDatabaseUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: media
+            exp_annotations:
+              summary: mediaops cannot reach its database (or is not running)
+              description: |
+                mediaops_db_up has been 0, or no mediaops target has been up,
+                for 15m. Check the CNPG cluster first
+                (`kubectl -n databases get cluster postgres-videodupfinder`),
+                then the mediaops pod and its init container (a failed
+                migrate keeps the pod from starting).
+
+  - name: schema behind the build fires; caught-up schema is quiet
+    interval: 1m
+    input_series:
+      - series: 'mediaops_db_schema_version{job="mediaops", namespace="media", pod="mediaops-0"}'
+        values: "2x20 3x20"
+      - series: 'mediaops_db_expected_schema_version{job="mediaops", namespace="media", pod="mediaops-0"}'
+        values: "3x40"
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: MediaopsMigrationBlocked
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: mediaops
+              namespace: media
+              pod: mediaops-0
+            exp_annotations:
+              summary: mediaops schema is older than the running build
+              description: |
+                mediaops_db_schema_version has been below
+                mediaops_db_expected_schema_version for 15m, so a migration
+                did not finish. Read the migrate init container's log (ids and
+                reason codes only), then roll the image back or fix forward;
+                migrations never run backwards.
+      - eval_time: 38m
+        alertname: MediaopsMigrationBlocked
+        exp_alerts: []
+
+  - name: invalid stage config fires per stage
+    interval: 1m
+    input_series:
+      - series: 'mediaops_config_valid{job="mediaops", namespace="media", pod="mediaops-0", stage="organize"}'
+        values: "0x30"
+      - series: 'mediaops_config_valid{job="mediaops", namespace="media", pod="mediaops-0", stage="dedupe"}'
+        values: "1x30"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: MediaopsConfigInvalid
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: MediaopsConfigInvalid
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: mediaops
+              namespace: media
+              pod: mediaops-0
+              stage: organize
+            exp_annotations:
+              summary: mediaops stage organize has invalid config
+              description: |
+                mediaops_config_valid{stage="organize"} has been 0
+                for 15m: one of its inputs (ceilings or tunables in Git, or
+                the roots file, delete list or organize rules in 1Password)
+                failed validation, so the stage is off and nothing ran on bad
+                config. The Info page names the fault by line number and
+                reason code; fix the file and the stage resumes at its UI mode
+                on the next load.

@@ -1,0 +1,133 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolume-v1.json
+# mediaops' own static PV/PVC pairs on the three roots. A PV binds one PVC,
+# so these sit beside the old apps' PVs on the same exports. Hosts and
+# exports come from 1Password (Secret mediaops-vars) and never appear in Git.
+#
+# - Retain is explicit: deleting or renaming an object here must never touch
+#   the data on the export.
+# - storageClassName "" binds statically with no StorageClass (none exists
+#   for these).
+# - RWO is not enforced for in-tree NFS: any pod that names one of these
+#   PVCs mounts it. Only the mediaops pod may.
+# - Mount options are the mediaops set (design Q9), a recorded deviation
+#   from the repo's usual nfsvers=4.2,nconnect=8,hard,noatime: hard is
+#   mandatory, lookupcache=positive avoids a false ENOENT at a handoff, and
+#   the short attribute cache keeps the executor's re-checks fresh. nconnect
+#   is a preference only (the first mount of a server on a node sets it).
+# - low and high are separate volumes on purpose: a rename between them
+#   fails with EXDEV anyway, so a move between roots is copy, verify, remove.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: mediaops-source-pv
+  labels:
+    type: nfs
+spec:
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: media
+    name: mediaops-source-pvc
+  capacity:
+    storage: 10Ti
+  accessModes:
+    - ReadWriteOnce
+  mountOptions: ["nfsvers=4.2", "hard", "noatime", "nodiratime", "lookupcache=positive", "actimeo=3", "nconnect=4"]
+  nfs:
+    server: "${MEDIAOPS_SOURCE_NFS_SERVER}"
+    path: "${MEDIAOPS_SOURCE_NFS_PATH}"
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolumeclaim-v1.json
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mediaops-source-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: 10Ti
+  volumeName: mediaops-source-pv
+  storageClassName: ""
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolume-v1.json
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: mediaops-low-pv
+  labels:
+    type: nfs
+spec:
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: media
+    name: mediaops-low-pvc
+  capacity:
+    storage: 20Ti
+  accessModes:
+    - ReadWriteOnce
+  mountOptions: ["nfsvers=4.2", "hard", "noatime", "nodiratime", "lookupcache=positive", "actimeo=3", "nconnect=4"]
+  nfs:
+    server: "${MEDIAOPS_LOW_NFS_SERVER}"
+    path: "${MEDIAOPS_LOW_NFS_PATH}"
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolumeclaim-v1.json
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mediaops-low-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: 20Ti
+  volumeName: mediaops-low-pv
+  storageClassName: ""
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolume-v1.json
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: mediaops-high-pv
+  labels:
+    type: nfs
+spec:
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: media
+    name: mediaops-high-pvc
+  capacity:
+    storage: 20Ti
+  accessModes:
+    - ReadWriteOnce
+  mountOptions: ["nfsvers=4.2", "hard", "noatime", "nodiratime", "lookupcache=positive", "actimeo=3", "nconnect=4"]
+  nfs:
+    server: "${MEDIAOPS_HIGH_NFS_SERVER}"
+    path: "${MEDIAOPS_HIGH_NFS_PATH}"
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolumeclaim-v1.json
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mediaops-high-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: 20Ti
+  volumeName: mediaops-high-pv
+  storageClassName: ""

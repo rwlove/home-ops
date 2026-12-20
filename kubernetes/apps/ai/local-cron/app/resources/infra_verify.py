@@ -199,16 +199,17 @@ prompt-steering) the claims are tested here.
    upsBasicOutputStatus 2 (onLine) for the whole window, load <= 80, and
    runtime at least HEALTHY_RUNTIME_MIN (the UPSLowRuntime alert's 10 min). A
    chunk naming both UPSes, a node, or any real condition (on battery, a
-   failure, firmware / NMC, cabling, SPOF, calibration, a temperature, an
-   overdue date) is KEPT; so is every chunk when any of those series is
-   missing.
+   failure, firmware / NMC, cabling, SPOF, a temperature, an overdue date) is
+   KEPT; so is every chunk when any of those series is missing. A chunk that
+   mentions calibration is dropped only when upsAdvTestCalibrationResults
+   reads 1 (ok) or 2 (invalidCalibration: never run, and runtime calibration
+   is not run here by policy); 3 (in progress, the UPS is deliberately
+   discharging) or a missing series keeps it.
 
-13. DETERMINISTIC RE-CHECK OF BATTERY-DUE FINDINGS (added 2026-12-20: a
-   manual run's UPS 1500 "battery 540 days past its replace date" finding was
-   re-asked after the 15-minute wait, the agent answered CLEARED, and nothing
-   was mailed). A replace date can't pass and un-pass in 15 minutes, so
-   recheck_verdict() answers such an item from Prometheus instead of the
-   agent: "present" when every UPS it names is due (recommended replace date
+13. DETERMINISTIC RE-CHECK OF BATTERY-DUE FINDINGS (added 2026-12-20). A
+   replace date can't pass and un-pass in the 15-minute wait except by a
+   battery swap, which Prometheus sees, so recheck_verdict() answers such an
+   item from Prometheus instead of re-asking the model: "present" when every UPS it names is due (recommended replace date
    before today, replace indicator 2, or last replace more than
    BATTERY_MAX_AGE_DAYS ago), "cleared" when none is, None (ask the agent)
    when it names no known UPS, the claim is mixed, or any query fails.
@@ -1163,14 +1164,16 @@ Q_UPS_INDICATOR = "upsAdvBatteryReplaceIndicator"
 Q_UPS_STATUS_MAX = "max_over_time(upsBasicOutputStatus[%s])" % WINDOW
 Q_UPS_LOAD_MAX = "max_over_time(upsAdvOutputLoad[%s])" % WINDOW
 Q_UPS_LAST_REPLACE = "upsBasicBatteryLastReplaceDate"
+Q_UPS_CALIBRATION = "upsAdvTestCalibrationResults"
 UPS_ONLINE = 2  # upsBasicOutputStatus onLine
+CAL_QUIET = (1, 2)  # ok, invalidCalibration (never run); 3 = in progress
 UPS_LOAD_MAX = 80  # the UPS high-load alert threshold
 HEALTHY_RUNTIME_MIN = 10.0  # the UPSLowRuntime alert's 60000 ticks
 BATTERY_MAX_AGE_DAYS = 5 * 365.25  # upper end of APC's 3-5 year battery life
 _UPS_KEEP = re.compile(
     r"(?i)on[ \t-]+battery|outage|power[ \t]+loss|\bfail\w*|\bfault|alarm|firmware|"
     r"\bnmc\b|network[ \t]+management|spof|single[ \t]+point|cabl|outlet|\bcomm\w*|"
-    r"unreachable|overload|overheat|calibrat|temperature|\d[ \t]*°?[ \t]*C\b|"
+    r"unreachable|overload|overheat|temperature|\d[ \t]*°?[ \t]*C\b|"
     r"overdue|past[ \t]+(?:due|its|the|their)|expired|exceed|"
     r"needs?[ \t]+(?:a[ \t]+)?(?:new[ \t]+)?batter|"
     r"replace(?:ment)?[ \t]+(?:is[ \t]+)?(?:needed|required|now)|"
@@ -1180,6 +1183,9 @@ _UPS_KEEP = re.compile(
 def _needs_ups_health(chunk):
     return bool(_UPS.search(_first_sentence(chunk)) and not _UPS_KEEP.search(chunk)
                 and not _NODEISH.search(chunk))
+
+
+_CALIBRATION = re.compile(r"(?i)calibrat")
 
 
 def _ups_health_ctx(prom_url, series, base):
@@ -1196,6 +1202,8 @@ def _ups_health_ctx(prom_url, series, base):
                      for l, v in _series(prom_url, Q_UPS_LOAD_MAX, series)}
     h["replaced"] = {l.get("target", ""): _parse_date(l.get(Q_UPS_LAST_REPLACE, ""))
                      for l, _v in _series(prom_url, Q_UPS_LAST_REPLACE, series)}
+    h["calibration"] = {l.get("target", ""): v
+                        for l, v in _series(prom_url, Q_UPS_CALIBRATION, series)}
     return h
 
 
@@ -1236,13 +1244,16 @@ def _ups_healthy_fix(chunk, h):
         h["status_max"].get(t) == UPS_ONLINE,
         h["load_max"].get(t) is not None and h["load_max"][t] <= UPS_LOAD_MAX,
         h["runtime"].get(t, 0.0) >= HEALTHY_RUNTIME_MIN,
+        not _CALIBRATION.search(chunk) or h["calibration"].get(t) in CAL_QUIET,
     )
     if not all(checks):
         return None
     return ("%s healthy: replace indicator 1, due %s, self-test passed %dd ago, "
-            "online all %s, runtime ~%.0f min" % (
+            "online all %s, runtime ~%.0f min%s" % (
                 t, rec.strftime("%Y-%m-%d"), (today - tested).days, WINDOW,
-                h["runtime"][t]))
+                h["runtime"][t],
+                ", calibration result %d" % h["calibration"][t]
+                if _CALIBRATION.search(chunk) else ""))
 
 
 # --- 13. deterministic re-check of battery-due findings ------------------------

@@ -106,6 +106,56 @@ spec:
                 memory: 64Mi
               limits:
                 memory: 256Mi
+          # Restrict inbound on the camera VLAN interface (net1) to WebRTC. The
+          # VLAN is only used outbound, to pull the camera streams (RTSP over
+          # TCP, so replies are ESTABLISHED). The multus macvlan bypasses
+          # Cilium, and the app's listeners bind every interface, so the
+          # filter lives in the pod netns. eth0 and loopback are untouched.
+          # Loaded atomically in one transaction; the rules last as long as
+          # the pod netns, so one pass per pod start is enough. Fail-closed: if
+          # the ruleset can't be applied, the pod stays in Init rather than
+          # starting with net1 unfiltered. Reuses the wg-easy image for `nft`.
+          net1-filter:
+            image:
+              repository: ghcr.io/wg-easy/wg-easy
+              tag: "15@sha256:071f79a639e9361123a5e57733107320207b844ddbbd92dfa6962f541fe8aac8"
+            command: ["/bin/sh", "-c"]
+            args:
+              - |
+                set -eu
+                nft -f - <<'RULES'
+                table inet net1_filter
+                delete table inet net1_filter
+                table inet net1_filter {
+                  chain input {
+                    type filter hook input priority 0; policy accept;
+                    iifname != "net1" return
+                    ct state established,related accept
+                    meta l4proto { icmp, ipv6-icmp } accept
+                    tcp dport 8555 accept
+                    udp dport 8555 accept
+                    counter drop
+                  }
+                }
+                RULES
+                nft list table inet net1_filter
+            resources:
+              requests:
+                cpu: 1m
+                memory: 8Mi
+              limits:
+                memory: 32Mi
+            # Root is required: without ambient capabilities, an added
+            # NET_ADMIN only reaches the effective set for uid 0. Everything
+            # else is dropped, and this container exits before the app starts.
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              runAsGroup: 0
+              runAsNonRoot: false
+              runAsUser: 0
+              capabilities: {drop: ["ALL"], add: ["NET_ADMIN"]}
+              seccompProfile: {type: RuntimeDefault}
 
           # Native sidecar (restartPolicy: Always). Snapshots config.yml to git
           # on every pod startup so version-bump auto-migrations are captured

@@ -752,10 +752,10 @@ def recheck_mail(mail):
     out, transient = [], []
     for it, st in mail:
         if it.get("origin") == "problem":
-            line = recheck.as_bullet(it["text"])
+            line = recheck.as_bullet(recheck.drop_stale_recheck_note(it["text"]))
             out.append(line + (" " + marker[st] if st in marker else ""))
         else:
-            transient.append("- " + it["desc"]
+            transient.append("- " + recheck.drop_stale_recheck_note(it["desc"])
                              + (" " + marker[st] if st in marker else ""))
     if transient:
         gated = gate_body("PROBLEM:\n" + "\n".join(transient), recheck=True)

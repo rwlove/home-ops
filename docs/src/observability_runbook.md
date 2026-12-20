@@ -524,6 +524,8 @@ Longhorn volume raised nothing. What watches what:
 | iDRAC physical-disk predictive failure (SMART), by disk name | `DellIdracPhysicalDiskPredictiveFailure` | snmp-exporter (physicalDiskSmartAlertIndication) | warning |
 | iDRAC virtual disk failed or degraded (inert while beast's disks are non-RAID) | `DellIdracVirtualDiskFailed`, `DellIdracVirtualDiskDegraded` | snmp-exporter (virtualDiskTable) | critical, warning |
 | NVMe SMART disappears (drive off the bus) | `SmartDeviceDisappeared` | smartctl-exporter, serial-aware | warning |
+| Drive with a standing bad-block count (over 50 reallocated sectors, or any uncorrectable error), even while SMART overall status and iDRAC predictive failure still read healthy | `SmartDeviceBadSectorsPresent` | smartctl-exporter, serial-aware, 1h | warning |
+| Drive still gaining bad blocks (2+ in 24h) | `SmartDeviceBadSectorsGrowing` | smartctl-exporter, serial-aware | warning |
 | Longhorn volume faulted, degraded, or degraded for 24h | `LonghornVolumeFaulted`, `LonghornVolumeDegraded`, `LonghornVolumeDegradedPersistent` | Longhorn manager metrics | critical, warning |
 | Longhorn node or manager down, disk not ready, unschedulable, unhealthy | `LonghornNodeNotReady`, `LonghornNodeDown`, `LonghornDiskNotReady`, `LonghornDiskUnschedulable`, `LonghornDiskUnhealthy` | Longhorn manager metrics | critical, warning |
 
@@ -560,12 +562,24 @@ Things that are easy to get wrong:
   per-record `eventLogTable` carries free-text strings, which the exporter does
   not walk. A critical SEL event normally moves a component or global rollup
   (`DellIdracComponentCritical` / `NonCritical`), the per-sensor rules above, or
-  `DellIdracRedundancyLost`; read the SEL itself with `racadm getsel` on beast.
+  `DellIdracRedundancyLost`; read the SEL itself from the iDRAC (its web UI
+  logs page, or racadm run against the iDRAC), not from the host: beast has no
+  Dell OpenManage tooling or racadm installed.
   The exporter's `dell` module is an extended copy of the generator output
   (the generator config is not in the repo); to add objects, regenerate the new
   stock definitions with `snmp-generator` against the Dell `IDRAC-MIB-SMIv2` and
   splice them into both `dell` and `dell_walk` in `resources/snmp.yaml`, then
   bump the `home-ops/snmp-config-rev` stamp in the HelmRelease.
+- **A lost RAID0 member is not visible in node-exporter.** For raid0 and
+  linear arrays the md collector derives `node_md_disks{state="active"}` and
+  `node_md_disks_required` by counting the members listed in `/proc/mdstat`,
+  so they are always equal and `node_md_degraded` is always 0; there is no
+  `[n/m]` status line to read. `NodeRAIDDegraded` therefore cannot fire on
+  RAID0, and a `state!="active"` rule would false-fire on every scrub
+  (`check`, `resync`, `recovering` are reported as the state label). A member
+  that drops off the bus is caught by `SmartDeviceDisappeared` (1h), and
+  `SmartDeviceBadSectorsPresent` warns while it is still readable. Treat a
+  RAID0 array as having no md-level alert of its own.
 - **iDRAC is a backstop for the slot-4 card, not the detector.** The card is
   passive, has no iDRAC inventory entry, and the exporter walks no SEL or
   PCIe-device table. Whether a fatal PCIe error moves any health rollup is

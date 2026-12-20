@@ -397,6 +397,8 @@ module.exports = {
 
         projects: {
             /** To enable the Projects feature, set this value to true */
+            /** Overridden: NODE_RED_ENABLE_PROJECTS=true in helmrelease.yaml turns
+             *  Projects on (red.js gives the env var precedence). */
             enabled: false,
             workflow: {
                 /** Set the default projects workflow mode.

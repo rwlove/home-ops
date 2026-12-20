@@ -23,7 +23,6 @@ set -euo pipefail
 # Flat 14-day memory on all of them. Adding a name here needs the same check.
 ALLOWLIST=(
   chrome-tools            # live browser session per client
-  cilium-hubble-tools
   comfyui-tools
   cooter-tools
   ghidra-tools            # interactive RE session

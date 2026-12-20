@@ -24,7 +24,7 @@ reads, and the whole run was dropped. These are hard limits:
   `include_diagnostics` (single dumps run to several MB), `include_options` or
   `include_subentries` on a listing; request one `entry_id` at a time.
 - `ha_get_system_health`: request only the section you need, once per run.
-- `esphome_get_device_logs`: small `tail` or `limit` (50 lines at most), one
-  device at a time. `grafana_query_loki_logs`: `limit` 20 or less.
+- `esphome_get_logs`: `tail_lines` 50 or less and the default `duration`
+  (8 s; never above 30), one device at a time. `grafana_query_loki_logs`: `limit` 20 or less.
 - Budget: at most 30 tool calls per run. If a result is large, narrow it (a
   domain, an area, a single entity); never repeat it with a wider scope.

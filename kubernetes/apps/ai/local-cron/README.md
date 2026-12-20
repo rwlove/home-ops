@@ -101,6 +101,9 @@ persona):
   UPS that is healthy on every signal (replace indicator 1, replace date ahead,
   self-test passed within 21 days, online all window, load ≤ 80%, runtime ≥ 10
   min) is dropped; one naming a real condition, both UPSes or a node is kept.
+  A calibration mention counts as healthy only when the calibration result is
+  1 (ok) or 2 (never run, the expected state: runtime calibration isn't run
+  here by policy); 3 (in progress) keeps it.
   Tests: `cd resources && PYTHONPATH=. python3 -m unittest test_infra_verify`.
 - `cypher-posture-digest` — weekly (Mon 07:30 ET) problems-only security
   posture digest from the read-only `cypher` agent: certificates expiring in
@@ -271,8 +274,8 @@ state (`ha_verify.recheck_verdict`): still down, or unchanged since the sweep,
 is present; a recovered outage is cleared. With `INFRA_VERIFY=true`, a UPS
 battery-due item (overdue replace date, replace indicator 2, battery older than
 5 years) is answered from Prometheus (`infra_verify.recheck_verdict`): a replace
-date can't pass and un-pass in 15 minutes, and on 2026-12-20 the agent re-check
-answered CLEARED for the overdue UPS 1500 battery.
+date changes in the 15-minute wait only through a battery swap, which
+Prometheus sees, so the model is not asked.
 
 Every `PROBLEM:` finding is re-checked too, not only `RECHECK:` items
 (2026-12-11: every mailed item must have been confirmed). The gated `PROBLEM:`

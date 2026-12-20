@@ -1051,7 +1051,7 @@ BMC_ROLLUPS = (
 
 
 def dec20_series(bmc=None, bmc_fail=False, status=None, indicator=None,
-                 runtime=None, load=None):
+                 runtime=None, load=None, calibration=None):
     """Live values read 2026-12-20, overridable per test."""
     bmc = dict({c: 3.0 for c in BMC_ROLLUPS}, **(bmc or {}))
     base = series_stub(
@@ -1062,6 +1062,7 @@ def dec20_series(bmc=None, bmc_fail=False, status=None, indicator=None,
     indicator = dict({"apc-ups-1500": 1.0, "apc-ups-3000": 1.0}, **(indicator or {}))
     load = dict({"apc-ups-1500": 25.0, "apc-ups-3000": 29.0}, **(load or {}))
     replaced = {"apc-ups-1500": "11/05/2020", "apc-ups-3000": "06/04/2025"}
+    calibration = dict({"apc-ups-1500": 2.0, "apc-ups-3000": 2.0}, **(calibration or {}))
 
     def s(expr):
         if expr in (infra_verify.Q_BMC_MAX, infra_verify.Q_BMC_MIN):
@@ -1077,6 +1078,8 @@ def dec20_series(bmc=None, bmc_fail=False, status=None, indicator=None,
         if expr == infra_verify.Q_UPS_LAST_REPLACE:
             return [({"target": t, infra_verify.Q_UPS_LAST_REPLACE: d}, 1.0)
                     for t, d in replaced.items()]
+        if expr == infra_verify.Q_UPS_CALIBRATION:
+            return [({"target": t}, v) for t, v in calibration.items()]
         return base(expr)
     return s
 
@@ -1256,10 +1259,26 @@ class HealthyUps(unittest.TestCase):
                 "PROBLEM:\n- UPS 3000 NMC firmware is two releases behind.",
                 "PROBLEM:\n- UPS 3000 is a single point of failure for the whole rack.",
                 "PROBLEM:\n- UPS 3000 runtime ~21 min, UPS 1500 ~7 min.",
-                "PROBLEM:\n- UPS 3000 feeds worker4, which is NotReady.",
-                "PROBLEM:\n- UPS 3000 runtime calibration has never been run."):
+                "PROBLEM:\n- UPS 3000 feeds worker4, which is NotReady."):
             out, _ = v20(body)
             self.assertEqual(out, body, body)
+
+    def test_never_run_calibration_on_healthy_ups_dropped(self):
+        # Both rack UPSes read upsAdvTestCalibrationResults 2 (2026-12-20):
+        # calibration never run, which is the policy, not a fault.
+        for body in ("PROBLEM:\n- UPS 3000 runtime calibration has never been run.",
+                     "PROBLEM:\n- UPS 3000 calibration result is 2 (invalid); "
+                     "propose running a runtime calibration."):
+            out, logs = v20(body)
+            self.assertTrue(triage_run.is_empty_finding(out), out)
+            self.assertTrue(any("calibration result 2" in m for m in logs), logs)
+
+    def test_calibration_kept_when_in_progress_or_unread(self):
+        body = "PROBLEM:\n- UPS 3000 runtime calibration has never been run."
+        out, _ = v20(body, calibration={"apc-ups-3000": 3.0})
+        self.assertEqual(out, body)
+        out, _ = v20(body, calibration={"apc-ups-3000": None})
+        self.assertEqual(out, body)
 
     def test_unidentified_ups_kept(self):
         body = "PROBLEM:\n- The rack UPS runtime is ~21 min."

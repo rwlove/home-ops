@@ -1,0 +1,38 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/role-rbac-v1.json
+#
+# Backend pod state for the esphome backend (2026-12-20): the gateway federates
+# the ESPHome Device Builder's own MCP endpoint, so the backend pod is the
+# dashboard itself, esphome-0 in `home`. When the esphome canary fails (or its
+# tools vanish), the checker reads that one pod and its memory by name
+# (canary-tools.yaml backends[].pods) and puts its phase, readiness, restarts
+# and uptime in the finding. get only, pinned to esphome-0 by resourceNames:
+# no list, no other pod in `home`, no services, no secrets.
+# Cross-namespace subject, same shape as ../config-ai/rbac-ai.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mcp-conformance-read
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    resourceNames: ["esphome-0"]
+    verbs: ["get"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    resourceNames: ["esphome-0"]
+    verbs: ["get"]
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/rolebinding-rbac-v1.json
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mcp-conformance-read
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mcp-conformance-read
+subjects:
+  - kind: ServiceAccount
+    name: mcp-conformance
+    namespace: mcp-system

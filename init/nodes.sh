@@ -81,6 +81,20 @@ label_ceph_chassis() {
     done
 }
 
+# Nodes that run mediaops' main controller (home-ops.io/mediaops=true): the
+# two zone-beast workers that will be on the media shares' read-write client
+# list (mediaops design Q33). The HelmRelease requires the label, so without
+# it mediaops stays Pending.
+MEDIAOPS_NODES=(worker4 worker5)
+
+# Label the mediaops nodes (idempotent). Needs SECRET_DOMAIN.
+label_mediaops_nodes() {
+    local host
+    for host in "${MEDIAOPS_NODES[@]}"; do
+        kubectl label node "${host}.${SECRET_DOMAIN}" home-ops.io/mediaops=true --overwrite
+    done
+}
+
 # Teardown drain/delete order: workers first, then masters in reverse so
 # master1 (init node, etcd leader, VIP holder) goes last.
 DRAIN_ORDER=("${WORKERS[@]}" master3 master2 master1)

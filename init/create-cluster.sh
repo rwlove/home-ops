@@ -14,7 +14,7 @@ set -eu -o pipefail
 : "${SECRET_DOMAIN:?SECRET_DOMAIN must be set (export SECRET_DOMAIN=<your-cluster-domain>)}"
 
 # Canonical node lists (MASTER_INIT, JOIN_MASTERS, WORKERS, LONGHORN_NODES,
-# CEPH_CHASSIS) and label_ceph_chassis.
+# CEPH_CHASSIS, MEDIAOPS_NODES), label_ceph_chassis and label_mediaops_nodes.
 source "$(dirname "${BASH_SOURCE[0]}")/nodes.sh"
 
 # kube-vip static-pod params — keep in sync with init/kube-vip.sh, which is the
@@ -90,7 +90,7 @@ for worker_host in "${WORKERS[@]}" ; do
     ssh "root@${worker_host}.${SECRET_DOMAIN}" "mkdir -p /etc/kubernetes/manifests && ${worker_join_cmd}"
 done
 
-echo "#### [5/6] Longhorn disk labels, Ceph chassis labels + make ${MASTER_INIT} schedulable ####"
+echo "#### [5/6] Longhorn disk labels, Ceph chassis + mediaops labels, make ${MASTER_INIT} schedulable ####"
 # worker7 (the P40 VM) is excluded: its Longhorn disk is configured separately (see nodes.sh).
 for longhorn_host in "${LONGHORN_NODES[@]}" ; do
     node="${longhorn_host}.${SECRET_DOMAIN}"
@@ -100,6 +100,8 @@ done
 kubectl taint nodes "${MASTER_INIT}.${SECRET_DOMAIN}" node-role.kubernetes.io/control-plane:NoSchedule- || true
 # Before Flux deploys Rook: the chassis label only counts at OSD creation.
 label_ceph_chassis
+# Before Flux deploys mediaops, which requires the label to schedule.
+label_mediaops_nodes
 
 echo "#### [6/6] Bootstrap in-cluster apps ####"
 for ns in flux-system observability network cert-manager external-secrets ; do

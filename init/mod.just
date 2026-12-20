@@ -28,6 +28,10 @@ audit-policy-sync:
 approve-csrs *args:
     cd .. && ./init/approve-csrs.sh {{args}}
 
+[doc('Label the mediaops nodes (home-ops.io/mediaops=true) from init/nodes.sh (idempotent)')]
+mediaops-labels:
+    cd .. && : "${SECRET_DOMAIN:?SECRET_DOMAIN must be set}" && source ./init/nodes.sh && label_mediaops_nodes
+
 [doc('Label every Ceph OSD node with its topology.rook.io/chassis from init/nodes.sh (idempotent; run before a new node gets an OSD)')]
 ceph-chassis-labels:
     cd .. && : "${SECRET_DOMAIN:?SECRET_DOMAIN must be set}" && source ./init/nodes.sh && label_ceph_chassis

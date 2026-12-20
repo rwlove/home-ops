@@ -36,7 +36,7 @@ Reach for these first:
 | Storage | `kubectl_kubectl_get` (`persistentvolumeclaims`/`persistentvolumes`/`storageclasses`) |
 | Flux / GitOps state | `kubectl_kubectl_get` (`kustomizations`/`helmreleases`) — the `kubectl_gitops_*` tools exist but return `total: 0` on this cluster (a detection limit, not an outage) |
 | Metrics | `prom_execute_query`, `prom_execute_range_query` |
-| Network policy | `cilium_*`, `kubectl_analyze_network_policies` |
+| Network policy | `kubectl_analyze_network_policies`, `kubectl_kubectl_get` (`ciliumnetworkpolicies` and the other Cilium CRDs) |
 
 > **2.0 tool naming (since the 2026-10-23 upgrade):** the generic verbs are
 > gateway-exposed **double-prefixed** — `kubectl_kubectl_get` / `_describe` /

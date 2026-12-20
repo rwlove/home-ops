@@ -1,0 +1,112 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/configmap-v1.json
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: frigate-go2rtc-api-script
+  annotations:
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+data:
+  ensure_allow_paths.py: |
+    #!/usr/bin/env python3
+    """Ensure go2rtc.api.allow_paths in Frigate's config.yml.
+
+    Frigate's live config lives on the config PVC (it is edited through the UI
+    and snapshotted *to* git, not rendered from git), so this init container is
+    how the GitOps-owned allow-list reaches it. Usage: ensure_allow_paths.py
+    PATH [PATH ...]  (CONFIG_FILE overrides /config/config.yml).
+
+    Properties, because this runs before Frigate on every pod start:
+    - Fail open: any problem is logged and the config is left untouched
+      (exit 0). A broken edit must never keep Frigate from starting.
+    - Surgical text edit, not a YAML round-trip (a round-trip reflows prompts,
+      drops blank lines and comments). It touches only the allow_paths lines
+      under go2rtc.api.
+    - Verified before replacing: the parsed result must equal the original in
+      every key except go2rtc.api.allow_paths, which must equal the wanted list.
+    - Idempotent: no write when the file already matches.
+    - Atomic replace, owner/mode preserved, one-time backup beside the config.
+    """
+    import os
+    import re
+    import shutil
+    import sys
+
+    CONFIG = os.environ.get("CONFIG_FILE", "/config/config.yml")
+    WANT = sys.argv[1:]
+
+
+    def edit(text):
+        lines = text.split("\n")
+        top = [i for i, l in enumerate(lines) if re.match(r"^go2rtc:\s*(#.*)?$", l)]
+        if len(top) != 1:
+            raise ValueError("expected exactly one top-level go2rtc: key")
+        end = next(
+            (
+                i
+                for i in range(top[0] + 1, len(lines))
+                if re.match(r"^\S", lines[i]) and not lines[i].startswith("#")
+            ),
+            len(lines),
+        )
+        api = [i for i in range(top[0] + 1, end) if re.match(r"^  api:\s*(#.*)?$", lines[i])]
+        if len(api) != 1:
+            raise ValueError("expected exactly one go2rtc.api: key")
+        j = api[0] + 1
+        while j < end and (lines[j].startswith("    ") or not lines[j].strip()):
+            j += 1
+        while j > api[0] + 1 and not lines[j - 1].strip():
+            j -= 1
+        kept, skipping = [], False
+        for line in lines[api[0] + 1 : j]:
+            if re.match(r"^    allow_paths:", line):
+                skipping = True
+                continue
+            if skipping and re.match(r"^      - ", line):
+                continue
+            skipping = False
+            kept.append(line)
+        block = ["    allow_paths:"] + [f"      - {p}" for p in WANT]
+        return "\n".join(lines[: api[0] + 1] + kept + block + lines[j:])
+
+
+    def main():
+        if not WANT:
+            raise ValueError("no paths given")
+        from ruamel.yaml import YAML
+
+        safe = YAML(typ="safe")
+        with open(CONFIG) as f:
+            old_text = f.read()
+        new_text = edit(old_text)
+        if new_text == old_text:
+            print("go2rtc.api.allow_paths already set; nothing to do")
+            return
+
+        old, new = safe.load(old_text), safe.load(new_text)
+        if new["go2rtc"]["api"].pop("allow_paths") != WANT:
+            raise ValueError("verification: allow_paths mismatch")
+        old.get("go2rtc", {}).get("api", {}).pop("allow_paths", None)
+        if old != new:
+            raise ValueError("verification: other keys changed")
+
+        backup = CONFIG + ".bak-go2rtc-allow-paths"
+        if not os.path.exists(backup):
+            shutil.copy2(CONFIG, backup)
+        tmp = os.path.join(os.path.dirname(CONFIG), ".config.yml.go2rtc-allow-paths.tmp")
+        with open(tmp, "w") as f:
+            f.write(new_text)
+            f.flush()
+            os.fsync(f.fileno())
+        st = os.stat(CONFIG)
+        shutil.copymode(CONFIG, tmp)
+        os.chown(tmp, st.st_uid, st.st_gid)
+        os.replace(tmp, CONFIG)
+        print(f"go2rtc.api.allow_paths set to {WANT}")
+
+
+    try:
+        main()
+    except Exception as e:  # fail open: never block Frigate's start
+        print(f"WARN: go2rtc.api.allow_paths not applied, config untouched: {e}")
+    sys.exit(0)

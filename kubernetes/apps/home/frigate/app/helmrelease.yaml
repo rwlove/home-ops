@@ -67,6 +67,46 @@ spec:
         type: statefulset
 
         initContainers:
+          # Applies the GitOps-owned go2rtc.api.allow_paths to the live
+          # /config/config.yml before Frigate starts (see the script in
+          # go2rtc-api-script-cm.yaml for why config.yml needs this and how it
+          # fails open). Runs to completion; the pod does not start Frigate
+          # until it exits.
+          #
+          # Least privilege for the go2rtc API: allow_paths is an exact-match
+          # list of the handlers go2rtc registers; every other handler,
+          # including the management ones (config, restart, exit, log), is not
+          # registered and answers 404. What stays:
+          #   /                      go2rtc's bundled player (webrtc.html),
+          #                          proxied at /live/webrtc/webrtc.html
+          #   /api/ws                MSE/WebRTC live view, proxied at
+          #                          /live/mse/api/ws and /live/webrtc/api/ws
+          #   /api/webrtc            proxied at /api/go2rtc/webrtc
+          #   /api/streams           Frigate's own stream management (loopback)
+          #                          AND the s6 go2rtc-healthcheck, which
+          #                          restarts go2rtc if it stops answering
+          #   /api/ffmpeg/hardware   Frigate's hwaccel probe (loopback)
+          # Adding a path later is a one-line change to the args below.
+          go2rtc-api:
+            image:
+              # Same image as the app container so python3 + ruamel.yaml are
+              # already on the node. Renovate bumps both digests together.
+              repository: ghcr.io/blakeblackshear/frigate
+              tag: 0.18.4@sha256:8fb6d291e58e6ace8bf597a88090b54a4227f01f52573f3c7aec421e3de9821b
+            command: ["python3", "/opt/go2rtc-api/ensure_allow_paths.py"]
+            args:
+              - /
+              - /api/ffmpeg/hardware
+              - /api/streams
+              - /api/webrtc
+              - /api/ws
+            resources:
+              requests:
+                cpu: 10m
+                memory: 64Mi
+              limits:
+                memory: 256Mi
+
           # Native sidecar (restartPolicy: Always). Snapshots config.yml to git
           # on every pod startup so version-bump auto-migrations are captured
           # the moment they happen. The daily CronJob handles ongoing UI edits.
@@ -276,6 +316,16 @@ spec:
           frigate:
             snapshot:
               - path: /ssh
+                readOnly: true
+
+      go2rtc-api-script:
+        type: configMap
+        name: frigate-go2rtc-api-script
+        defaultMode: 0555
+        advancedMounts:
+          frigate:
+            go2rtc-api:
+              - path: /opt/go2rtc-api
                 readOnly: true
 
       usb:

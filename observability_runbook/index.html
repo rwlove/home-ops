@@ -4030,6 +4030,18 @@ Longhorn volume raised nothing. What watches what:</p>
 <td>warning</td>
 </tr>
 <tr>
+<td>Drive with a standing bad-block count (over 50 reallocated sectors, or any uncorrectable error), even while SMART overall status and iDRAC predictive failure still read healthy</td>
+<td><code>SmartDeviceBadSectorsPresent</code></td>
+<td>smartctl-exporter, serial-aware, 1h</td>
+<td>warning</td>
+</tr>
+<tr>
+<td>Drive still gaining bad blocks (2+ in 24h)</td>
+<td><code>SmartDeviceBadSectorsGrowing</code></td>
+<td>smartctl-exporter, serial-aware</td>
+<td>warning</td>
+</tr>
+<tr>
 <td>Longhorn volume faulted, degraded, or degraded for 24h</td>
 <td><code>LonghornVolumeFaulted</code>, <code>LonghornVolumeDegraded</code>, <code>LonghornVolumeDegradedPersistent</code></td>
 <td>Longhorn manager metrics</td>
@@ -4075,12 +4087,24 @@ Longhorn volume raised nothing. What watches what:</p>
   per-record <code>eventLogTable</code> carries free-text strings, which the exporter does
   not walk. A critical SEL event normally moves a component or global rollup
   (<code>DellIdracComponentCritical</code> / <code>NonCritical</code>), the per-sensor rules above, or
-  <code>DellIdracRedundancyLost</code>; read the SEL itself with <code>racadm getsel</code> on beast.
+  <code>DellIdracRedundancyLost</code>; read the SEL itself from the iDRAC (its web UI
+  logs page, or racadm run against the iDRAC), not from the host: beast has no
+  Dell OpenManage tooling or racadm installed.
   The exporter's <code>dell</code> module is an extended copy of the generator output
   (the generator config is not in the repo); to add objects, regenerate the new
   stock definitions with <code>snmp-generator</code> against the Dell <code>IDRAC-MIB-SMIv2</code> and
   splice them into both <code>dell</code> and <code>dell_walk</code> in <code>resources/snmp.yaml</code>, then
   bump the <code>home-ops/snmp-config-rev</code> stamp in the HelmRelease.</li>
+<li><strong>A lost RAID0 member is not visible in node-exporter.</strong> For raid0 and
+  linear arrays the md collector derives <code>node_md_disks{state="active"}</code> and
+  <code>node_md_disks_required</code> by counting the members listed in <code>/proc/mdstat</code>,
+  so they are always equal and <code>node_md_degraded</code> is always 0; there is no
+  <code>[n/m]</code> status line to read. <code>NodeRAIDDegraded</code> therefore cannot fire on
+  RAID0, and a <code>state!="active"</code> rule would false-fire on every scrub
+  (<code>check</code>, <code>resync</code>, <code>recovering</code> are reported as the state label). A member
+  that drops off the bus is caught by <code>SmartDeviceDisappeared</code> (1h), and
+  <code>SmartDeviceBadSectorsPresent</code> warns while it is still readable. Treat a
+  RAID0 array as having no md-level alert of its own.</li>
 <li><strong>iDRAC is a backstop for the slot-4 card, not the detector.</strong> The card is
   passive, has no iDRAC inventory entry, and the exporter walks no SEL or
   PCIe-device table. Whether a fatal PCIe error moves any health rollup is

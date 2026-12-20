@@ -164,6 +164,40 @@ class GenTest(unittest.TestCase):
         self.assertEqual(res.returncode, 2)
         self.assertIn("not in the repo", res.stderr)
 
+    def test_mcp_resource_outside_mcp_system_fails(self):
+        """The controller can only write in mcp-system, so an MCP resource
+        anywhere else must fail here, not silently fail to reconcile."""
+        ext = {"apiVersion": "mcp.kuadrant.io/v1", "kind": "MCPGatewayExtension",
+               "metadata": {"name": "ext"}, "spec": {}}
+        cases = {
+            "apps/other/alpha/mcp/mcpserverregistration.yaml": [reg("stray-tools", "stray_")],
+            "apps/other/app/mcpvirtualserver.yaml": [vs("stray", ["alpha_read"])],
+            "apps/other/app/mcpgatewayextension.yaml": [ext],
+        }
+        for rel, docs in cases.items():
+            with self.subTest(kind=docs[0]["kind"]):
+                tree = base_tree()
+                tree[rel] = docs
+                res, _ = self.run_gen(tree)
+                self.assertEqual(res.returncode, 2)
+                self.assertIn("must be in mcp-system", res.stderr)
+        # An explicit metadata.namespace wins over the directory.
+        tree = base_tree()
+        stray = reg("stray-tools", "stray_")
+        stray["metadata"]["namespace"] = "other"
+        tree["apps/mcp-system/stray/mcp/mcpserverregistration.yaml"] = [stray]
+        res, _ = self.run_gen(tree)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("must be in mcp-system", res.stderr)
+
+    def test_mcp_gateway_extension_in_mcp_system_is_accepted(self):
+        tree = base_tree()
+        tree["apps/mcp-system/mcp-gateway/app/mcpgatewayextension.yaml"] = [
+            {"apiVersion": "mcp.kuadrant.io/v1", "kind": "MCPGatewayExtension",
+             "metadata": {"name": "ext"}, "spec": {}}]
+        res, _ = self.run_gen(tree)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_unparseable_mcp_file_fails_loudly(self):
         """A virtual server that does not parse must stop generation, not drop
         that consumer's tools from the policy."""

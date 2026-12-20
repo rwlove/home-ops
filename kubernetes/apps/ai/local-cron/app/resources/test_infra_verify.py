@@ -5,6 +5,7 @@ metrics claimed absent while every series existed). Prometheus is stubbed.
 """
 import os
 import unittest
+from unittest import mock
 
 # triage_run reads its required env at import time.
 for _k in ("AGENT_URL", "AGENT", "AGENT_NAME", "TITLE", "PROMPT"):
@@ -1269,3 +1270,44 @@ class HealthyUps(unittest.TestCase):
         out = infra_verify.verify(self.BODY, query=prom(),
                                   series=series_stub(), today=DEC20)
         self.assertEqual(out, self.BODY)
+
+
+class RecheckVerdict(unittest.TestCase):
+    """Section 13: battery-due findings are re-checked from Prometheus."""
+
+    def v(self, text, **kw):
+        with mock.patch.dict(os.environ, {"PROM_URL": "http://p"}):
+            return infra_verify.recheck_verdict(text, series=dec20_series(**kw), today=DEC20)
+
+    def test_overdue_ups1500_is_present(self):
+        for text in (UPS1500_LINE, UPS1500_BULLET, DEC20_EMAIL_B,
+                     "UPS 1500 battery is past its recommended replace date."):
+            self.assertEqual(self.v(text), "present", text)
+
+    def test_false_overdue_ups3000_is_cleared(self):
+        self.assertEqual(self.v("UPS 3000 battery replacement overdue."), "cleared")
+
+    def test_indicator_two_is_present(self):
+        self.assertEqual(self.v("UPS 3000 needs a new battery.",
+                                indicator={"apc-ups-3000": 2.0}), "present")
+
+    def test_identified_by_cited_date(self):
+        text = "Rack UPS battery past due: last replace was 11/05/2020."
+        self.assertEqual(self.v(text), "present")
+
+    def test_agent_asked_when_unknown_mixed_or_unrelated(self):
+        for text in ("The rack UPS battery is overdue.",           # no UPS named
+                     "UPS 1500 and UPS 3000 batteries are overdue.",  # mixed
+                     "UPS 3000 runtime ~21 min.",                 # not a battery claim
+                     "worker4 battery overdue."):                 # not a UPS
+            self.assertIsNone(self.v(text), text)
+
+    def test_agent_asked_without_prometheus(self):
+        with mock.patch.dict(os.environ, {"PROM_URL": ""}):
+            self.assertIsNone(infra_verify.recheck_verdict(UPS1500_LINE, today=DEC20))
+
+        def boom(_e):
+            raise OSError("down")
+        with mock.patch.dict(os.environ, {"PROM_URL": "http://p"}):
+            self.assertIsNone(infra_verify.recheck_verdict(UPS1500_LINE, series=boom,
+                                                           today=DEC20))

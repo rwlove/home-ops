@@ -130,8 +130,23 @@ class GeneratorCheck(unittest.TestCase):
         )
         self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_defaults_and_escapes_pass(self):
-        r = self.run_lint(self.tree("a=${VAR:-x}\nb=${OTHER:=y}\nc=$${SHELLVAR}\nd=$PLAIN\n"))
+    def test_defaulted_undefined_var_fails(self):
+        # The 2026-12-20 node-red break: Flux rewrote ${GITHUB_TOKEN:-} to "".
+        for script in ('[ -z "${GITHUB_TOKEN:-}" ]\n', "b=${OTHER:=y}\n", "c=${BARE-z}\n"):
+            with self.subTest(script=script):
+                r = self.run_lint(self.tree(script))
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn("defaulted", r.stderr)
+                self.assertIn("app-script", r.stderr)
+
+    def test_defaulted_defined_var_and_escapes_pass(self):
+        r = self.run_lint(
+            self.tree("a=${SECRET_DOMAIN:-x}\nb=$${VAR:-x}\nc=$${SHELLVAR}\nd=$PLAIN\n")
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_defaulted_with_substitute_disabled_passes(self):
+        r = self.run_lint(self.tree('[ -z "${GITHUB_TOKEN:-}" ]\n', disabled=True))
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_per_app_substitute_from_is_skipped(self):
@@ -187,6 +202,29 @@ class GeneratorCheck(unittest.TestCase):
         r = self.run_lint(files)
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn("$${MY_VAR}", r.stderr)
+
+    def test_command_args_defaulted_fails(self):
+        files = self.tree("x\n")
+        files[f"{self.APP}/app/job.yaml"] = textwrap.dedent(
+            """\
+            ---
+            apiVersion: batch/v1
+            kind: Job
+            metadata:
+              name: j
+            spec:
+              template:
+                spec:
+                  containers:
+                    - name: c
+                      command: ["/bin/sh", "-c", "echo ${MY_VAR:-d} $${OK:-d}"]
+            """
+        )
+        r = self.run_lint(files)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("defaulted", r.stderr)
+        self.assertIn("MY_VAR", r.stderr)
+        self.assertNotIn("OK", r.stderr.split("defaulted", 1)[1].split("\n", 1)[0])
 
 
 if __name__ == "__main__":

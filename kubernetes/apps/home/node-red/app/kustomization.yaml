@@ -14,5 +14,11 @@ configMapGenerator:
   - name: node-red-git-push
     files:
       - git-push.sh=./resources/git-push.sh
+    options:
+      # git-push.sh uses shell ${VAR:-default} expansions, which Flux's postBuild
+      # substitution would replace at apply time (${GITHUB_TOKEN:-} became "",
+      # so the sidecar always idled). Opt this ConfigMap out.
+      annotations:
+        kustomize.toolkit.fluxcd.io/substitute: disabled
 generatorOptions:
   disableNameSuffixHash: true

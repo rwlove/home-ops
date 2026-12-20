@@ -62,9 +62,12 @@ Before the PR that adds the app merges:
    plane). These must be the nodes that will be on the shares' read-write
    client list:
 
+   The list is `MEDIAOPS_NODES` in `init/nodes.sh` (worker4 and worker5,
+   labelled 2026-12-19). `create-cluster.sh` applies it on a rebuild, the
+   ansible beast-VM rejoin re-applies it, and by hand:
+
    ```sh
-   kubectl label node worker4.${SECRET_DOMAIN} home-ops.io/mediaops=true
-   kubectl label node worker5.${SECRET_DOMAIN} home-ops.io/mediaops=true
+   just cluster mediaops-labels
    ```
 
    Without the label, `mediaops-0` stays Pending.

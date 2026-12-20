@@ -46,6 +46,18 @@ not be in any virtual server (a deny must never take a tool away from a
 consumer that lists it), and the output file must be in the mcp-gateway
 kustomization (so the policy is actually applied). Each is an error.
 
+Every entry also needs `empty_args_rejected`: evidence that the backend
+refuses a tools/call of that tool with arguments {} before the tool acts.
+mcp-conformance Check F sends exactly that call on every consumer route,
+every run, and requires 403. If the deny ever stops matching, the call
+reaches the backend, so it must be harmless there.
+
+Conformance mirror (CONFORMANCE_MIRROR): the same list, resolved to
+(federated tool, server, upstream tool), as JSON in the mcp-conformance
+ConfigMap, so Check F is driven by this file rather than by a hardcoded
+name. Always written (an empty list when nothing is denied); the
+mcp-conformance kustomization must ship it in its configMapGenerator.
+
 The upstream-routed methods are the ones the router sends to a backend:
 tools/call, prompts/get and resources/read. initialize, tools/list and the
 router's own backend-init hairpin (which it rewrites to
@@ -59,8 +71,8 @@ leading or trailing `*` as a wildcard) is an error. mcp-conformance
 cross-checks this mapping against the live catalog every run.
 
 Usage:
-  tools/gen-mcp-tool-authz.py            write OUTPUT
-  tools/gen-mcp-tool-authz.py --check    exit 1 if OUTPUT is stale (CI, pre-commit)
+  tools/gen-mcp-tool-authz.py            write every output
+  tools/gen-mcp-tool-authz.py --check    exit 1 if any output is stale (CI, pre-commit)
   tools/gen-mcp-tool-authz.py --live     also compare the repo's registrations
                                          and virtual servers with the cluster
                                          (kubectl, read-only); drift is a warning
@@ -88,6 +100,7 @@ OUTPUT = Path("kubernetes/apps/mcp-system/mcp-gateway/app/authorizationpolicy-to
 ENFORCED_OUTPUT = Path("kubernetes/apps/mcp-system/mcp-gateway/app/authorizationpolicy-tool-authz-enforced.yaml")
 ENFORCED_DENY_FILE = Path("tools/mcp-tool-authz-enforced-deny.yaml")
 ENFORCED_POLICY = "mcp-tool-authz-enforced-deny"
+CONFORMANCE_MIRROR = Path("kubernetes/apps/mcp-system/mcp-conformance/app/resources/enforced-deny.json")
 GATEWAY = "mcp-gateway"
 POLICY_PREFIX = "mcp-tool-authz-"
 UNKNOWN_CONSUMER_POLICY = POLICY_PREFIX + "unknown-consumer"
@@ -312,6 +325,11 @@ def read_enforced(root: Path):
             raise GenError("%s: every entry needs a `tool`" % ENFORCED_DENY_FILE)
         if not isinstance(reason, str) or not reason.strip():
             raise GenError("%s: %s needs a `reason`" % (ENFORCED_DENY_FILE, tool))
+        evidence = e.get("empty_args_rejected")
+        if not isinstance(evidence, str) or not evidence.strip():
+            raise GenError("%s: %s needs `empty_args_rejected`: evidence that the backend refuses a call "
+                           "with arguments {} before the tool acts (mcp-conformance sends exactly that call "
+                           "every run)" % (ENFORCED_DENY_FILE, tool))
         if "*" in tool:
             raise GenError("%s: %r contains '*', which Istio reads as a wildcard" % (ENFORCED_DENY_FILE, tool))
         if tool in seen:
@@ -321,11 +339,11 @@ def read_enforced(root: Path):
     return out
 
 
-def enforced_rules(registrations, virtualservers, enforced):
-    """One exact (method, server, tool) DENY rule per enforced tool."""
+def resolve_enforced(registrations, virtualservers, enforced):
+    """[(federated tool, server, upstream tool)] for the enforced-deny list."""
     owner = build_mapper(registrations)
     prefixed = {r["server"] for r in registrations if r["prefix"]}
-    rules = []
+    resolved = []
     for tool, _ in enforced:
         listed = sorted(v for v, tools in virtualservers.items() if tool in tools)
         if listed:
@@ -338,25 +356,45 @@ def enforced_rules(registrations, virtualservers, enforced):
                            "server" % (tool, server))
         if not upstream:
             raise GenError("enforced-deny tool %r is exactly the prefix of %s" % (tool, server))
-        rules.append({"when": [
-            _when("x-mcp-method", values=["tools/call"]),
-            _when("x-mcp-servername", values=[server]),
-            _when("x-mcp-toolname", values=[upstream]),
-        ]})
-    return rules
+        resolved.append((tool, server, upstream))
+    return resolved
+
+
+def enforced_rules(resolved):
+    """One exact (method, server, tool) DENY rule per enforced tool."""
+    return [{"when": [
+        _when("x-mcp-method", values=["tools/call"]),
+        _when("x-mcp-servername", values=[server]),
+        _when("x-mcp-toolname", values=[upstream]),
+    ]} for _, server, upstream in resolved]
+
+
+def _kustomization(root: Path, directory: Path, why: str) -> dict:
+    kust = root / directory / "kustomization.yaml"
+    if not kust.exists():
+        raise GenError("%s does not exist, so %s" % (kust.relative_to(root), why))
+    try:
+        return yaml.safe_load(kust.read_text()) or {}
+    except (OSError, yaml.YAMLError) as e:
+        raise GenError("%s: cannot read: %s" % (kust.relative_to(root), e)) from e
 
 
 def check_kustomization(root: Path):
-    kust = root / ENFORCED_OUTPUT.parent / "kustomization.yaml"
-    if not kust.exists():
-        raise GenError("%s does not exist, so the enforced deny would never be applied" % kust.relative_to(root))
-    try:
-        resources = (yaml.safe_load(kust.read_text()) or {}).get("resources") or []
-    except (OSError, yaml.YAMLError) as e:
-        raise GenError("%s: cannot read: %s" % (kust, e)) from e
+    why = "the enforced deny would never be applied"
+    resources = _kustomization(root, ENFORCED_OUTPUT.parent, why).get("resources") or []
     if "./" + ENFORCED_OUTPUT.name not in resources and ENFORCED_OUTPUT.name not in resources:
-        raise GenError("%s is not in %s, so the enforced deny would never be applied"
-                       % (ENFORCED_OUTPUT.name, kust.relative_to(root)))
+        raise GenError("%s is not in %s/kustomization.yaml, so %s" % (ENFORCED_OUTPUT.name, ENFORCED_OUTPUT.parent, why))
+
+
+def check_conformance_kustomization(root: Path):
+    """The mirror must ship in the mcp-conformance ConfigMap, under its own name."""
+    app = CONFORMANCE_MIRROR.parent.parent
+    why = "mcp-conformance would never see the enforced-deny list"
+    want = "%s=./%s" % (CONFORMANCE_MIRROR.name, CONFORMANCE_MIRROR.relative_to(app).as_posix())
+    for gen in _kustomization(root, app, why).get("configMapGenerator") or []:
+        if want in (gen.get("files") or []):
+            return
+    raise GenError("%s/kustomization.yaml has no configMapGenerator entry %r, so %s" % (app, want, why))
 
 
 HEADER = """\
@@ -428,16 +466,29 @@ def render_enforced(enforced, rules) -> str:
                                                sort_keys=False, default_flow_style=False, width=1000)
 
 
+def render_mirror(resolved) -> str:
+    doc = {
+        "_generated": ("GENERATED by tools/gen-mcp-tool-authz.py from %s -- do not edit by hand. "
+                       "mcp-conformance Check F calls each tool with arguments {} through every consumer "
+                       "route and requires 403 RBAC." % ENFORCED_DENY_FILE),
+        "deny": [{"tool": t, "server": s, "upstream": u} for t, s, u in resolved],
+    }
+    return json.dumps(doc, indent=2) + "\n"
+
+
 def generate(root: Path):
     """{output path: text, or None for a file that must not exist}."""
     registrations, virtualservers, consumers = read_repo(root)
     out = {OUTPUT: render(build_policies(consumer_sets(registrations, virtualservers, consumers)))}
     enforced = read_enforced(root)
+    resolved = resolve_enforced(registrations, virtualservers, enforced)
     if enforced:
         check_kustomization(root)
-        out[ENFORCED_OUTPUT] = render_enforced(enforced, enforced_rules(registrations, virtualservers, enforced))
+        out[ENFORCED_OUTPUT] = render_enforced(enforced, enforced_rules(resolved))
     else:
         out[ENFORCED_OUTPUT] = None
+    check_conformance_kustomization(root)
+    out[CONFORMANCE_MIRROR] = render_mirror(resolved)
     return out
 
 
@@ -501,6 +552,7 @@ def main(argv=None) -> int:
                 target.unlink()
                 print("removed %s" % rel)
         else:
+            target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text)
             print("wrote %s" % rel)
     if stale:

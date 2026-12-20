@@ -17,7 +17,7 @@
 # so shell syntax here is not rewritten. Defaults come from the CronJob's env.
 set -eu
 
-: "$DEST" "$ETCD_SRC" "$RETAIN_DAYS" "$MAX_DELETE" "$BWLIMIT"
+: "$DEST" "$ETCD_SRC" "$RETAIN_DAYS" "$MAX_DELETE" "$BWLIMIT" "$TRANSFERS"
 
 STAMP=$(date -u +%Y-%m-%d)
 fail=0
@@ -41,9 +41,10 @@ sync_one() {
     --max-delete "$MAX_DELETE" \
     --bwlimit "$BWLIMIT" \
     --checkers 16 \
-    --transfers 4 \
+    --transfers "$TRANSFERS" \
     --stats 10m \
     --stats-one-line \
+    --stats-log-level NOTICE \
     --log-level NOTICE; then
     echo "ok $name"
   else

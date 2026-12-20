@@ -221,7 +221,15 @@ kubectl -n storage create job --from=cronjob/garage-replica garage-replica-manua
 kubectl -n storage logs -f -l app.kubernetes.io/name=garage-replica
 ```
 
-Each source prints `ok`, `FAILED` or `REFUSED`. A `REFUSED` bucket was
+Progress prints every 10 minutes. Each source prints `ok`, `FAILED` or
+`REFUSED`.
+
+The copy is bound by per-file latency, not bandwidth: Garage holds ~187k
+objects, mostly KB-sized WAL files. While beast's RAID6 runs its monthly
+`check` scrub (`cat /proc/mdstat` on beast), each small synced write takes
+seconds, and a run can crawl to well under one file per second. That's
+expected; don't throttle the scrub. The next run after it finishes catches
+up, since rclone resumes where the last run stopped. A `REFUSED` bucket was
 emptied in Garage: if that was intended (an app was decommissioned),
 remove `current/<bucket>` on beast by hand.
 

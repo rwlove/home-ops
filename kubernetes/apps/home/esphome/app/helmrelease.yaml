@@ -264,8 +264,25 @@ spec:
               - ports:
                   - port: "6052"
                     protocol: TCP
-          # esphome-mcp (mcp-system) drives the dashboard API — list/edit/validate
-          # over HTTP and compile/flash/logs over WebSocket, all on 6052.
+          # MCP gateway -> the Device Builder's own MCP endpoint (POST /api/mcp).
+          # Two identities: the broker (discovery) and the Istio gateway pods
+          # (every tools/call). Their egress halves are in
+          # mcp-system/esphome-mcp/app/cnp-allow.yaml and
+          # mcp-system/mcp-gateway/app/cnp-allow.yaml. L4 only: the gateway
+          # route (esphome-device-builder) forwards /api/mcp and nothing else.
+          - fromEndpoints:
+              - matchLabels:
+                  io.kubernetes.pod.namespace: mcp-system
+                  app.kubernetes.io/name: mcp-gateway
+              - matchLabels:
+                  io.kubernetes.pod.namespace: mcp-system
+                  gateway.networking.k8s.io/gateway-name: mcp-gateway
+            toPorts:
+              - ports:
+                  - port: "6052"
+                    protocol: TCP
+          # esphome-mcp (mcp-system), the retired wrapper: drove the legacy
+          # dashboard API on 6052. Removed with the wrapper.
           - fromEndpoints:
               - matchLabels:
                   io.kubernetes.pod.namespace: mcp-system

@@ -79,6 +79,12 @@ UPSTREAM_METHODS = ["tools/call", "prompts/get", "resources/read"]
 VS_HEADER = "x-mcp-virtualserver"
 CONSUMER_HEADER = "x-mcp-consumer"
 MCP_HOST = "mcp.${SECRET_DOMAIN}"
+# The controller's write RBAC is a Role bound in this namespace only (the
+# post-render patch in mcp-gateway/app/helmrelease.yaml, tracked in #17495).
+# It writes in the namespace of every extension, registration and virtual
+# server, so one placed anywhere else would fail to reconcile silently.
+MCP_NAMESPACE = "mcp-system"
+MCP_KINDS = ("MCPGatewayExtension", "MCPServerRegistration", "MCPVirtualServer")
 
 
 class GenError(Exception):
@@ -87,7 +93,7 @@ class GenError(Exception):
 
 # A file holding one of the kinds the policy is generated from. Matched on the
 # raw bytes so that a file that does not decode is still recognised.
-_KIND_RE = re.compile(rb"""["']?kind["']?\s*:\s*["']?(MCPServerRegistration|MCPVirtualServer|HTTPRoute)\b""")
+_KIND_RE = re.compile(rb"""["']?kind["']?\s*:\s*["']?(MCPGatewayExtension|MCPServerRegistration|MCPVirtualServer|HTTPRoute)\b""")
 
 
 def load_docs(root: Path):
@@ -139,6 +145,11 @@ def read_repo(root: Path):
         kind = doc.get("kind")
         meta = doc.get("metadata") or {}
         spec = doc.get("spec") or {}
+        if kind in MCP_KINDS and namespace_of(root, path, doc) != MCP_NAMESPACE:
+            raise GenError(
+                "%s: %s %s is in namespace %r; every MCP resource must be in %s, the only "
+                "namespace the controller can write in (see #17495)"
+                % (path, kind, meta.get("name"), namespace_of(root, path, doc), MCP_NAMESPACE))
         if kind == "MCPServerRegistration":
             ns = namespace_of(root, path, doc)
             registrations.append({"server": "%s/%s" % (ns, meta["name"]), "prefix": spec.get("prefix") or ""})

@@ -68,9 +68,7 @@ Before the PR that adds the app merges:
    ```
 
    Without the label, `mediaops-0` stays Pending.
-3. Take an on-demand CNPG Backup of `postgres-videodupfinder` and confirm
-   it completed.
-4. Confirm videodupfinder has no upgrade or fix job mid-operation. The
+3. Confirm videodupfinder has no upgrade or fix job mid-operation. The
    same PR scales it to 0 replicas: the catalog import (migration 3)
    refuses while a videodupfinder session is open.
 

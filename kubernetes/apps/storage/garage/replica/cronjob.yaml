@@ -1,0 +1,109 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/cronjob-batch-v1.json
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: garage-replica
+spec:
+  # Every 6h, offset from the 00:00 CNPG ScheduledBackups so the night's base
+  # backups are complete before the 01:30 run copies them. On demand:
+  # kubectl -n storage create job --from=cronjob/garage-replica <name>
+  schedule: "30 1,7,13,19 * * *"
+  timeZone: America/New_York
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  failedJobsHistoryLimit: 3
+  successfulJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # The first run copies everything (~150G at the 60M cap, about 45 min);
+      # later runs copy only new WAL and base backups.
+      activeDeadlineSeconds: 20400
+      backoffLimit: 1
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          annotations:
+            k8tz.io/inject: "false"
+          labels:
+            app.kubernetes.io/name: garage-replica
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: rclone
+              image: ghcr.io/rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
+              command: ["/bin/sh", "/scripts/replicate.sh"]
+              env:
+                - name: BWLIMIT
+                  value: 60M
+                - name: DEST
+                  value: /replica
+                - name: ETCD_SRC
+                  value: /etcd-snapshots
+                - name: HOME
+                  value: /tmp
+                # Per-source cap on deletions in one run. Deletions are moved
+                # into deleted/<date>/ anyway; the cap turns a mass delete
+                # (bucket purge, retention bug) into a failed run and an alert.
+                - name: MAX_DELETE
+                  value: "5000"
+                - name: RCLONE_CACHE_DIR
+                  value: /tmp/rclone-cache
+                - name: RCLONE_CONFIG
+                  value: /config/rclone.conf
+                - name: RETAIN_DAYS
+                  value: "14"
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 256Mi
+                limits:
+                  memory: 1Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - name: config
+                  mountPath: /config
+                  readOnly: true
+                - name: etcd-snapshots
+                  mountPath: /etcd-snapshots
+                  readOnly: true
+                - name: replica
+                  mountPath: /replica
+                - name: script
+                  mountPath: /scripts
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: config
+              secret:
+                secretName: garage-replica-secret
+                items:
+                  - key: rclone.conf
+                    path: rclone.conf
+                    mode: 0400
+            - name: etcd-snapshots
+              persistentVolumeClaim:
+                claimName: garage-replica-etcd-source-pvc
+                readOnly: true
+            - name: replica
+              persistentVolumeClaim:
+                claimName: garage-replica-pvc
+            - name: script
+              configMap:
+                name: garage-replica-script
+            - name: tmp
+              emptyDir:
+                sizeLimit: 1Gi

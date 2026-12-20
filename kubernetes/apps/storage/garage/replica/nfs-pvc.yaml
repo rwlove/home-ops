@@ -1,0 +1,78 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolume-v1.json
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: garage-replica-pv
+spec:
+  capacity:
+    storage: 1Ti
+  accessModes:
+    - ReadWriteMany
+  storageClassName: garage-replica
+  persistentVolumeReclaimPolicy: Retain
+  # The second copy of Garage, on beast's RAID6 array (Garage itself is on a
+  # single non-RAID SSD on brain). The directory must exist and be owned by
+  # 65534:65534; see docs/src/garage_restore.md (Replica on beast).
+  nfs:
+    server: "${NFS_HOST_2}"
+    path: /mnt/mass_storage/kubernetes/garage-replica
+  mountOptions:
+    - nfsvers=4.2
+    - nconnect=8
+    - hard
+    - noatime
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolumeclaim-v1.json
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: garage-replica-pvc
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: garage-replica
+  volumeName: garage-replica-pv
+  resources:
+    requests:
+      storage: 1Ti
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolume-v1.json
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: garage-replica-etcd-source-pv
+spec:
+  capacity:
+    storage: 50Gi
+  accessModes:
+    - ReadOnlyMany
+  storageClassName: garage-replica-etcd-source
+  persistentVolumeReclaimPolicy: Retain
+  # Read-only view of the etcd snapshot directory (written by
+  # kube-system/etcd-snapshot), which shares Garage's disk on brain.
+  nfs:
+    server: "${NFS_HOST_0}"
+    path: /mnt/kubernetes/etcd-snapshots
+    readOnly: true
+  mountOptions:
+    - nfsvers=4.2
+    - hard
+    - noatime
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolumeclaim-v1.json
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: garage-replica-etcd-source-pvc
+spec:
+  accessModes:
+    - ReadOnlyMany
+  storageClassName: garage-replica-etcd-source
+  volumeName: garage-replica-etcd-source-pv
+  resources:
+    requests:
+      storage: 50Gi

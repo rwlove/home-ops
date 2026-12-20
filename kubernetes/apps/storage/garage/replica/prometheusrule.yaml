@@ -1,0 +1,46 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: garage-replica-rules
+spec:
+  groups:
+    - name: garage-replica
+      rules:
+        # The CronJob runs every 6h, so 13h is two missed runs plus slack. It
+        # fails on purpose when a bucket would lose more than MAX_DELETE
+        # objects or a source bucket lists empty while its replica does not,
+        # so this alert is also the mass-delete tripwire.
+        - alert: GarageReplicaStale
+          annotations:
+            summary: No successful Garage replica run in over 13h
+            description: |
+              garage-replica last succeeded {{ $value | humanizeDuration }} ago
+              (schedule is every 6h). The copy of every CNPG Barman archive and
+              the etcd snapshots on beast is going stale; Garage itself is on a
+              single non-RAID disk. Read the last run with
+              kubectl -n storage logs -l app.kubernetes.io/name=garage-replica --tail=100
+              and look for REFUSED / FAILED lines. See docs/src/garage_restore.md
+              (Replica on beast).
+          expr: |
+            time() - kube_cronjob_status_last_successful_time{namespace="storage",cronjob="garage-replica"} > 13 * 3600
+          for: 1h
+          labels:
+            severity: warning
+        # The metric does not exist until the first success, so the stale
+        # expression cannot fire on a CronJob that never worked (directory
+        # missing on beast, missing 1Password item).
+        - alert: GarageReplicaNeverSucceeded
+          annotations:
+            summary: garage-replica has never completed successfully
+            description: |
+              kube_cronjob_status_last_successful_time for garage-replica has been
+              absent for 14h. First-run setup is probably incomplete (the
+              directory on beast or the garage-replica item in 1Password). See
+              docs/src/garage_restore.md (Replica on beast).
+          expr: |
+            absent(kube_cronjob_status_last_successful_time{namespace="storage",cronjob="garage-replica"})
+          for: 14h
+          labels:
+            severity: warning

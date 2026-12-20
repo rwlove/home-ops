@@ -68,6 +68,16 @@ spec:
             imageFormat: "2"
           reclaimPolicy: Delete
 
+    # The Ceph daemon image (also the toolbox image). Pinned here, not left to
+    # the chart default, which tracks whatever Ceph the chart author last
+    # tested. cephClusterSpec must NOT carry its own cephVersion: a non-empty
+    # one overrides this. Renovate tracks the tag (customManagers.json5). A
+    # Ceph bump is irreversible (no downgrade) and rolls every mon/mgr/OSD, so
+    # it is never auto-merged; never roll it back through Helm (#13662, see
+    # disableWait above).
+    cephImage:
+      tag: v20.2.5
+
     cephClusterSpec:
       # One bare-metal chassis is one OSD; re-protecting a whole chassis onto
       # the rest would overfill the small OSDs. See ceph_chassis_failure_domain.md.
@@ -88,7 +98,10 @@ spec:
       # ceph_default alerts; the module's tunables are already at their
       # memory-safe defaults, so the leak was a genuine upstream bug on 20.2.2;
       # it no longer reproduces on 20.2.4, so the periodic recycle CronJob that
-      # mitigated it was retired, #17026). So the dashboard has no reason to
+      # mitigated it was retired, #17026). A much slower, separate leak remains
+      # on 20.2.2-20.2.4: ~2.5 MiB/h on the active mgr only (cross-module
+      # remote() PyObject leak, ceph tracker #77724), fixed by ceph/ceph#69857
+      # in 20.2.5. So the dashboard has no reason to
       # stay off — re-enabled here (reverts #13086).
       dashboard:
         enabled: true
@@ -181,7 +194,8 @@ spec:
             # The active mgr leaked memory linearly (~330Mi/hr) — not a stable
             # "creep" — driven by the dashboard module (ceph#48792), now disabled
             # above along with restful. 940Mi→1536Mi (#12513) only extended the
-            # OOMKill period. On Ceph 20.2.4 the leak is gone (see #17026), so
+            # OOMKill period. The prometheus-module leak is gone on 20.2.4 (#17026);
+            # the slower ~2.5 MiB/h remote() leak (#77724) remains until 20.2.5.
             # 1536Mi stays as the OOM ceiling (unchanged).
             memory: 1536Mi
           requests:

@@ -62,6 +62,23 @@
       datasourceTemplate: "docker",
     },
     {
+      // The Ceph daemon image lives in the CephCluster values as
+      // `cephImage.tag`, a field no built-in manager reads, so Renovate
+      // never proposed a Ceph bump (20.2.5 shipped unnoticed). Scoped to the
+      // rook-ceph cluster HelmRelease. Gating (no auto-merge, no major, no
+      // digest pin, stable tags only) lives in packageRules.json5.
+      customType: "regex",
+      description: "Process Ceph daemon image (cephImage.tag)",
+      managerFilePatterns: [
+        "/^kubernetes/apps/rook-ceph/rook-ceph/cluster/helmrelease\\.yaml$/",
+      ],
+      matchStrings: [
+        "\\n    cephImage:\\n      tag:\\s+(?<currentValue>v\\d+\\.\\d+\\.\\d+)\\n",
+      ],
+      depNameTemplate: "quay.io/ceph/ceph",
+      datasourceTemplate: "docker",
+    },
+    {
       // Handles the inline annotation form:
       //   # renovate: datasource=github-releases depName=owner/repo
       //   someKey: v1.2.3

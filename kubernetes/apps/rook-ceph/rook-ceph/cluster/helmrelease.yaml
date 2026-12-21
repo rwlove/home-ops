@@ -74,7 +74,9 @@ spec:
     # one overrides this. Renovate tracks the tag (customManagers.json5). A
     # Ceph bump is irreversible (no downgrade) and rolls every mon/mgr/OSD, so
     # it is never auto-merged; never roll it back through Helm (#13662, see
-    # disableWait above).
+    # disableWait above). Renovate matches this block by regex: keep `tag:` as
+    # a bare vX.Y.Z on its own line. A dated tag (vX.Y.Z-YYYYMMDD) or a
+    # trailing comment on the line silently stops tracking.
     cephImage:
       tag: v20.2.5
 
@@ -288,6 +290,13 @@ spec:
             keyGeneration: 2
 
       storage:
+        # Restart one OSD at a time during a Ceph upgrade. The default (20)
+        # lets Rook restart every OSD that `ceph osd ok-to-stop` clears at once;
+        # the four beast-VM OSDs share a chassis, so they would all go down
+        # together with 53 PGs at exactly min_size. Serial costs a few extra
+        # minutes and gives a 20.2.5 canary. Added for the 20.2.5 roll; safe to
+        # leave, or drop afterwards to restore the default.
+        osdMaxUpdatesInParallel: 1
         config:
           osdsPerDevice: "1"
         nodes:

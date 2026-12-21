@@ -94,11 +94,36 @@ against.
   `probe_duration_seconds{job=~"probe/observability/ollama.*"}` for
   latency, `probe_success{job=~"probe/observability/ollama.*"}` for
   up/down.
+- **Model residency (inference GPU warm set)** — `ollama:model_resident`
+  (label `model`, 1 = loaded, 0 = not) is each warm-set model's
+  load/unload timeline, from a 1-minute read-only `/api/ps` probe.
+  `changes(ollama:model_resident[24h])` counts unloads plus reloads.
+  Unload REASONS are only in Loki (`{namespace="ai", app="ollama"}`), on
+  Debug lines: `timer expired, expiring to unload` (keep-alive ran out),
+  `adding timer ... duration=` not `2562047h…` (a client sent a finite
+  keep-alive), `unloading one to make room` (a model outside the warm set
+  loaded at the cap), `evicting` / `OOM detected` (out of VRAM). The `[GIN]`
+  line just before an event holds the caller's IP.
 - **cuda_ready** — `gpu_operator_node_cuda_ready` is a per-node
   validator-run artifact, not a standalone health signal: a node that
   never had an `nvidia-cuda-validator` Job execute reads `0` even when
   the GPU and driver are fine. Confirm via `nvidia.com/gpu` node
   allocatable and DCGM data before treating a `0` here as a finding.
+
+## Standing duty — the warm set stays loaded
+The inference GPU keeps a fixed warm set of models loaded (pinned with
+keep-alive -1, one warm probe per model, the loaded-model cap equal to the
+set size). A cold load costs 25-45 s on a user-facing path, so an unload is
+a finding even if it healed. On every check:
+1. Every warm-set model is resident now (`ollama:model_resident == 1`).
+2. Count residency changes over the window. Any unload gets a cause from
+   the Loki lines above, and the responsible client from the `[GIN]` IP.
+3. Packing still holds: the number of loaded models equals the cap, no
+   model outside the warm set is loaded, and VRAM headroom still covers
+   co-resident bursts.
+Propose the fix for the cause, never only the symptom. Examples: a client
+that stops sending keep_alive, a model to remove, a cap to change together
+with the warm-set doc. A reload alone is not a fix.
 
 ## How you work
 1. Restate the goal in inference terms (which model server, on which accelerator,

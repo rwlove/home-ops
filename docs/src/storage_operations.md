@@ -310,13 +310,19 @@ Longhorn stops scheduling new replicas to a disk below that threshold.
 ## Garage (S3)
 
 Deployment: `kubernetes/apps/storage/garage/`, namespace `storage`,
-StatefulSet `garage`. Exposed at `s3.${SECRET_DOMAIN}` externally and
+Deployment `garage` (one replica, `Recreate`). Exposed at
+`s3.${SECRET_DOMAIN}` externally and
 `garage.storage.svc.cluster.local:3900` (S3 API) /
-`:3903` (admin API) in-cluster. Substrate is two NFS-backed PVCs on
-brain (`/mnt/kubernetes/garage/data`, `/mnt/kubernetes/garage/meta`),
-provisioned as static PV/PVC pairs via
-`kubernetes/apps/storage/garage/app/nfs-pvc.yaml` — not a StorageClass
-provisioner.
+`:3903` (admin API) in-cluster. Substrate:
+
+- **Object data:** NFS on brain (`/mnt/kubernetes/garage/data`), a static
+  PV/PVC pair in `kubernetes/apps/storage/garage/app/nfs-pvc.yaml`.
+- **Metadata (LMDB):** the ceph-block RWO PVC `garage-meta-ceph`
+  (`meta-pvc.yaml`), with `metadata_fsync = true`. LMDB must not run on
+  NFS, so it moved off brain on 2026-12-21.
+- **Metadata snapshots** (every 6h, last two kept): NFS on brain,
+  `/mnt/kubernetes/garage/meta/snapshots`, mounted at `/meta-snapshots`.
+  The root of that volume still holds the pre-migration metadata.
 
 This cluster runs Garage as a **single-node deployment**
 (`replication_factor = 1` in `resources/configuration.toml`) — layout
@@ -330,16 +336,16 @@ quorum to reason about.
 kubectl -n storage get pods -l app.kubernetes.io/name=garage
 
 # Garage's own status — node health, layout, capacity as Garage sees it
-kubectl -n storage exec sts/garage -- garage status
+kubectl -n storage exec deploy/garage -c app -- /garage status
 
 # Bucket listing
-kubectl -n storage exec sts/garage -- garage bucket list
+kubectl -n storage exec deploy/garage -c app -- /garage bucket list
 
 # Per-bucket size/object count
-kubectl -n storage exec sts/garage -- garage bucket info <bucket-name>
+kubectl -n storage exec deploy/garage -c app -- /garage bucket info <bucket-name>
 
 # Cluster layout (node roles, assigned capacity)
-kubectl -n storage exec sts/garage -- garage layout show
+kubectl -n storage exec deploy/garage -c app -- /garage layout show
 ```
 
 `garage repair --yes scrub` is available for metadata corruption
@@ -357,7 +363,7 @@ actually tight, or vice versa. Check both before approving growth:
 
 ```bash
 # Garage's view
-kubectl -n storage exec sts/garage -- garage layout show
+kubectl -n storage exec deploy/garage -c app -- /garage layout show
 
 # The actual filesystem underneath
 ssh brain 'df -h /mnt/mass_storage'

@@ -8,13 +8,19 @@ the running deployment before executing destructive steps.
 
 - Deployment: `kubernetes/apps/storage/garage/`
 - API endpoint: `s3.${SECRET_DOMAIN}`
-- Substrate: NFS-backed PVCs on `brain`
-  - `/mnt/kubernetes/garage/data/` — object data
-  - `/mnt/kubernetes/garage/meta/` — Garage internal metadata
-- Both directories are on `brain`'s `/mnt/kubernetes`, an XFS logical
+- Substrate:
+  - `/mnt/kubernetes/garage/data/` on `brain` (NFS) — object data
+  - ceph-block PVC `garage-meta-ceph` — Garage metadata (LMDB), since
+    2026-12-21. LMDB must not run on NFS.
+  - `/mnt/kubernetes/garage/meta/snapshots/` on `brain` (NFS) — metadata
+    snapshots every 6h (last two kept). The root of
+    `/mnt/kubernetes/garage/meta/` still holds the pre-migration
+    metadata, including `node_key`.
+- The brain paths are on `brain`'s `/mnt/kubernetes`, an XFS logical
   volume (`ssd_storage`) on a **single SATA SSD** (Samsung 870 EVO 2TB).
-  There is **no RAID and no disk redundancy**: one disk failure loses the
-  whole Garage substrate. This is not the `/mnt/mass_storage` RAID6 array.
+  There is **no RAID and no disk redundancy**: one disk failure loses all
+  object data and the snapshots. This is not the `/mnt/mass_storage`
+  RAID6 array.
 - **Second copy:** the `garage-replica` CronJob copies every bucket (and
   the etcd snapshots, which share this disk) to beast's RAID6 array every
   6h. See [Replica on beast](#replica-on-beast).
@@ -46,15 +52,15 @@ Pod is in CrashLoopBackOff but the NFS-backed PVCs are healthy.
 1. Diagnose:
 
    ```sh
-   kubectl -n storage logs sts/garage --previous
-   kubectl -n storage describe pod garage-0
+   kubectl -n storage logs deploy/garage -c app --previous
+   kubectl -n storage describe pod -l app.kubernetes.io/name=garage
    ```
 
 2. Common causes:
    - Metadata DB corruption — Garage writes to `meta/` and a hard
      crash can leave the LMDB-style metadata wedged. Logs show
      `lmdb error: MDB_CORRUPTED`.
-   - Disk full — `meta/` or `data/` directory at 100%.
+   - Disk full — `garage-meta-ceph` or the NFS data directory at 100%.
    - Network partition — Garage couldn't reach its peers (in a
      multi-replica setup; this cluster runs single-replica, so
      this is rare).
@@ -62,18 +68,23 @@ Pod is in CrashLoopBackOff but the NFS-backed PVCs are healthy.
 3. For metadata corruption: Garage has a `garage repair` subcommand:
 
    ```sh
-   kubectl -n storage exec sts/garage -- garage repair --yes scrub
+   kubectl -n storage exec deploy/garage -c app -- /garage repair --yes scrub
    ```
 
-4. For disk-full: free space on the NFS mount on brain or expand
-   the underlying filesystem.
-5. Pod auto-recovers once root cause is fixed.
+4. For disk-full: expand `garage-meta-ceph` (ceph-block allows volume
+   expansion; raise the request in `meta-pvc.yaml`), or free space on
+   the NFS mount on brain.
+5. If the LMDB is corrupt beyond `repair`, restore it from a snapshot
+   (see [Scenario D](#scenario-d--metadata-volume-lost-ceph-loss)): a
+   snapshot is at most 6h old.
+6. Pod auto-recovers once root cause is fixed.
 
 ### Scenario B — NFS substrate PVCs lost
 
 The brain NFS mounts are gone (filesystem wipe, SSD failure, etc.).
 The substrate is a single SSD with no redundancy, so a disk failure
-produces exactly this scenario.
+produces exactly this scenario. The metadata on `garage-meta-ceph`
+survives, but it indexes blocks that no longer exist.
 
 **What this means in practice:**
 
@@ -101,8 +112,10 @@ produces exactly this scenario.
    `kubernetes/apps/storage/garage/app/` reference these by NFS
    server + path. Once the exports return, the PVCs bind on next
    pod restart.
-4. Garage starts with an empty `meta/` and `data/` — it's a fresh
-   cluster from Garage's perspective.
+4. Start Garage fresh: with Garage scaled to 0, empty `garage-meta-ceph`
+   too (destructive, so get approval). Don't keep the old metadata:
+   it lists every object as present, so the copy-back in step 6 would
+   skip them all. It's a fresh cluster from Garage's perspective.
 5. Recreate buckets by reconciling Flux (the
    `objectbucketclaim.objectbucket.io/v1alpha1` resources in each
    app's manifests will re-request their buckets).
@@ -123,19 +136,48 @@ have data.
 1. Check brain:
 
    ```sh
-   ssh brain 'ls -la /mnt/kubernetes/garage/data/ /mnt/kubernetes/garage/meta/'
+   ssh brain 'ls -la /mnt/kubernetes/garage/data/ /mnt/kubernetes/garage/meta/snapshots/'
    ```
 
-2. **If substrate is intact:** Garage sees the existing data + meta
-   on first start, reconstitutes its bucket list automatically.
-   All previous buckets and objects appear. No further action
-   needed.
+2. **If the data is intact:** the metadata on `garage-meta-ceph` went
+   with Ceph, so restore it from the newest snapshot with
+   [Scenario D](#scenario-d--metadata-volume-lost-ceph-loss).
+3. **If the data is empty/missing:** treat as Scenario B.
 
-3. **If substrate is empty/missing:** treat as Scenario B.
+### Scenario D — metadata volume lost (Ceph loss)
 
-The substrate is on `brain` and persists across cluster
-destruction by design — that's the whole point of NFS-backed
-Garage. So Scenario C is almost always "intact" in practice.
+`garage-meta-ceph` is gone or its LMDB is corrupt beyond
+`garage repair`, but the object data on brain is intact. Restore the
+metadata from the newest 6-hourly snapshot on brain. Steps 3 and 4 were
+tested against a throwaway Garage v2.6.0 on 2026-12-21. Objects written
+after the snapshot are lost from Garage's index; step 6 refills them
+from the replica.
+
+1. `flux -n storage suspend hr garage`, then
+   `kubectl -n storage scale deploy garage --replicas 0`.
+2. Make sure `garage-meta-ceph` exists and is empty. Flux recreates it
+   from `meta-pvc.yaml` if it's missing.
+3. From a pod that runs as `3000:3002` and mounts `garage-meta-pvc` at
+   `/nfs` and `garage-meta-ceph` at `/meta`:
+
+   ```sh
+   S=$(ls /nfs/snapshots | tail -1)
+   mkdir /meta/db.lmdb
+   cp /nfs/snapshots/$S/db.lmdb /meta/db.lmdb/data.mdb   # a file, renamed
+   cp -p /nfs/node_key /nfs/node_key.pub /nfs/cluster_layout \
+     /nfs/data_layout /nfs/peer_list /meta/
+   ```
+
+   The snapshot is a single file named `db.lmdb`. LMDB needs it as
+   `db.lmdb/data.mdb`. `node_key` is the node's identity and never
+   changes. The layout files at the NFS root date from the 2026-12-21
+   migration, so redo any `garage layout` change made since.
+4. Delete that pod, run `flux -n storage resume hr garage`, then check
+   `garage status` (node healthy) and `garage bucket list`.
+5. Run `garage repair -a --yes tables`, per Garage's recovery doc.
+6. Fill the gap since the snapshot from the replica on beast
+   ([path 1](#restore-paths)): `rclone copy` adds only the objects
+   Garage is missing.
 
 ## Replica on beast
 

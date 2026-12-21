@@ -1,6 +1,14 @@
+# LMDB must not live on NFS (lmdb.h: remote filesystems break locking and
+# mmap sync), so metadata is on a ceph-block RWO PVC. Snapshots go to
+# brain's NFS (the old meta volume), off Ceph, so a Ceph loss still leaves
+# a snapshot at most 6h old.
 metadata_dir = "/meta"
+metadata_snapshots_dir = "/meta-snapshots"
 data_dir = "/data"
 db_engine = "lmdb"
+# RF=1: no peer to resync from after an unclean shutdown, so pay the
+# fsync cost to keep the LMDB consistent.
+metadata_fsync = true
 metadata_auto_snapshot_interval = "6h"
 
 replication_factor = 1

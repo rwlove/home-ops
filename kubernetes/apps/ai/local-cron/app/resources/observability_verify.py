@@ -30,6 +30,14 @@ claim the local model has gotten wrong are checked against Prometheus.
    problem. A chunk that names exactly one alertname seen in ALERTS over the
    last 6h, where that alert has NO firing series now AND (it is pending now OR
    the chunk itself calls it pending), is DROPPED.
+   Per instance too: the 2026-12-21 12:18 mail carried
+   "BlackboxIoTDeviceUnreachable/kodi-bedroom -- currently pending (not yet
+   firing)" next to a real reolink-frontdoor finding. The alertname was firing
+   (for the camera), so the name-level check kept the kodi-bedroom chunk. When
+   the named alert IS firing, a chunk that calls it pending, names a label
+   value (instance, device, pod ...) seen on that alert in 6h but not on any
+   of its firing series now, and names none of the firing-only values, is
+   DROPPED.
 
 FAIL-SAFE DIRECTION: PROM_URL unset, Prometheus unreachable, an empty or
 unparseable result, or an unmatched node/alert name -> that chunk/figure is
@@ -166,17 +174,66 @@ def correct_free_figures(body, log=None, query=None):
 # unknown word, leaving the chunk with no named alert.
 _ALERT_TOKEN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9]{5,}(?![A-Za-z0-9])")
 _PENDING_WORD = re.compile(r"(?i)\bpending\b")
-Q_ALERTS_SEEN = "count by (alertname) (max_over_time(ALERTS[6h]))"
-Q_ALERTS_NOW = "count by (alertname, alertstate) (ALERTS)"
+# Full series, not `count by (alertname)`: the per-instance check needs labels.
+Q_ALERTS_SEEN = "max_over_time(ALERTS[6h])"
+Q_ALERTS_NOW = "ALERTS"
+# Labels that never tell two series of one alert apart (or that every chunk
+# mentions anyway); the rest -- instance, device, pod, ... -- identify a series.
+_NON_IDENTIFYING = {"__name__", "alertname", "alertstate", "severity",
+                    "namespace", "job", "prometheus"}
+
+
+def _ident_values(metric):
+    """A series' identifying label values. Short or numeric values are skipped:
+    they match chunk text by accident."""
+    return {v for k, v in metric.items()
+            if k not in _NON_IDENTIFYING and len(v) >= 3 and not v.isdigit()}
+
+
+def _mentions(chunk, value):
+    return re.search(r"(?<![A-Za-z0-9])" + re.escape(value) + r"(?![A-Za-z0-9])",
+                     chunk) is not None
+
+
+def _pending_instance_chunk(chunk, firing_vals, other_vals):
+    """True when a chunk about a FIRING alert is really about one of its
+    non-firing series: it says pending, names a value only non-firing series
+    carry, and names none that only firing series carry."""
+    if not _PENDING_WORD.search(chunk):
+        return False
+    firing_only = firing_vals - other_vals
+    other_only = other_vals - firing_vals
+    return (any(_mentions(chunk, v) for v in other_only)
+            and not any(_mentions(chunk, v) for v in firing_only))
+
+
+def _series_key(metric):
+    """One alert series regardless of state: pending and firing share it."""
+    return frozenset((k, v) for k, v in metric.items() if k != "alertstate")
 
 
 def drop_pending_only(body, log=None, query=None):
-    seen = {m.get("alertname") for m, _ in query(Q_ALERTS_SEEN)} - {None}
+    seen_rows = [m for m, _ in query(Q_ALERTS_SEEN) if m.get("alertname")]
+    seen = {m["alertname"] for m in seen_rows}
     if not seen:
         return body
-    firing, pending = set(), set()
-    for m, _ in query(Q_ALERTS_NOW):
-        (firing if m.get("alertstate") == "firing" else pending).add(m.get("alertname"))
+    now_rows = [m for m, _ in query(Q_ALERTS_NOW) if m.get("alertname")]
+    firing, pending, firing_vals = set(), set(), {}
+    firing_keys = set()
+    for m in now_rows:
+        name = m["alertname"]
+        if m.get("alertstate") == "firing":
+            firing.add(name)
+            firing_keys.add(_series_key(m))
+            firing_vals.setdefault(name, set()).update(_ident_values(m))
+        else:
+            pending.add(name)
+    # Values of the series that are NOT firing now: pending now, or seen in 6h
+    # and since resolved.
+    other_vals = {}
+    for m in seen_rows + now_rows:
+        if _series_key(m) not in firing_keys:
+            other_vals.setdefault(m["alertname"], set()).update(_ident_values(m))
     chunks = longhorn_verify._split_chunks(body)
     kept, dropped = [], []
     for c in chunks:
@@ -185,6 +242,10 @@ def drop_pending_only(body, log=None, query=None):
             name = next(iter(named))
             if name not in firing and (name in pending or _PENDING_WORD.search(c)):
                 dropped.append(name)
+                continue
+            if name in firing and _pending_instance_chunk(
+                    c, firing_vals.get(name, set()), other_vals.get(name, set())):
+                dropped.append(name + " (non-firing instance)")
                 continue
         kept.append(c)
     if not dropped:

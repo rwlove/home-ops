@@ -1705,15 +1705,15 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#vectorchord-as-an-image-volume-postgres-immich" class="md-nav__link">
+  <a href="#vectorchord-as-an-image-volume" class="md-nav__link">
     <span class="md-ellipsis">
       
-        VectorChord as an image volume (postgres-immich)
+        VectorChord as an image volume
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="VectorChord as an image volume (postgres-immich)">
+    <nav class="md-nav" aria-label="VectorChord as an image volume">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -3248,15 +3248,15 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#vectorchord-as-an-image-volume-postgres-immich" class="md-nav__link">
+  <a href="#vectorchord-as-an-image-volume" class="md-nav__link">
     <span class="md-ellipsis">
       
-        VectorChord as an image volume (postgres-immich)
+        VectorChord as an image volume
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="VectorChord as an image volume (postgres-immich)">
+    <nav class="md-nav" aria-label="VectorChord as an image volume">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -3437,20 +3437,21 @@ ObjectStore/ScheduledBackup pair unless you have a real reason to
 deviate from the fleet.</p>
 <p>Almost every cluster runs 3 instances (1 primary + 2 standbys) on
 PostgreSQL 18.7 (stock <code>ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie</code>
-from the <code>postgresql</code> catalog, 24 of 28 clusters as of 2026-12-21).
-Two image families sit outside that stock image, and
+from the <code>postgresql</code> catalog, 25 of 28 clusters as of 2026-12-21).
+Two clusters sit outside that stock image, and
 you should check the live <code>status.image</code> before planning a coordinated
 bump: <code>postgres-adventurelog</code> runs <code>cloudnative-pg/postgis</code> (PostGIS
-3.7.0, <code>18.7-3.7.0-standard-bookworm</code>), and <code>postgres-khoj</code> and
-<code>postgres-langgraph-memory</code> run <code>tensorchord/cloudnative-vectorchord</code>
-(VectorChord 1.1.1 + pgvector, <code>18.6-1.1.1</code>) because they need those
-extensions. <code>postgres-immich</code> runs the stock <code>18.7-standard-trixie</code>
-image (digest-pinned, <code>postgresql-vchord</code> catalog) with VectorChord
-mounted as an image volume; see
-<a href="#vectorchord-as-an-image-volume-postgres-immich">VectorChord as an image volume</a>.
-All four were moved to PG 18 on 2026-11-21 (adventurelog 16 -&gt; 18; the
-vectorchord three 14 -&gt; 14.24-1.1.1 -&gt; 18.6-1.1.1, PG14 having reached
-community EOL on 2026-11-12). Their images are digest-pinned and are
+3.7.0, <code>18.7-3.7.0-standard-bookworm</code>), and <code>postgres-immich</code> and
+<code>postgres-langgraph-memory</code> run a digest-pinned copy of the stock
+<code>18.7-standard-trixie</code> image (<code>postgresql-vchord</code> catalog) with
+VectorChord mounted as an image volume; see
+<a href="#vectorchord-as-an-image-volume">VectorChord as an image volume</a>.
+<code>postgres-khoj</code> needs only pgvector, which the stock image bundles, so
+it is one of the 25. All of these were moved to PG 18 on 2026-11-21
+(adventurelog 16 -&gt; 18; the three vector clusters 14 -&gt; 14.24-1.1.1 -&gt;
+18.6-1.1.1 on the bundled <code>tensorchord/cloudnative-vectorchord</code> image,
+PG14 having reached community EOL on 2026-11-12), and the vector
+clusters left that bundled image for the stock one on 2026-12-21. Their images are digest-pinned and are
 now tracked by Renovate per major (see the Renovate paragraph below).</p>
 <p>Apps connect via the CNPG-managed services —
 <code>postgres-&lt;app&gt;-rw.databases.svc.cluster.local</code> for read-write,
@@ -3772,8 +3773,8 @@ CNPG resolves the catalog entry to <code>status.image</code> and rolls a pod onl
 when that string differs from the pod's image, so a catalog edit rolls
 <strong>every</strong> cluster on that family at once — the same fleet-wide blast
 radius as the old grouped Renovate PR; merge it in a chosen window.
-PostGIS and the khoj / langgraph-memory VectorChord clusters use
-bundled images. <code>postgres-immich</code> is the one image-volume extension user
+PostGIS uses a bundled image. <code>postgres-immich</code> and
+<code>postgres-langgraph-memory</code> are the image-volume extension users
 (<code>postgresql-vchord</code> catalog + <code>spec.postgresql.extensions</code>). A per-cluster staged major upgrade is <code>imageCatalogRef.major</code>
 (add the new major's entry to the catalog first). Renovate tracks the
 catalog <code>image:</code> lines through the custom managers in
@@ -3814,10 +3815,10 @@ an unpinned tag let replicas of one cluster run different builds. A
 digest-only rebuild therefore shows up as a Renovate PR in the same group
 and rolls every cluster on that catalog, so merge it in a chosen window
 like a minor bump.</p>
-<p><code>postgresql-vchord</code> (immich) is the same image line as the <code>postgresql</code>
+<p><code>postgresql-vchord</code> (immich, langgraph-memory) is the same image line as the <code>postgresql</code>
 catalog. Its own <code>cnpg-postgresql-vchord</code> rule keeps it
 out of the fleet's <code>cnpg-postgresql-18</code> PR, so tag and digest bumps for
-immich arrive as a separate manual-merge PR. The VectorChord extension
+those two arrive as a separate manual-merge PR. The VectorChord extension
 image (<code>ghcr.io/tensorchord/vchord-scratch</code>, tags <code>pg18-vX.Y.Z</code>) has
 its own <code>cnpg-vchord-extension</code> rule, also manual merge.</p>
 <p><strong>Major-version bumps</strong> (e.g. 16→17) <em>are</em> supported as a declarative
@@ -3837,8 +3838,9 @@ can't do cross-major PITR) and run <code>ANALYZE</code>. Rollback: revert
 <code>imageCatalogRef.major</code>; the operator discards the failed job and restarts on the
 old major — no data is modified on failure. <code>postgres-nametag</code> was
 taken 16→17 this way (now on 17.11 with the rest of the stock fleet).</p>
-<h3 id="vectorchord-as-an-image-volume-postgres-immich">VectorChord as an image volume (postgres-immich)<a class="headerlink" href="#vectorchord-as-an-image-volume-postgres-immich" title="Permanent link">&para;</a></h3>
-<p><code>postgres-immich</code> runs the stock CNPG image and loads VectorChord from
+<h3 id="vectorchord-as-an-image-volume">VectorChord as an image volume<a class="headerlink" href="#vectorchord-as-an-image-volume" title="Permanent link">&para;</a></h3>
+<p><code>postgres-immich</code> and <code>postgres-langgraph-memory</code> run the stock CNPG
+image and load VectorChord from
 <code>ghcr.io/tensorchord/vchord-scratch</code> as a Kubernetes image volume
 (<code>spec.postgresql.extensions</code>, PG 18 <code>extension_control_path</code>). The
 library is still listed in <code>shared_preload_libraries</code> (<code>vchord.so</code>).
@@ -3862,9 +3864,14 @@ after CNPG finishes rolling the instances:</p>
 <p>Vector searches from <code>psql</code> need <code>SET vchordrq.probes = '1';</code> first
 (the indexes are built with <code>lists = [1]</code>); immich sets this itself.</p>
 <h4 id="one-time-move-off-the-bundled-image-bookworm---trixie">One-time move off the bundled image (bookworm -&gt; trixie)<a class="headerlink" href="#one-time-move-off-the-bundled-image-bookworm---trixie" title="Permanent link">&para;</a></h4>
-<p>Moving a bundled-VectorChord cluster onto <code>postgresql-vchord</code> (immich
-did this; khoj and langgraph-memory still can) also changes the distro,
-so glibc goes 2.36 -&gt; 2.41 and the <code>en_US</code> collation version changes.
+<p>Moving a bundled-VectorChord cluster onto <code>postgresql-vchord</code> also
+changes the distro, so glibc goes 2.36 -&gt; 2.41 and the <code>en_US</code>
+collation version changes. The window below is the immich one. Check
+the locale first (<code>SELECT datname, datlocprovider, datcollate FROM
+pg_database</code>): khoj and langgraph-memory (moved 2026-12-21) use the
+<code>C</code> locale throughout, whose sort order doesn't depend on glibc, so
+they needed no client stop, REINDEX or collation refresh. Only steps
+1, 3, 7 and 8 applied, and the apps saw just the switchover.
 Rehearsed 2026-12-21 on a restored copy of <code>postgres-immich</code>: 73 text
 btree indexes, 0 amcheck failures before the rebuild, restore + start
 ~2m50s, <code>REINDEX DATABASE immich</code> 39s, after which all 501 btree
@@ -4086,10 +4093,10 @@ above.</p>
 <li>WAL-archive staleness by clock time is a false signal on an idle
   database — watch the <code>.ready</code>-segment backlog count, not time-since-
   last-archive.</li>
-<li>The PostGIS (<code>postgres-adventurelog</code>) and bundled-VectorChord
-  (<code>postgres-khoj</code>, <code>postgres-langgraph-memory</code>) clusters are off the
-  stock <code>cloudnative-pg/postgresql</code> image, and <code>postgres-immich</code> runs a
-  digest-pinned copy of it plus a VectorChord image volume — verify the
+<li>The PostGIS cluster (<code>postgres-adventurelog</code>) is off the stock
+  <code>cloudnative-pg/postgresql</code> image, and <code>postgres-immich</code> and
+  <code>postgres-langgraph-memory</code> run a digest-pinned copy of it plus a
+  VectorChord image volume — verify the
   live <code>status.image</code> before a coordinated bump. Immich accepts
   PostgreSQL &gt;= 14 &lt; 20 and VectorChord &gt;= 0.3 &lt; 2.0
   (docs.immich.app/administration/postgres-standalone); <code>immich-admin

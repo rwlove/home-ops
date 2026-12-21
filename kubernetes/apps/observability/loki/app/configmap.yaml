@@ -536,8 +536,10 @@ data:
       # P40 ollama: WHY a model left the GPU. Needs OLLAMA_DEBUG=1 (ollama
       # helmrelease): in 0.40.25 the scheduler logs keep-alive expiry,
       # max-loaded eviction and each request's keep-alive only at Debug. WHEN
-      # is the ollama:model_resident series (Prometheus). The runner's model
-      # is logged as runner.name=<model>.
+      # is the ollama:model_resident series (Prometheus). Runner lines carry
+      # only the blob path (runner.model=/models/blobs/sha256-<digest>), so
+      # model_blob is the first 12 digest chars, the same ID `ollama ps`
+      # and `ollama list` print. Name it with `ollama list` in ollama-0.
       - name: ollama-residency
         rules:
           # Pushed out to make room: a model outside the warm set loaded at
@@ -545,15 +547,15 @@ data:
           # broken (gpu-routing.md § P40 warm set), not a keep-alive problem.
           - alert: OllamaModelEvicted
             expr: |
-              sum by (model) (count_over_time({namespace="ai", app="ollama"}
+              sum by (model_blob) (count_over_time({namespace="ai", app="ollama"}
                 |~ "unloading one to make room|resetting model to expire immediately|predicted to exceed available memory, evicting|evicting all other loaded models|runtime OOM detected"
-                | regexp "runner\\.name=(?P<model>[A-Za-z0-9._:/-]+)" [10m])) > 0
+                | regexp "runner\\.model=\\S*sha256-(?P<model_blob>[0-9a-f]{12})" [10m])) > 0
             for: 0m
             labels:
               severity: warning
               category: logs
             annotations:
-              summary: "P40 ollama evicted a model to make room ({{ $labels.model }})"
+              summary: "P40 ollama evicted a model to make room (model {{ $labels.model_blob }})"
               description: >-
                 Ollama unloaded a runner to fit another load, so the P40 warm
                 set no longer fits as packed. Either a model outside the warm
@@ -568,19 +570,19 @@ data:
           # 2026-12-21. Fires before the unload, so it gives a lead.
           - alert: OllamaKeepAliveNotPinned
             expr: |
-              sum by (model) (count_over_time({namespace="ai", app="ollama"}
+              sum by (model_blob) (count_over_time({namespace="ai", app="ollama"}
                 |~ "duration has gone idle, (adding|resetting) timer"
                 !~ "duration=2562047h"
-                | regexp "runner\\.name=(?P<model>[A-Za-z0-9._:/-]+)" [10m])) > 0
+                | regexp "runner\\.model=\\S*sha256-(?P<model_blob>[0-9a-f]{12})" [10m])) > 0
             for: 0m
             labels:
               severity: warning
               category: logs
             annotations:
-              summary: "A client set a finite keep-alive on {{ $labels.model }} (P40 ollama)"
+              summary: "A client set a finite keep-alive on model {{ $labels.model_blob }} (P40 ollama)"
               description: >-
                 A request to ollama sent an explicit keep_alive, so
-                {{ $labels.model }} will unload once it has been idle that long.
+                model {{ $labels.model_blob }} will unload once it has been idle that long.
                 The warm probes re-pin within 5m, but the client is
                 undermining the warm set. Find it from the [GIN] line just
                 before the "adding timer" line in
@@ -589,17 +591,17 @@ data:
           # Expired on idle: should not happen with the server pinned at -1.
           - alert: OllamaModelExpired
             expr: |
-              sum by (model) (count_over_time({namespace="ai", app="ollama"}
+              sum by (model_blob) (count_over_time({namespace="ai", app="ollama"}
                 |~ "timer expired, expiring to unload|zero duration has gone idle, expiring to unload"
-                | regexp "runner\\.name=(?P<model>[A-Za-z0-9._:/-]+)" [10m])) > 0
+                | regexp "runner\\.model=\\S*sha256-(?P<model_blob>[0-9a-f]{12})" [10m])) > 0
             for: 0m
             labels:
               severity: warning
               category: logs
             annotations:
-              summary: "P40 ollama unloaded {{ $labels.model }} on keep-alive expiry"
+              summary: "P40 ollama unloaded model {{ $labels.model_blob }} on keep-alive expiry"
               description: >-
-                {{ $labels.model }} hit its keep-alive and unloaded. With
+                model {{ $labels.model_blob }} hit its keep-alive and unloaded. With
                 OLLAMA_KEEP_ALIVE=-1 that means a client sent a finite or zero
                 keep_alive (see OllamaKeepAliveNotPinned). Its warm probe
                 reloads it within 5m; the first request before then pays the

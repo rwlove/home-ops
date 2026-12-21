@@ -7,7 +7,10 @@ IoT devices and services together. Deployed as an app-template
 ## Deployment notes
 
 - **Image:** `ghcr.io/node-red/node-red`; editor/UI on port `1880`,
-  exposed via the internal HTTPRoute at `node-red.${SECRET_DOMAIN}`.
+  exposed via the internal HTTPRoute at `node-red.${SECRET_DOMAIN}`. Only
+  envoy reaches `1880`: `node-red-ingress-deny` (`app/cnp-ingress-deny.yaml`)
+  blocks every `home` pod and node traffic, which the shared intra-namespace
+  and host-probe baselines would otherwise admit.
 - **IoT VLAN:** a Multus secondary NIC (`node-red-iot-static`) attaches the
   pod directly to the IoT VLAN (20) so flows can reach IoT devices, mDNS,
   and broadcasts; the pod is pinned via node affinity to `vlan-iot` nodes.

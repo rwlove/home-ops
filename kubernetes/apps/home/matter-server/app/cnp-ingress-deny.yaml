@@ -1,0 +1,59 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumnetworkpolicy_v2.json
+#
+# Least privilege for the matter-server control WebSocket (5580,
+# unauthenticated; it can commission and remove devices): within the `home`
+# namespace only Home Assistant may reach it, and no node may.
+#
+# The gap: the baseline `allow-intra-namespace` CNP admits every `home` pod to
+# every other `home` pod, and `allow-host-probes` admits node traffic on every
+# port, so `matter-server-allow`'s narrow intent (envoy + Home Assistant) was
+# not what the network enforced.
+#
+# Why ingressDeny: Cilium deny always wins over allow, so this overrides the
+# shared baselines without editing them (same pattern as
+# home/esphome/app/cnp-ingress-deny.yaml and home/frigate/app/cnp-ingress-deny.yaml).
+#
+# Exempt `home` caller: home-assistant (app.kubernetes.io/name=home-assistant),
+# the Matter integration's client over Service DNS; also granted explicitly
+# by `matter-server-allow`. A 30-minute Hubble watch on 2026-12-20 (with a
+# positive control proving capture worked) saw no other `home` caller.
+# A `home` pod with no app.kubernetes.io/name label matches NotIn and is
+# denied, which is the safe direction.
+#
+# Not affected:
+# - envoy in `network` (the dashboard HTTPRoute): `fromEndpoints` below only
+#   matches `home` pods, so `matter-server-allow` still admits it;
+# - kubelet: the pod defines no probes, so nothing needs `host` on 5580;
+# - Matter device traffic, which uses the secondary NIC and never this port.
+#
+# Not a default-deny trigger (ingressDeny only subtracts). Rollback: revert the
+# PR that added this file; Flux removes the CNP and the baselines apply again.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: matter-server-ingress-deny
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: matter-server
+  ingressDeny:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: home
+          matchExpressions:
+            - key: app.kubernetes.io/name
+              operator: NotIn
+              values:
+                - home-assistant
+      toPorts:
+        - ports:
+            - port: "5580"
+              protocol: TCP
+    - fromEntities:
+        - host
+        - remote-node
+      toPorts:
+        - ports:
+            - port: "5580"
+              protocol: TCP

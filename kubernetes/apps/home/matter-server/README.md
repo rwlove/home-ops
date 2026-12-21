@@ -24,8 +24,11 @@ devices. Access is limited in layers:
   only the WebSocket server; Matter device traffic still follows
   `--primary-interface=net1`.
 - It is **not** published on a LoadBalancer VIP; the Service is ClusterIP only.
-- On the cluster interface, the CNP admits `5580` only from envoy (the
-  HTTPRoute) and Home Assistant.
+- On the cluster interface, only envoy (the HTTPRoute) and Home Assistant
+  reach `5580`: `matter-server-allow` admits them, and
+  `matter-server-ingress-deny` (`app/cnp-ingress-deny.yaml`) blocks every
+  other `home` pod and node traffic, which the shared intra-namespace and
+  host-probe baselines would otherwise admit.
 
 Matter device traffic never uses this Service (it rides the multus `net1`
 NIC), so none of this affects devices.

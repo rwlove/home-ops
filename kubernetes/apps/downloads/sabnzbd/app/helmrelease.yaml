@@ -14,6 +14,24 @@ spec:
     controllers:
       sabnzbd:
         pod:
+          # Soft spread so one zone/host outage cannot take out most of the
+          # downloads StatefulSets (the four worker VMs share one physical
+          # host, zone-beast). ScheduleAnyway: never leaves a pod Pending.
+          labels:
+            app.kubernetes.io/part-of: downloads
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: topology.kubernetes.io/zone
+              whenUnsatisfiable: ScheduleAnyway
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/part-of: downloads
+            - maxSkew: 1
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: ScheduleAnyway
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/part-of: downloads
           securityContext:
             fsGroup: 1001
             fsGroupChangePolicy: OnRootMismatch

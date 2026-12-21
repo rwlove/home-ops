@@ -58,6 +58,24 @@ spec:
             port: 3903
           s3:
             port: &port 3900
+    # Garage's own health: node connectivity, partition quorum, block
+    # resync queue and errors, local disk space. /metrics on the admin port
+    # needs the metrics token (403 without it); the operator reads it from
+    # garage-secret, which lives in this namespace.
+    serviceMonitor:
+      app:
+        serviceName: *app
+        endpoints:
+          - port: api
+            scheme: http
+            path: /metrics
+            interval: 1m
+            scrapeTimeout: 10s
+            authorization:
+              type: Bearer
+              credentials:
+                name: garage-secret
+                key: GARAGE_METRICS_TOKEN
     route:
       app:
         hostnames: ["s3.${SECRET_DOMAIN}"]

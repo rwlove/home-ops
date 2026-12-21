@@ -348,6 +348,15 @@ kubectl -n storage exec deploy/garage -c app -- /garage bucket info <bucket-name
 kubectl -n storage exec deploy/garage -c app -- /garage layout show
 ```
 
+Prometheus scrapes Garage's own metrics from the admin port (3903,
+`/metrics`) every minute through a ServiceMonitor in the HelmRelease. The
+endpoint needs the metrics token from `garage-secret` and answers 403
+without it. Useful series: `cluster_healthy`, `cluster_connected_nodes`,
+`block_resync_queue_length`, `block_resync_errored_blocks` and
+`garage_local_disk_avail` (per volume, `data` and `metadata`), plus
+`api_s3_request_counter` by endpoint. Example query:
+`garage_local_disk_avail{volume="data"}`.
+
 `garage repair --yes scrub` is available for metadata corruption
 symptoms (`lmdb error: MDB_CORRUPTED` in logs) — that's DR territory,
 covered in [`garage_restore.md`](garage_restore.md).

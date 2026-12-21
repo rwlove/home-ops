@@ -471,9 +471,9 @@ catalog's current `image`, don't copy a version string
 across all clusters blind.
 
 `postgresql-vchord` (immich) is the same image line as the `postgresql`
-catalog but tag@digest, so it lands in the same `cnpg-postgresql-18`
-group PR as the fleet line, and digest-only rebuilds of the tag show up
-as immich-only digest PRs (manual merge). The VectorChord extension
+catalog but tag@digest. Its own `cnpg-postgresql-vchord` rule keeps it
+out of the fleet's `cnpg-postgresql-18` PR, so tag and digest bumps for
+immich arrive as a separate manual-merge PR. The VectorChord extension
 image (`ghcr.io/tensorchord/vchord-scratch`, tags `pg18-vX.Y.Z`) has
 its own `cnpg-vchord-extension` rule, also manual merge.
 
@@ -533,24 +533,46 @@ btree indexes, 0 amcheck failures before the rebuild, restore + start
 indexes pass amcheck. The window:
 
 1. Take an on-demand base backup (`just k8s pg-backup-now immich`) and
-   wait for the `Backup` to reach `completed`.
-2. Stop the app: suspend the `immich` HelmRelease in `media`, then
-   `kubectl -n media scale statefulset immich-server --replicas=0`.
+   wait for the `Backup` to reach `completed`. Every rollback after
+   step 5 depends on it.
+2. Stop both direct DB clients: suspend the `immich` and
+   `immich-power-tools` HelmReleases in `media`, then scale the
+   `immich-server` and `immich-power-tools` StatefulSets to 0.
+   `immich-machine-learning` doesn't touch the DB and can stay up.
 3. Merge the image PR. CNPG rolls the standbys, then switches over and
-   restarts the old primary. Wait for `Cluster in healthy state` and
-   check that `status.image` shows the `postgresql-vchord` digest.
-4. On the primary (`kubectl cnpg -n databases psql postgres-immich --
-   -d immich`):
+   restarts the old primary (the timeline moves on by one). Watch the
+   Cluster, not the Flux Kustomization: the `immich` Kustomization's 5m
+   health check can time out once during the roll and retry. Done when
+   the phase is `Cluster in healthy state` and `status.image` (or the
+   pod spec image) is the `postgresql-vchord` digest. The pods'
+   `imageID` shows the per-platform digest, so it won't match.
+4. On the primary, list what needs a collation refresh:
 
    ```sql
-   REINDEX DATABASE immich;
-   ALTER EXTENSION vector UPDATE;
-   ALTER DATABASE immich REFRESH COLLATION VERSION;
-   \c postgres
-   REINDEX DATABASE postgres;
-   ALTER DATABASE postgres REFRESH COLLATION VERSION;
+   SELECT datname, datcollversion,
+          pg_database_collation_actual_version(oid) AS actual
+     FROM pg_database;
+   SELECT collname FROM pg_collation
+    WHERE collversion IS DISTINCT FROM pg_collation_actual_version(oid);
    ```
 
+5. Rebuild and refresh every database that accepts connections, then
+   `template0` (refresh only):
+
+   ```sql
+   -- \c immich
+   REINDEX DATABASE immich;
+   ALTER DATABASE immich REFRESH COLLATION VERSION;
+   -- \c postgres
+   REINDEX DATABASE postgres;
+   ALTER DATABASE postgres REFRESH COLLATION VERSION;
+   -- \c template1
+   REINDEX DATABASE template1;
+   ALTER DATABASE template1 REFRESH COLLATION VERSION;
+   ALTER DATABASE template0 REFRESH COLLATION VERSION;
+   ```
+
+   Do the same for any other non-template database that step 4 lists.
    `REINDEX DATABASE` also rebuilds the two vchordrq indexes. Reindexing
    only the collatable btree indexes (1.6s in the rehearsal) is enough
    for the collation change, but with the app down the full rebuild is
@@ -558,14 +580,27 @@ indexes pass amcheck. The window:
    `BEGIN; CREATE EXTENSION amcheck; SELECT bt_index_check(c.oid) FROM
    pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am a ON
    a.oid = c.relam WHERE a.amname = 'btree' AND c.relkind = 'i'; ROLLBACK;`
-5. Start the app: resume the `immich` HelmRelease (Flux restores
-   `replicas: 1`). Check that a smart (CLIP) search and a face search
-   return results.
+6. Start the clients: resume both HelmReleases, **then scale both
+   StatefulSets back to 1 by hand**. These HelmReleases have no drift
+   detection, so a resume does not undo the step-2 scale. Check that a
+   smart (CLIP) search and a face search return results.
+7. Only once step 6 passes: `ALTER EXTENSION vector UPDATE;` in
+   `immich`, then repeat the search checks. vchord search works on the
+   new image before this ALTER, and the ALTER is the one-way step.
+8. Take a fresh base backup (`just k8s pg-backup-now immich`), so the
+   latest base already has the rebuilt indexes.
 
-Rollback before step 4: revert the PR. CNPG rolls back to the bundled
-image, and nothing has been rewritten yet. After step 4 the indexes are
-built for glibc 2.41, so rolling back needs the same REINDEX the other
-way.
+Rollback:
+
+- **Before step 5:** revert the PR. CNPG rolls back to the bundled
+  image, and nothing has been rewritten yet.
+- **Steps 5–6:** revert the PR, then repeat step 5 on the old image.
+- **After step 7:** there's no downgrade path. The bundled image ships
+  pgvector 0.8.x, and the catalog says 1.0.0. Restore or PITR from the
+  step-1 backup.
+- Any restore or PITR to a point **before** step 5, onto this image,
+  needs step 5 run again. A latest-point restore replays the REINDEX
+  from WAL and doesn't.
 
 ### Onboarding a new cluster — seed the first backup
 

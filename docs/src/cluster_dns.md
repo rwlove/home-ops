@@ -198,6 +198,13 @@ Cluster-wide context:
   matcher: the metric repeats every query under 10 `scope` values, so a sum
   without it counts each timeout 10 times.
 
+`CiliumDNSProxyTimeoutBurst` (warning, email) fires when that scoped hourly
+increase stays above 1000 for 10m (bursts on 12-08/09, 12-13 and 12-16 ran
+1.5-2.7k/h; a normal hour is 30-250, the last four days peaked at 505). The
+CoreDNS forward-health metrics were replayed against those bursts and did not
+separate them: `coredns_proxy_healthcheck_failures_total` moved in 3 of 7 burst
+hours and also on ordinary hours, and the forward p99 stayed at 0.21-0.24 s.
+
 To see the actual names, run
 `hubble observe --protocol dns --type l7 --since 10m -o json` in each
 `cilium-agent` pod and group the NXDOMAIN responses by destination pod.

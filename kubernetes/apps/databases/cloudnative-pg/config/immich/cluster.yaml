@@ -8,18 +8,18 @@ spec:
   instances: 3
   priorityClassName: databases-cluster-critical
 
-  # PG 18 MAJOR upgrade (one-way once the pg_upgrade job swaps directories),
-  # hop 2 of the PG14 -> 18 program (hop 1 was 14.17-0.3.0 -> 14.24-1.1.1 plus
-  # ALTER EXTENSION vchord/vector UPDATE and REINDEX of face_index and
-  # clip_index; the legacy pgvecto.rs `vectors` extension was dropped first).
-  # Same distro (bookworm) and same VectorChord (1.1.1). Rollback BEFORE the
-  # swap / on job failure: revert imageCatalogRef.major + serverName. After success:
-  # restore the pre-upgrade physical backup (old serverName archive) into a new
-  # PG14 cluster, or pg_restore the off-cluster dump.
+  # Stock CNPG 18 image (trixie, digest-pinned in the catalog) with
+  # VectorChord loaded as an image-volume extension (postgresql.extensions
+  # below), replacing the bundled tensorchord cloudnative-vectorchord image
+  # (bookworm). The bookworm -> trixie move changes glibc 2.36 -> 2.41, so the
+  # switch needed one REINDEX of the collatable btree indexes, a
+  # `REFRESH COLLATION VERSION` on immich + postgres, and
+  # `ALTER EXTENSION vector UPDATE` (the pinned image ships pgvector 1.0.0).
+  # Runbook: docs/src/cnpg_operations.md "VectorChord as an image volume".
   imageCatalogRef:
     apiGroup: postgresql.cnpg.io
     kind: ClusterImageCatalog
-    name: vectorchord
+    name: postgresql-vchord
     major: 18
 
   primaryUpdateMethod: switchover
@@ -41,6 +41,19 @@ spec:
       enabled: true
 
   postgresql:
+    # VectorChord from tensorchord's scratch image, mounted as an image volume
+    # (needs PG 18 extension_control_path + the k8s ImageVolume feature). The
+    # library still has to be preloaded. A VectorChord bump is manual:
+    # `ALTER EXTENSION vchord UPDATE` + REINDEX of the vchordrq indexes
+    # (face_index, clip_index) on the primary.
+    extensions:
+      - name: vchord
+        image:
+          reference: ghcr.io/tensorchord/vchord-scratch:pg18-v1.1.1@sha256:bdea43bed2a414e21bbf71767bf6f0739747ac480b267b51772dc214ac28dcb3
+        extension_control_path:
+          - usr/share/postgresql/18
+        dynamic_library_path:
+          - usr/lib/postgresql/18/lib
     shared_preload_libraries: ["vchord.so"]
     parameters:
       timezone: "America/New_York"

@@ -88,6 +88,7 @@ pg-backup-now app:
       '  cluster:' \
       '    name: postgres-{{ app }}' \
       '  method: plugin' \
+      '  target: primary' \
       '  pluginConfiguration:' \
       '    name: barman-cloud.cloudnative-pg.io' \
       | kubectl -n databases create -f -

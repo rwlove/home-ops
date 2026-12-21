@@ -18,6 +18,14 @@ spec:
   # docs/src/cnpg_operations.md "Onboarding a new cluster". BackupStale (8d) and
   # BackupFailed remain the detection backstops if a seed is forgotten.
   backupOwnerReference: self
+  # Back up from the primary, not the default prefer-standby. On a standby,
+  # pg_backup_stop waits for the backup's final WAL segment to be archived
+  # only with archive_mode=always, so on an idle cluster that segment stays
+  # unarchived until the primary next switches segments, and the newest base
+  # backup can't be restored. On 2026-12-20, 5 clusters (lldap, lubelogger,
+  # nametag, reactive-resume, wardrowbe) were in that state. Cost: the weekly
+  # base backup reads from the primary instead of a standby.
+  target: primary
   method: plugin
   pluginConfiguration:
     name: barman-cloud.cloudnative-pg.io

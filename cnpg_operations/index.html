@@ -3765,7 +3765,7 @@ pruned from Garage by the <code>ObjectStore</code>'s retention policy.</p>
 <p>Engine images are pinned <strong>once per family and major</strong> in the
 <code>ClusterImageCatalog</code>s under
 <code>kubernetes/apps/databases/cloudnative-pg/catalog/</code> (<code>postgresql</code>,
-<code>postgis</code>, <code>vectorchord</code>; delivered by the <code>cloudnative-pg-catalog</code> Flux
+<code>postgresql-vchord</code>, <code>postgis</code>; delivered by the <code>cloudnative-pg-catalog</code> Flux
 Kustomization). Every <code>cluster.yaml</code> references one with
 <code>spec.imageCatalogRef: {apiGroup: postgresql.cnpg.io, kind:
 ClusterImageCatalog, name: &lt;family&gt;, major: 18}</code> instead of <code>imageName</code>.
@@ -3796,18 +3796,13 @@ major</strong> (per-current-major rules in <code>.github/renovate/packageRules.j
 A major (17 -&gt; 18) or a distro change (bullseye bare tag -&gt;
 <code>-standard-trixie</code>) is always a manual, planned PR; CNPG does not allow
 changing OS distro and major in the same hop.</p>
-<p>The PostGIS and VectorChord images have their own rules
-(<code>cnpg-postgis-18</code>, <code>cnpg-vectorchord-18</code>, both <code>automerge: false</code>
-including digest-only rebuilds, because each one rolls the cluster). Their
-tag's PostGIS version/distro (PostGIS) or VectorChord version
-(VectorChord) is the versioning <code>compatibility</code> part, so Renovate only
-ever offers PG <strong>minor</strong> bumps on the same PostGIS/VectorChord. A
-VectorChord bump is manual: after the rolling update run
-<code>ALTER EXTENSION vchord UPDATE; ALTER EXTENSION vector UPDATE;</code> in each
-database that has them and <code>REINDEX</code> every vchordrq index (an old index
-errors <code>bad version number ... please use REINDEX</code> until rebuilt; Immich:
-<code>REINDEX INDEX face_index; REINDEX INDEX clip_index</code>, ~1 min). A PostGIS
-bump needs <code>SELECT postgis_extensions_upgrade()</code>. Check each
+<p>The PostGIS image has its own rule (<code>cnpg-postgis-18</code>, <code>automerge:
+false</code> including digest-only rebuilds, because each one rolls the
+cluster). Its tag's PostGIS version/distro is the versioning
+<code>compatibility</code> part, so Renovate only ever offers PG <strong>minor</strong> bumps on
+the same PostGIS. A PostGIS bump needs <code>SELECT
+postgis_extensions_upgrade()</code>. VectorChord comes from an image volume
+now; see <a href="#vectorchord-as-an-image-volume">VectorChord as an image volume</a>. Check each
 catalog's current <code>image</code>, don't copy a version string
 across all clusters blind.</p>
 <p>Both stock catalogs are tag@digest: upstream rebuilds a tag in place, and
@@ -3857,9 +3852,12 @@ after CNPG finishes rolling the instances:</p>
   'vector'</code> in <code>immich</code>, and run <code>ALTER EXTENSION vector UPDATE;</code> if
   they differ. The digest pin keeps every instance on the same pgvector
   build; with a bare tag and <code>IfNotPresent</code> pulls, nodes can diverge.</li>
-<li><strong>VectorChord version</strong> (<code>vchord-scratch</code> tag). <code>ALTER EXTENSION
-  vchord UPDATE;</code> then <code>REINDEX INDEX face_index; REINDEX INDEX
-  clip_index;</code> (same as the bundled-image procedure above).</li>
+<li><strong>VectorChord version</strong> (<code>vchord-scratch</code> tag). In each database
+  that has it, <code>ALTER EXTENSION vchord UPDATE;</code> then <code>REINDEX</code> every
+  vchordrq index (an old index errors <code>bad version number ... please use
+  REINDEX</code> until rebuilt): immich <code>REINDEX INDEX face_index; REINDEX
+  INDEX clip_index;</code> (~1 min), langgraph-memory <code>REINDEX INDEX
+  kg.kg_obs_embedding_hnsw;</code>.</li>
 </ul>
 <p>Vector searches from <code>psql</code> need <code>SET vchordrq.probes = '1';</code> first
 (the indexes are built with <code>lists = [1]</code>); immich sets this itself.</p>

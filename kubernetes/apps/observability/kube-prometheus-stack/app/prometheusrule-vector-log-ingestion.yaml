@@ -30,7 +30,12 @@ spec:
     #     vector_component_discarded_events_total{intentional="true"}
     #     (verified against the pinned image). While the Job runs, that
     #     counter must climb; flat means the filter regressed (or the
-    #     aggregator is not scraped), and the lines may be in Loki.
+    #     aggregator is not scraped), and the lines may be in Loki. The
+    #     counter moves in bursts (mediacorrector logs per finished file; a
+    #     nightly run lasts ~8h), so a 20m flat window false-fired 5 times on
+    #     the healthy 2026-12-20 run. A 90m window stayed quiet on that run
+    #     (60m tripped once); a real regression is flat for the whole job, so
+    #     it still alerts ~110m in.
     #   - VectorPodRestarted: any vector-agent / vector-aggregator container
     #     restarted. Six agent restarts (12-16..12-18, the --allocation-tracing
     #     memory growth) raised no alert: OOMKilled is gated on the
@@ -111,9 +116,9 @@ spec:
         - alert: MediacorrectorLogFilterNotDropping
           annotations:
             description: |-
-              The mediacorrector Job has been active for 20m but the
+              The mediacorrector Job is active and the
               vector-aggregator `drop_mediacorrector` filter has discarded
-              nothing in that time. Either the filter regressed and that app's
+              nothing for 90m+. Either the filter regressed and that app's
               log lines are reaching Loki (check Loki for the app label by
               count only, never read the lines, and fix
               vector/aggregator/resources/vector.yaml), or the aggregator
@@ -122,7 +127,7 @@ spec:
             summary: Vector is not dropping mediacorrector logs while the Job runs
           expr: |-
             (
-              sum(increase(vector_component_discarded_events_total{job="observability/vector-aggregator", component_id="drop_mediacorrector"}[20m])) or vector(0)
+              sum(increase(vector_component_discarded_events_total{job="observability/vector-aggregator", component_id="drop_mediacorrector"}[90m])) or vector(0)
             ) == 0
             and on()
             max(kube_job_status_active{namespace="media", job_name=~"mediacorrector-.*"}) > 0

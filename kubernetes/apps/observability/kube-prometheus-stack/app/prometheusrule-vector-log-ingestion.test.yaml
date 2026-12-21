@@ -188,26 +188,26 @@ tests:
                 ingestion stalled").
 
   # Job active the whole time. Filter discarding (counter climbing): quiet.
-  # Counter flat from t=10m (filter regressed): the 20m increase reaches 0
-  # at t=30m, fires after `for: 20m`, i.e. by t=50m, and not at t=40m.
+  # Counter flat from t=10m (filter regressed): the 90m increase reaches 0
+  # at t=100m, fires after `for: 20m`, i.e. by t=120m, and not at t=60m.
   # Series entirely absent (aggregator not scraped) behaves the same.
   - name: mediacorrector filter not dropping while job runs
     interval: 1m
     input_series:
       - series: 'kube_job_status_active{namespace="media", job_name="mediacorrector-29999999"}'
-        values: "1+0x90"
+        values: "1+0x160"
       - series: 'vector_component_discarded_events_total{job="observability/vector-aggregator", pod="vector-aggregator-a", component_id="drop_mediacorrector"}'
-        values: "0+30x10 300+0x80"
+        values: "0+30x10 300+0x160"
       - series: 'vector_component_discarded_events_total{job="observability/vector-aggregator", pod="vector-aggregator-b", component_id="drop_mediacorrector"}'
-        values: "0+30x10 300+0x80"
+        values: "0+30x10 300+0x160"
     alert_rule_test:
       - eval_time: 8m
         alertname: MediacorrectorLogFilterNotDropping
         exp_alerts: []
-      - eval_time: 40m
+      - eval_time: 60m
         alertname: MediacorrectorLogFilterNotDropping
         exp_alerts: []
-      - eval_time: 55m
+      - eval_time: 125m
         alertname: MediacorrectorLogFilterNotDropping
         exp_alerts:
           - exp_labels:
@@ -215,9 +215,9 @@ tests:
             exp_annotations:
               summary: Vector is not dropping mediacorrector logs while the Job runs
               description: |-
-                The mediacorrector Job has been active for 20m but the
+                The mediacorrector Job is active and the
                 vector-aggregator `drop_mediacorrector` filter has discarded
-                nothing in that time. Either the filter regressed and that app's
+                nothing for 90m+. Either the filter regressed and that app's
                 log lines are reaching Loki (check Loki for the app label by
                 count only, never read the lines, and fix
                 vector/aggregator/resources/vector.yaml), or the aggregator
@@ -297,4 +297,21 @@ tests:
     alert_rule_test:
       - eval_time: 50m
         alertname: VectorPodRestarted
+        exp_alerts: []
+
+  # Bursty healthy run (the real 2026-12-20 shape): counter steps up every
+  # 45m and is flat in between while the Job is active. Quiet.
+  - name: bursty counter with long gaps stays quiet
+    interval: 1m
+    input_series:
+      - series: 'kube_job_status_active{namespace="media", job_name="mediacorrector-29999999"}'
+        values: "1+0x300"
+      - series: 'vector_component_discarded_events_total{job="observability/vector-aggregator", pod="vector-aggregator-a", component_id="drop_mediacorrector"}'
+        values: "0x44 3x45 6x45 9x45 12x45 15x45 18x45 21x45"
+    alert_rule_test:
+      - eval_time: 150m
+        alertname: MediacorrectorLogFilterNotDropping
+        exp_alerts: []
+      - eval_time: 290m
+        alertname: MediacorrectorLogFilterNotDropping
         exp_alerts: []

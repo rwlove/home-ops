@@ -114,6 +114,31 @@ Benchmarks aggregator: <https://spark-arena.com>.
 - Rule of thumb: ≤8b → P40; larger → Spark. Both are permanent — this
   is a stable capacity split, not a transition.
 
+## P40 warm set
+
+The P40 Ollama keeps a fixed set of models loaded at all times. This list
+is the source of truth for it:
+
+| Model | VRAM | Consumers | Warm probe |
+|---|---|---|---|
+| `qwen2.5:7b` | 4.9 GB | HA voice / ai_task, litellm `fast` + `strong` fallback, Open WebUI tasks, opencode `small_model` | `ollama-chat-warm` |
+| `qwen2.5vl:3b` | 2.9 GB | Frigate GenAI, wardrowbe vision | `ollama-vlm-warm` |
+| `bge-m3` | 0.7 GB | paperless embeddings | `ollama-embed` |
+
+- **Pinned.** `OLLAMA_KEEP_ALIVE=-1`, so nothing unloads on idle. Each
+  model also has a 5-minute warm probe that reloads it after any unload.
+- **Packed.** `OLLAMA_MAX_LOADED_MODELS` equals the size of this set, and
+  the model PVC holds only these models. At the cap, a fourth model's load
+  evicts the least-recently-used one whatever its keep-alive. So adding a
+  P40 model changes four things together: this table, the cap, an
+  `ollama-resident-*` probe and module, and its warm probe. Check P40
+  headroom against Immich CLIP bursts first (see `docs/src/p40.md`).
+- **Watched.** `ollama:model_resident{model}` (1 = loaded) is each
+  model's load/unload timeline. `OllamaWarmModelNotResident` fires when
+  self-heal fails. The Loki rules `OllamaModelEvicted`,
+  `OllamaKeepAliveNotPinned` and `OllamaModelExpired` record why. The
+  runbook is in `docs/src/p40.md` § Model residency.
+
 ## Model tiers (litellm)
 
 Consumers do not point at a GPU backend directly. They call a **model

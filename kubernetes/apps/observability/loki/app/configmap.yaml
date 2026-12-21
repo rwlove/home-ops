@@ -532,3 +532,75 @@ data:
                 on the host and the vector-aggregator journald listener (:6002).
                 Expected during that host's maintenance window (silenced by the
                 node label).
+
+      # P40 ollama: WHY a model left the GPU. Needs OLLAMA_DEBUG=1 (ollama
+      # helmrelease): in 0.40.25 the scheduler logs keep-alive expiry,
+      # max-loaded eviction and each request's keep-alive only at Debug. WHEN
+      # is the ollama:model_resident series (Prometheus). The runner's model
+      # is logged as runner.name=<model>.
+      - name: ollama-residency
+        rules:
+          # Pushed out to make room: a model outside the warm set loaded at
+          # OLLAMA_MAX_LOADED_MODELS, or VRAM/OOM pressure. This is packing
+          # broken (gpu-routing.md § P40 warm set), not a keep-alive problem.
+          - alert: OllamaModelEvicted
+            expr: |
+              sum by (model) (count_over_time({namespace="ai", app="ollama"}
+                |~ "unloading one to make room|resetting model to expire immediately|predicted to exceed available memory, evicting|evicting all other loaded models|runtime OOM detected"
+                | regexp "runner\\.name=(?P<model>[A-Za-z0-9._:/-]+)" [10m])) > 0
+            for: 0m
+            labels:
+              severity: warning
+              category: logs
+            annotations:
+              summary: "P40 ollama evicted a model to make room ({{ $labels.model }})"
+              description: >-
+                Ollama unloaded a runner to fit another load, so the P40 warm
+                set no longer fits as packed. Either a model outside the warm
+                set was requested (a 4th model at OLLAMA_MAX_LOADED_MODELS) or
+                VRAM ran out (Immich CLIP burst, ComfyUI). Context:
+                {namespace="ai", app="ollama"} around the alert start, with the
+                [GIN] line before it showing the caller, and
+                DCGM_FI_DEV_FB_USED_BYTES for the P40.
+          # A request set a finite keep-alive (the server default is -1 =
+          # MaxInt64 = 2562047h47m16.854775807s). The pin then expires once
+          # the model goes idle. This is what unloaded the chat model on
+          # 2026-12-21. Fires before the unload, so it gives a lead.
+          - alert: OllamaKeepAliveNotPinned
+            expr: |
+              sum by (model) (count_over_time({namespace="ai", app="ollama"}
+                |~ "duration has gone idle, (adding|resetting) timer"
+                !~ "duration=2562047h"
+                | regexp "runner\\.name=(?P<model>[A-Za-z0-9._:/-]+)" [10m])) > 0
+            for: 0m
+            labels:
+              severity: warning
+              category: logs
+            annotations:
+              summary: "A client set a finite keep-alive on {{ $labels.model }} (P40 ollama)"
+              description: >-
+                A request to ollama sent an explicit keep_alive, so
+                {{ $labels.model }} will unload once it has been idle that long.
+                The warm probes re-pin within 5m, but the client is
+                undermining the warm set. Find it from the [GIN] line just
+                before the "adding timer" line in
+                {namespace="ai", app="ollama"} |~ "GIN|adding timer"
+                (caller IP → pod), then stop it sending keep_alive.
+          # Expired on idle: should not happen with the server pinned at -1.
+          - alert: OllamaModelExpired
+            expr: |
+              sum by (model) (count_over_time({namespace="ai", app="ollama"}
+                |~ "timer expired, expiring to unload|zero duration has gone idle, expiring to unload"
+                | regexp "runner\\.name=(?P<model>[A-Za-z0-9._:/-]+)" [10m])) > 0
+            for: 0m
+            labels:
+              severity: warning
+              category: logs
+            annotations:
+              summary: "P40 ollama unloaded {{ $labels.model }} on keep-alive expiry"
+              description: >-
+                {{ $labels.model }} hit its keep-alive and unloaded. With
+                OLLAMA_KEEP_ALIVE=-1 that means a client sent a finite or zero
+                keep_alive (see OllamaKeepAliveNotPinned). Its warm probe
+                reloads it within 5m; the first request before then pays the
+                cold load.

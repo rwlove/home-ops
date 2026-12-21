@@ -217,6 +217,61 @@ spec:
             valid_status_codes: [200]
           prober: http
           timeout: 45s
+        # Keep-warm for qwen2.5:7b (HA voice, litellm fast, Open WebUI
+        # tasks). Sister of ollama_generate, but load-only: a generate with no
+        # prompt loads the model and returns done with no decode, and
+        # keep_alive -1 re-pins it if a client set a finite keep-alive. This
+        # is the self-heal half. The ollama_resident_* modules observe.
+        ollama_chat_warm:
+          http:
+            body: |-
+              {"model":"qwen2.5:7b","keep_alive":-1,"stream":false}
+            fail_if_body_not_matches_regexp:
+              - "\"done\":true"
+            headers:
+              Content-Type: application/json
+            method: POST
+            preferred_ip_protocol: "ip4"
+            valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+            valid_status_codes: [200]
+          prober: http
+          timeout: 45s
+        # Residency observers, one per P40 warm-set model. A GET of /api/ps
+        # (loaded runners), which loads and pins nothing, passes only while
+        # the model is resident, so probe_success per model is the load and
+        # unload timeline. Read via the ollama:model_resident recording rule.
+        # One module per model because blackbox cannot vary the regex per
+        # target.
+        ollama_resident_qwen2_5_7b:
+          http:
+            method: GET
+            preferred_ip_protocol: "ip4"
+            valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+            valid_status_codes: [200]
+            fail_if_body_not_matches_regexp:
+              - "\"name\":\\s*\"qwen2\\.5:7b\""
+          prober: http
+          timeout: 5s
+        ollama_resident_qwen2_5vl_3b:
+          http:
+            method: GET
+            preferred_ip_protocol: "ip4"
+            valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+            valid_status_codes: [200]
+            fail_if_body_not_matches_regexp:
+              - "\"name\":\\s*\"qwen2\\.5vl:3b\""
+          prober: http
+          timeout: 5s
+        ollama_resident_bge_m3:
+          http:
+            method: GET
+            preferred_ip_protocol: "ip4"
+            valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+            valid_status_codes: [200]
+            fail_if_body_not_matches_regexp:
+              - "\"name\":\\s*\"bge-m3:latest\""
+          prober: http
+          timeout: 5s
         # Synthetic-decode prober for vllm-driver-spark, the Qwen3.6-35B-A3B
         # reasoning/driver LLM on the Spark. POSTs a 1-token chat completion
         # and asserts the OpenAI response shape ("choices"). This is the

@@ -47,7 +47,16 @@ spec:
               # LIBVA_DRIVER_NAME: i965
               OLLAMA_HOST: 0.0.0.0
               OLLAMA_ORIGINS: "*"
-              OLLAMA_LOG_LEVEL: info
+              # Debug, for the scheduler's unload reasons. In 0.40.25
+              # (server/sched.go) INFO logs only memory-pressure and OOM
+              # evictions. Keep-alive expiry ("timer expired, expiring to
+              # unload"), max-loaded eviction ("unloading one to make room")
+              # and the keep-alive each request sets ("adding timer ...
+              # duration=") are all Debug. The Loki rules in
+              # observability/loki/app/configmap.yaml match on those lines.
+              # (The OLLAMA_LOG_LEVEL this replaced is not an ollama variable.
+              # envconfig reads only OLLAMA_DEBUG, so it did nothing.)
+              OLLAMA_DEBUG: 1
               OLLAMA_MODELS: &pvc /models
               OLLAMA_LOAD_TIMEOUT: 10m
               # https://github.com/ollama/ollama/blob/main/docs/faq.md#how-can-i-set-the-quantization-type-for-the-kv-cache
@@ -91,25 +100,27 @@ spec:
               # aggregate, leaving the bulk of the (now 10Gi) limit for
               # actual model weights + KV cache.
               LLAMA_ARG_CACHE_RAM: 512
-              # Raised from ollama's 5m default on 2026-07-26. Frigate's
-              # GenAI VLM was aging out between detections, so real
-              # descriptions paid ~38s of cold load (vision projector
-              # included) against ~1.5s warm.
+              # Pin the warm set: never unload on idle. -1 parses to
+              # MaxInt64 (envconfig.KeepAlive).
               #
-              # This is GLOBAL — ollama has no per-model TTL — so it also
-              # pins bge-m3 and qwen2.5-coder for longer. That is the real
-              # cost: the resident FLOOR rises, where previously models
-              # decayed between bursts, and that floor eats Immich CLIP
-              # burst headroom on a GPU that also serves the household user's whisper.
-              # The measured ceiling is unchanged at 7.99 GiB.
+              # Was 30m (2026-07-26, raised from 5m for Frigate's VLM).
+              # Keep-alive is per REQUEST and the last request wins. A
+              # client that sends none, including every OpenAI-compatible
+              # /v1 call (that surface has no keep_alive field), gets this
+              # server default. HA's Ollama agent pins qwen2.5:7b with -1,
+              # but on 2026-12-21 a nightly /v1 client loaded it at 00:00
+              # under 30m. It expired about 00:30 and stayed unloaded for 13h,
+              # until a voice request paid a 25s cold load (mmap is disabled
+              # under the container's memory limit, so the 4.4 GiB is read in
+              # full).
               #
-              # 30m rather than infinite: long enough that the 5-min
-              # ollama-vlm-warm probe always lands inside the window, short
-              # enough that a genuinely idle stretch still releases VRAM.
-              # The two are a PAIR — changing the probe cadence or this TTL
-              # without re-checking the other reintroduces the cold-load
-              # penalty (cadence must stay well inside TTL).
-              OLLAMA_KEEP_ALIVE: 30m
+              # Pinning costs no VRAM against the intended layout. The warm
+              # set (gpu-routing.md § P40 warm set) is every model on the PVC,
+              # and two of the three were already held resident 24/7 by the
+              # ollama-embed / ollama-vlm-warm probes. The 30m idle release
+              # never actually happened for them. Residency is watched per
+              # model by the ollama-resident-* probes (OllamaWarmModelNotResident).
+              OLLAMA_KEEP_ALIVE: "-1"
               # Tightened 2026-05-18 (Phase 0d audit caught CPU-spill from
               # P40 VRAM exhaustion): NUM_PARALLEL=4 × KV cache at 16384
               # context blew past 24 GiB VRAM headroom after immich-ml
@@ -158,9 +169,17 @@ spec:
               #   qwen2.5vl:3b  2.9 GB   Frigate GenAI, wardrowbe vision
               #   bge-m3        0.7 GB   paperless embeddings
               # Same footprint class as the measured set above. HA's Ollama
-              # integration sends keep_alive=-1, so qwen2.5:7b stays loaded
-              # past this 30m default; that is wanted (a cold load took ~44 s on
-              # a voice request). P40 total 16.7 of 24 GiB with whisper,
+              # integration sends keep_alive=-1, but that pin did not hold
+              # against other clients (see OLLAMA_KEEP_ALIVE above), so the
+              # server default is now -1 too.
+              #
+              # PACKING RULE: this cap equals the warm-set size, and the PVC
+              # holds only warm-set models. A fourth model loading at cap
+              # evicts the least-recently-used one, whatever its keep-alive
+              # ("max runners achieved, unloading one to make room", logged at
+              # Debug; alerted as OllamaModelEvicted). Adding a model to the
+              # P40 means changing gpu-routing.md § P40 warm set, this cap,
+              # and the ollama-resident-* probes together. P40 total 16.7 of 24 GiB with whisper,
               # immich-ml and pet-tagger resident.
               #
               # Heavy coding still routes to the Spark vLLM driver.

@@ -100,11 +100,49 @@ spec:
                   reference_p40_ollama_model_thrash_and_vram_budget;
               (3) ollama worker hung — `kubectl -n ai rollout restart
                   sts ollama`;
-              (4) if only latency degraded, confirm OLLAMA_KEEP_ALIVE is
-                  still longer than the probe interval, otherwise the
-                  model ages out between probes and every call cold-loads.
+              (4) if only latency degraded, the model is unloading
+                  between calls: check ollama:model_resident{model="qwen2-5vl-3b"}
+                  and the OllamaModelExpired / OllamaModelEvicted Loki
+                  alerts for the cause (OLLAMA_KEEP_ALIVE should be -1).
           expr: |-
             avg_over_time(probe_success{instance=~"https?://ollama\\.ai\\.svc.*/api/generate"}[11m]) == 0
           for: 5m
+          labels:
+            severity: warning
+    # P40 warm-set residency (gpu-routing.md § P40 warm set). The
+    # ollama-resident-* probes GET /api/ps once a minute and pass only while
+    # their model is loaded, so this series is each model's load/unload
+    # timeline. 1 = resident, 0 = not loaded. Why it unloaded is in Loki
+    # (OllamaModelEvicted / OllamaKeepAliveNotPinned, loki configmap) with
+    # OLLAMA_DEBUG on.
+    - name: ollama.residency
+      rules:
+        - record: ollama:model_resident
+          expr: |-
+            label_replace(
+              probe_success{job=~"probe/observability/ollama-resident-.+"},
+              "model", "$1", "job", "probe/observability/ollama-resident-(.+)"
+            )
+        # The warm probes (ollama-chat-warm, ollama-vlm-warm, ollama-embed)
+        # reload an unloaded model within 5m. Not resident for 10m means
+        # self-heal failed: the reload is failing (VRAM, OOM, missing model)
+        # or the warm probe is broken. max_over_time across 10m of 1m
+        # samples = ten consecutive misses, immune to one scrape gap.
+        - alert: OllamaWarmModelNotResident
+          annotations:
+            summary: P40 warm-set model {{ $labels.model }} not loaded for 10m
+            description: |
+              {{ $labels.model }} has been absent from ollama /api/ps for
+              10 minutes, so self-heal by its warm probe has not worked. The
+              next request for it pays a 25-45s cold load (HA voice,
+              Frigate GenAI or paperless embeddings, depending on model).
+              Why it unloaded: in Grafana Explore (Loki),
+              {namespace="ai", app="ollama"} |~ "expiring to unload|make room|evicting|OOM"
+              Why it will not reload: the warm probe's probe_success and
+              ollama-0 logs ("llama-server load failed",
+              "predicted to exceed available memory").
+          expr: |-
+            max_over_time(ollama:model_resident[10m]) == 0
+          for: 0m
           labels:
             severity: warning

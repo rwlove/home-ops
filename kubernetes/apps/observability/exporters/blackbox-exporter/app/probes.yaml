@@ -265,11 +265,11 @@ spec:
   # Frigate's GenAI VLM (qwen2.5vl:3b) on the P40. Wedge detector AND
   # keep-warm heartbeat, the same dual role ollama-embed plays for bge-m3.
   #
-  # 5m is chosen against OLLAMA_KEEP_ALIVE=30m, not independently: the
-  # probe only holds the model resident while its cadence stays well
-  # inside the TTL. If either value is changed, re-check the pair —
-  # cadence > TTL means the model ages out between probes and every
-  # Frigate description pays the ~38s cold load again.
+  # OLLAMA_KEEP_ALIVE is -1 (pinned) since 2026-12-21, so the cadence no
+  # longer has to sit inside a TTL. The probe now reloads the model within
+  # 5m of any unload. If the server keep-alive ever goes finite again,
+  # keep this cadence well inside it, or Frigate descriptions pay the ~38s
+  # cold load.
   #
   # 50s scrapeTimeout against the module's 45s: the module must be the
   # thing that times out, so a cold load surfaces as a slow success
@@ -283,6 +283,91 @@ spec:
     staticConfig:
       static:
         - http://ollama.ai.svc.cluster.local:11434/api/generate
+
+---
+# yaml-language-server: $schema=https://k8s-schemas.home-operations.com/monitoring.coreos.com/probe_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: ollama-chat-warm
+spec:
+  # Self-heal for qwen2.5:7b, the P40's chat model (HA voice, litellm fast).
+  # Load-only and re-pins keep_alive to -1 (module ollama_chat_warm). The
+  # other two warm-set models already get this from ollama-embed and
+  # ollama-vlm-warm. Without it, an unload of the chat model lasted until the
+  # next voice request paid the cold load (13h on 2026-12-21).
+  interval: 5m
+  scrapeTimeout: 50s
+  module: ollama_chat_warm
+  prober:
+    url: blackbox-exporter.observability.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - http://ollama.ai.svc.cluster.local:11434/api/generate
+
+---
+# yaml-language-server: $schema=https://k8s-schemas.home-operations.com/monitoring.coreos.com/probe_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: ollama-resident-qwen2-5-7b
+spec:
+  # Is qwen2.5:7b loaded on the P40? Read-only GET of /api/ps that loads
+  # nothing. probe_success is this model's load/unload timeline
+  # (ollama:model_resident). 1m because the check is free and sets how
+  # precisely an unload is timed.
+  interval: 1m
+  scrapeTimeout: 10s
+  module: ollama_resident_qwen2_5_7b
+  prober:
+    url: blackbox-exporter.observability.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - http://ollama.ai.svc.cluster.local:11434/api/ps
+
+---
+# yaml-language-server: $schema=https://k8s-schemas.home-operations.com/monitoring.coreos.com/probe_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: ollama-resident-qwen2-5vl-3b
+spec:
+  # Is qwen2.5vl:3b loaded on the P40? Read-only GET of /api/ps that loads
+  # nothing. probe_success is this model's load/unload timeline
+  # (ollama:model_resident). 1m because the check is free and sets how
+  # precisely an unload is timed.
+  interval: 1m
+  scrapeTimeout: 10s
+  module: ollama_resident_qwen2_5vl_3b
+  prober:
+    url: blackbox-exporter.observability.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - http://ollama.ai.svc.cluster.local:11434/api/ps
+
+---
+# yaml-language-server: $schema=https://k8s-schemas.home-operations.com/monitoring.coreos.com/probe_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: ollama-resident-bge-m3
+spec:
+  # Is bge-m3 loaded on the P40? Read-only GET of /api/ps that loads
+  # nothing. probe_success is this model's load/unload timeline
+  # (ollama:model_resident). 1m because the check is free and sets how
+  # precisely an unload is timed.
+  interval: 1m
+  scrapeTimeout: 10s
+  module: ollama_resident_bge_m3
+  prober:
+    url: blackbox-exporter.observability.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - http://ollama.ai.svc.cluster.local:11434/api/ps
 
 ---
 # yaml-language-server: $schema=https://k8s-schemas.home-operations.com/monitoring.coreos.com/probe_v1.json

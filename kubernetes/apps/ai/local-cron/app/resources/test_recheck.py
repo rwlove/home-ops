@@ -890,3 +890,76 @@ class InfraRecheck(unittest.TestCase):
 
     def test_off_when_infra_verify_is_off(self):
         self.assertIsNone(triage_run._infra_verdict({"desc": UPS_OVERDUE}))
+
+
+class RecordSummary(unittest.TestCase):
+    """2026-12-21: records held only keys (some opaque auto-<hash>), so the
+    history could not be read back. With RECHECK_SUMMARY_CHARS set, each event
+    carries a scrubbed summary and, for an auto key, a readable slug."""
+
+    UNKEYED = ("PROBLEM:\n- Rack UPS battery capacity 99% at 10.0.0.7, runtime "
+               "about 56 min; " + "x" * 300)
+
+    def _run(self, replies, chars="200", **kw):
+        with mock.patch.dict(os.environ, {"RECHECK_SUMMARY_CHARS": chars}):
+            return run_main(replies, **kw)
+
+    def test_off_by_default_records_are_unchanged(self):
+        _, _, _, _, _, store = run_main(["RECHECK:\n" + TRANSIENT, "[x] CLEARED"])
+        for rec in store.obs:
+            self.assertEqual(set(json.loads(rec)), {"key", "event", "run", "at"})
+
+    def test_summary_on_flagged_and_outcome_records(self):
+        for verdict, kind in (("CLEARED", "cleared"), ("STILL PRESENT", "present")):
+            _, _, _, _, _, store = self._run(
+                ["RECHECK:\n" + TRANSIENT,
+                 "[demo/deploy/app-b/rollout] " + verdict])
+            for k in ("flagged", kind):
+                (rec,) = events(store, k)
+                self.assertTrue(rec["summary"].startswith("Deployment app-b has 1/2"))
+                self.assertLessEqual(len(rec["summary"]), 200)
+                self.assertEqual(rec["key"], "demo/deploy/app-b/rollout")
+                self.assertNotIn("slug", rec)   # an explicit key is readable already
+
+    def test_inconclusive_and_recurrence_records_carry_it_too(self):
+        k = "demo/deploy/app-b/rollout"
+        now = datetime.datetime.now(datetime.timezone.utc)
+        hist = Store([recheck.event(k, "flagged", r, now - datetime.timedelta(hours=h))
+                      for r, h in (("r1", 12), ("r2", 6))])
+        _, _, _, _, _, store = self._run(["RECHECK:\n" + TRANSIENT, "Let me look."],
+                                         store=hist)
+        for kind in ("recurrence", "inconclusive"):
+            self.assertIn("summary", events(store, kind)[-1], kind)
+
+    def test_auto_key_gets_a_readable_slug_and_keeps_its_hash(self):
+        item = recheck.problem_items(self.UNKEYED)[0]
+        _, _, _, _, _, store = self._run([self.UNKEYED, "[%s] CLEARED" % item["key"]])
+        for kind in ("flagged", "cleared"):
+            (rec,) = events(store, kind)
+            self.assertEqual(rec["key"], item["key"])      # matching key unchanged
+            self.assertTrue(rec["key"].startswith("auto-"))
+            self.assertEqual(rec["slug"], "rack-ups-battery-capacity-99-at")
+            self.assertLessEqual(len(rec["summary"]), 200)
+
+    def test_internal_addresses_are_scrubbed_from_the_summary(self):
+        _, _, _, _, _, store = self._run([self.UNKEYED, "Let me look."])
+        (rec,) = events(store, "flagged")
+        self.assertIn("<internal-ip>", rec["summary"])
+        self.assertNotIn("10.0.0", json.dumps(rec))
+
+    def test_recurrence_counting_ignores_summary_and_slug(self):
+        k = "auto-0123456789"
+        now = datetime.datetime.now(datetime.timezone.utc)
+        hist = [recheck.event(k, "flagged", r, now - datetime.timedelta(hours=h),
+                              summary="x", slug="y")
+                for r, h in (("r1", 12), ("r2", 6))]
+        hist += [recheck.event(k, "flagged", "r0", now - datetime.timedelta(hours=20))]
+        self.assertEqual(recheck.prior_flags(hist, k, "r3", 7), 3)
+
+    def test_helpers(self):
+        self.assertIsNone(recheck.summarize("abc", 0))
+        self.assertEqual(recheck.summarize("- **a**  `b`\nc", 5), "a b c")
+        self.assertEqual(recheck.summary_limit({"RECHECK_SUMMARY_CHARS": "bad"}), 0)
+        self.assertEqual(recheck.summary_limit({}), 0)
+        self.assertIsNone(recheck.slug("!!!"))
+        self.assertLessEqual(len(recheck.slug("a" * 200)), recheck.MAX_SLUG)

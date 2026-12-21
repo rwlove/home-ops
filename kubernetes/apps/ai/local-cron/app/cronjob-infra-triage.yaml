@@ -108,8 +108,10 @@ spec:
                 # An iDRAC fault claim is dropped when every status/redundancy
                 # rollup read 3 (ok/full) all window; a wrong "N years old"
                 # battery age is rewritten from the cited last-replace date; a
-                # finding about one UPS that is healthy on every signal is
-                # dropped (a never-run calibration, result 2, counts as healthy).
+                # finding about one UPS that is healthy on every signal
+                # (indicator 1, self-test passed, charge >= 95%, online all
+                # window, no UPS alert firing) is dropped (a never-run
+                # calibration, result 2, counts as healthy).
                 # Any failure passes the body through.
                 - name: INFRA_VERIFY
                   value: "true"
@@ -129,6 +131,14 @@ spec:
                 # ALERTS.
                 - name: RECHECK_DELAY_SECONDS
                   value: "900"
+                # Each recheck record also stores a scrubbed summary of the
+                # finding (first N chars) and, for auto-hashed keys, a readable
+                # slug, so the history is auditable. Infra-only: the records
+                # are Internal tier, and this agent's findings are UPS / BMC /
+                # host / disk, never the media stacks. The storage and
+                # smart-home triages can name Restricted apps and leave it off.
+                - name: RECHECK_SUMMARY_CHARS
+                  value: "200"
                 - name: PROMPT
                   value: >-
                     Using your read-only tools, check the physical and host
@@ -139,9 +149,14 @@ spec:
                     device or condition. UPS metric semantics (public PowerNet
                     MIB): upsAdvBatteryReplaceIndicator 1 = no replacement
                     needed, 2 = replacement needed (never cite 1 as a replace
-                    signal). upsAdvBatteryRunTimeRemaining is TimeTicks in
-                    1/100 s: divide by 6000 for minutes, never read it as
-                    seconds. Battery replace dates are LABELS on value-1 series
+                    signal; 1 is OK and is not a finding). A battery charge of
+                    95-100% is normal, especially within days of a battery
+                    swap or while on float: it is not a finding either. A UPS
+                    whose indicator is 1, last self-test passed, charge is at
+                    least 95%, with no on-battery event and no UPS alert
+                    firing, is healthy: do not report it.
+                    upsAdvBatteryRunTimeRemaining is TimeTicks in 1/100 s:
+                    divide by 6000 for minutes, never read it as seconds. Battery replace dates are LABELS on value-1 series
                     (upsAdvBatteryRecommendedReplaceDate and
                     upsBasicBatteryLastReplaceDate, MM/DD/YYYY): compare each UPS
                     to today's date separately before saying a battery is past

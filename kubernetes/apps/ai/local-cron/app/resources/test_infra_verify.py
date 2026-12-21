@@ -1051,17 +1051,20 @@ BMC_ROLLUPS = (
 
 
 def dec20_series(bmc=None, bmc_fail=False, status=None, indicator=None,
-                 runtime=None, load=None, calibration=None):
+                 runtime=None, load=None, calibration=None, capacity=None,
+                 alerts=(), dates=None, replaced=None, tests=None, results=None):
     """Live values read 2026-12-20, overridable per test."""
     bmc = dict({c: 3.0 for c in BMC_ROLLUPS}, **(bmc or {}))
     base = series_stub(
-        dates={"apc-ups-1500": "06/28/2025", "apc-ups-3000": "02/04/2030"},
+        dates=dates or {"apc-ups-1500": "06/28/2025", "apc-ups-3000": "02/04/2030"},
         runtime=runtime or {"apc-ups-1500": 41000.0, "apc-ups-3000": 128500.0},
-        tests={"apc-ups-1500": "12/16/2026", "apc-ups-3000": "12/16/2026"})
+        tests=tests or {"apc-ups-1500": "12/16/2026", "apc-ups-3000": "12/16/2026"},
+        results=results)
     status = dict({"apc-ups-1500": 2.0, "apc-ups-3000": 2.0}, **(status or {}))
     indicator = dict({"apc-ups-1500": 1.0, "apc-ups-3000": 1.0}, **(indicator or {}))
     load = dict({"apc-ups-1500": 25.0, "apc-ups-3000": 29.0}, **(load or {}))
-    replaced = {"apc-ups-1500": "11/05/2020", "apc-ups-3000": "06/04/2025"}
+    replaced = replaced or {"apc-ups-1500": "11/05/2020", "apc-ups-3000": "06/04/2025"}
+    capacity = dict({"apc-ups-1500": 99.0, "apc-ups-3000": 100.0}, **(capacity or {}))
     calibration = dict({"apc-ups-1500": 2.0, "apc-ups-3000": 2.0}, **(calibration or {}))
 
     def s(expr):
@@ -1080,6 +1083,11 @@ def dec20_series(bmc=None, bmc_fail=False, status=None, indicator=None,
                     for t, d in replaced.items()]
         if expr == infra_verify.Q_UPS_CALIBRATION:
             return [({"target": t}, v) for t, v in calibration.items()]
+        if expr == infra_verify.Q_UPS_CAPACITY:
+            return [({"target": t}, v) for t, v in capacity.items()]
+        if expr == infra_verify.Q_UPS_ALERTS:
+            return [({"alertname": a, "target": t} if t else {"alertname": a}, 1.0)
+                    for a, t in alerts]
         return base(expr)
     return s
 
@@ -1289,6 +1297,109 @@ class HealthyUps(unittest.TestCase):
         out = infra_verify.verify(self.BODY, query=prom(),
                                   series=series_stub(), today=DEC20)
         self.assertEqual(out, self.BODY)
+
+
+# --- 2026-12-21: healthy UPS-1500 after its 12/20 battery swap ------------------
+DEC21 = datetime.date(2026, 12, 21)
+# Live values read 2026-12-21: the 1500 got a new pack on 12/20 (replace date
+# and last self-test reset to that day, runtime ~57 min), both UPSes online,
+# indicator 1, no UPS alert.
+NEW_PACK = dict(
+    dates={"apc-ups-1500": "06/20/2031", "apc-ups-3000": "02/04/2030"},
+    replaced={"apc-ups-1500": "12/20/2026", "apc-ups-3000": "06/04/2025"},
+    tests={"apc-ups-1500": "12/20/2026", "apc-ups-3000": "12/16/2026"},
+    runtime={"apc-ups-1500": 340000.0, "apc-ups-3000": 131000.0},
+    load={"apc-ups-1500": 31.0, "apc-ups-3000": 34.0})
+
+
+def v21(body, **kw):
+    logs = []
+    args = dict(NEW_PACK, **kw)
+    out = infra_verify.verify(body, log=logs.append, query=prom(),
+                              series=dec20_series(**args), today=DEC21)
+    return out, logs
+
+
+class HealthyUps1500AfterSwap(unittest.TestCase):
+    """The 2026-12-21 06:05 run mailed a UPS-1500 "battery" finding while both
+    UPSes were healthy; the equivalent UPS-3000 chunk was dropped."""
+
+    HEALTHY_1500 = (
+        "UPS-1500 battery: capacity 99%, ~56.7 min runtime at 25% load, "
+        "upsAdvBatteryReplaceIndicator 1, self-test passed.",
+        "Smaller rack UPS battery at 99% charge, runtime 56.7 min; confirm the new "
+        "pack is healthy.",
+        "The new battery in the 1500VA unit has only 99% charge.",
+        "UPS battery runtime on apc-ups-1500 is 56.7 min, up from ~20 min.",
+        "Smaller rack UPS battery: last replace 11/05/2020 per notes, runtime "
+        "56.7 min; verify it.",
+    )
+
+    def test_healthy_1500_chunk_is_dropped_however_it_is_named(self):
+        for line in self.HEALTHY_1500:
+            out, logs = v21("PROBLEM:\n- " + line)
+            self.assertTrue(triage_run.is_empty_finding(out), line)
+            self.assertTrue(any("ups-healthy" in l for l in logs), (line, logs))
+
+    def test_fix_chunk_goes_with_it(self):
+        body = ("PROBLEM:\n\n- UPS-1500 battery capacity 99%, runtime 56.7 min.\n\n"
+                "- Next step: schedule a runtime calibration.")
+        out, _ = v21(body)
+        self.assertTrue(triage_run.is_empty_finding(out), out)
+
+    def test_3000_chunk_still_dropped(self):
+        out, _ = v21("PROBLEM:\n- UPS 3000 runtime ~21.9 min at 34% load.")
+        self.assertTrue(triage_run.is_empty_finding(out), out)
+
+    def test_chunk_naming_both_dropped_only_when_both_healthy(self):
+        body = ("PROBLEM:\n- UPS 1500 capacity 99% and UPS 3000 capacity 100%; "
+                "both on float, monitor.")
+        self.assertTrue(triage_run.is_empty_finding(v21(body)[0]))
+        out, _ = v21(body, indicator={"apc-ups-3000": 2.0})
+        self.assertEqual(out, body)
+
+    def test_unhealthy_1500_kept_on_every_signal(self):
+        line = "PROBLEM:\n- UPS-1500 battery capacity is 99%; monitor the new pack."
+        for kw in ({"indicator": {"apc-ups-1500": 2.0}},          # replace flag
+                   {"results": {"apc-ups-1500": 2.0, "apc-ups-3000": 1.0}},  # failed self-test
+                   {"status": {"apc-ups-1500": 3.0}},             # on battery in window
+                   {"capacity": {"apc-ups-1500": 86.0}},          # still charging
+                   {"alerts": [("UPSBatteryReplace", "apc-ups-1500")]},
+                   {"alerts": [("SnmpExporterApcUpsTargetDown", None)]},
+                   {"load": {"apc-ups-1500": 85.0}},
+                   {"runtime": {"apc-ups-1500": 41000.0, "apc-ups-3000": 131000.0}},
+                   {"tests": {"apc-ups-1500": "11/01/2026", "apc-ups-3000": "12/16/2026"}}):
+            out, _ = v21(line, **kw)
+            self.assertEqual(out, line, kw)
+            out, _ = v21("PROBLEM:\n- Smaller rack UPS battery at 99% charge.", **kw)
+            self.assertIn("Smaller rack UPS", out, kw)
+
+    def test_other_ups_alert_does_not_keep_a_healthy_unit(self):
+        out, _ = v21("PROBLEM:\n- UPS-1500 battery capacity 99%, runtime 56.7 min.",
+                     alerts=[("UPSBatteryReplace", "apc-ups-3000")])
+        self.assertTrue(triage_run.is_empty_finding(out), out)
+
+    def test_kept_when_capacity_or_alert_series_unavailable(self):
+        body = "PROBLEM:\n- UPS-1500 battery capacity 99%."
+        for gone in (infra_verify.Q_UPS_CAPACITY, infra_verify.Q_UPS_ALERTS):
+            good = dec20_series(**NEW_PACK)
+
+            def s(expr, good=good, gone=gone):
+                if expr == gone:
+                    raise OSError("down")
+                return good(expr)
+            out = infra_verify.verify(body, query=prom(), series=s, today=DEC21)
+            self.assertEqual(out, body, gone)
+        s = dec20_series(**NEW_PACK)
+        out = infra_verify.verify(
+            body, query=prom(), today=DEC21,
+            series=lambda e: [] if e == infra_verify.Q_UPS_CAPACITY else s(e))
+        self.assertEqual(out, body)
+
+    def test_real_conditions_still_kept(self):
+        for body in ("PROBLEM:\n- UPS-1500 NMC firmware is two releases behind.",
+                     "PROBLEM:\n- UPS-1500 feeds worker4, which is NotReady."):
+            self.assertEqual(v21(body)[0], body)
 
 
 class RecheckVerdict(unittest.TestCase):

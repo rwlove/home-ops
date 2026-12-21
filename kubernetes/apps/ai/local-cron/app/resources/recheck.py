@@ -50,6 +50,15 @@ description with digits and punctuation removed (so "3 restarts" and
 "4 restarts" match). The key only goes to memory-mcp (in-cluster, Internal tier)
 and the agent; it never reaches the mail body.
 
+Auditability (2026-12-21): a record that holds only an opaque `auto-<hash>` key
+can't be read back ("what was this?"). When RECHECK_SUMMARY_CHARS > 0 each
+event also carries `summary` (the first N characters of the finding, scrubbed
+of internal addresses) and, for an auto key, a readable `slug`. Matching still
+uses `key` alone, so recurrence counts are unchanged. Off by default: the
+records are Internal tier, and a triage whose findings can name Restricted
+apps (storage, smart-home: media-library volumes and players) must not copy
+finding text into them, so only a cron that sets it (infra) writes summaries.
+
 Stdlib only. Tests: `cd resources && PYTHONPATH=. python3 -m unittest test_recheck`.
 """
 import datetime
@@ -316,10 +325,42 @@ def entity_name(agent_name):
     return ENTITY_PREFIX + re.sub(r"[^a-z0-9-]+", "-", agent_name.lower()).strip("-")
 
 
-def event(key, kind, run, now=None):
+MAX_SLUG = 48
+SLUG_WORDS = 6
+
+
+def summary_limit(environ=None):
+    """RECHECK_SUMMARY_CHARS as an int (0 = off; bad values = off)."""
+    import os
+    try:
+        return max(0, int((environ or os.environ).get("RECHECK_SUMMARY_CHARS", "0")))
+    except ValueError:
+        return 0
+
+
+def summarize(desc, limit):
+    """First `limit` characters of the finding on one line, or None."""
+    text = " ".join(_BULLET_LEAD.sub("", desc or "", count=1).split())
+    text = text.replace("**", "").replace("`", "")
+    return text[:limit] or None if limit > 0 else None
+
+
+def slug(desc):
+    """A short readable handle for a finding ("ups-1500-runtime-56-min"),
+    for records whose key is an opaque auto hash. Display only, never matched."""
+    words = re.findall(r"[a-z0-9]+", (desc or "").lower())[:SLUG_WORDS]
+    return "-".join(words)[:MAX_SLUG].strip("-") or None
+
+
+def event(key, kind, run, now=None, summary=None, slug=None):
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    return json.dumps({"key": key, "event": kind, "run": run,
-                       "at": now.isoformat(timespec="seconds")}, sort_keys=True)
+    rec = {"key": key, "event": kind, "run": run,
+           "at": now.isoformat(timespec="seconds")}
+    if summary:
+        rec["summary"] = summary
+    if slug:
+        rec["slug"] = slug
+    return json.dumps(rec, sort_keys=True)
 
 
 def prior_flags(history, key, run, days, now=None):

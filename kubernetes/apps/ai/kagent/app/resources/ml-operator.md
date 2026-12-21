@@ -104,6 +104,9 @@ against.
   keep-alive), `unloading one to make room` (a model outside the warm set
   loaded at the cap), `evicting` / `OOM detected` (out of VRAM). The `[GIN]`
   line just before an event holds the caller's IP.
+  Scheduler lines name a model only by blob (`runner.model=.../sha256-<digest>`);
+  the first 12 digest chars are the ID column of `/api/ps` and `/api/tags`,
+  which maps it to a model name. The Loki alerts carry it as `model_blob`.
 - **cuda_ready** — `gpu_operator_node_cuda_ready` is a per-node
   validator-run artifact, not a standalone health signal: a node that
   never had an `nvidia-cuda-validator` Job execute reads `0` even when

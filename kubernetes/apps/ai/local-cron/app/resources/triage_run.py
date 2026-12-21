@@ -536,11 +536,22 @@ def gate_body(text, recheck=False):
     return body
 
 
-def _record(entity, key, kind, run):
+def _record(entity, key, kind, run, item=None):
+    """Append one recheck event. With RECHECK_SUMMARY_CHARS set (infra only,
+    see recheck.py) the record also carries a scrubbed summary of the finding
+    and, for an auto-hashed key, a readable slug."""
+    summary = slug = None
+    limit = recheck.summary_limit()
+    if limit and item:
+        # Scrub the whole line first so an address straddling the cut can't
+        # survive half-matched, then cut.
+        clean, _n = scrub.scrub(" ".join((item.get("desc") or "").split()))
+        summary = recheck.summarize(clean, limit)
+        slug = recheck.slug(clean) if key.startswith("auto-") else None
     try:
         ok = memory_mcp_client.append_observation(
-            entity, recheck.event(key, kind, run), "triage_recheck", "ops",
-            "triage-" + AGENT_NAME)
+            entity, recheck.event(key, kind, run, summary=summary, slug=slug),
+            "triage_recheck", "ops", "triage-" + AGENT_NAME)
     except Exception as e:  # noqa: BLE001 — the store is best-effort
         ok = False
         log("recheck: memory-mcp write failed (%s)" % type(e).__name__)
@@ -670,13 +681,13 @@ def run_recheck(items, delay, per_call, since=None):
     recurring_keys = set()
     for it in items:
         n = recheck.prior_flags(history, it["key"], run, days) or 0
-        _record(entity, it["key"], "flagged", run)
+        _record(entity, it["key"], "flagged", run, it)
         if n + 1 >= threshold:
             # Recorded, but not a mail trigger and not a count reset: only a
             # mailed outcome resets, so a recurring item that clears keeps
             # counting and is simply re-checked again next sweep.
             recurring_keys.add(it["key"])
-            _record(entity, it["key"], "recurrence", run)
+            _record(entity, it["key"], "recurrence", run, it)
     counts["recurring"] = len(recurring_keys)
 
     present = []
@@ -732,7 +743,7 @@ def run_recheck(items, delay, per_call, since=None):
             v = verdicts.get(it["key"])
             kind = v or "inconclusive"
             counts[kind] += 1
-            _record(entity, it["key"], kind, run)
+            _record(entity, it["key"], kind, run, it)
             if v == "present":
                 present.append(it)
         if counts["silenced"]:

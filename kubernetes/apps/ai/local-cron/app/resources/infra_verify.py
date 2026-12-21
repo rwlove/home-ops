@@ -191,16 +191,22 @@ prompt-steering) the claims are tested here.
 12. HEALTHY-UPS FINDINGS (added 2026-12-20: runs emailed "Larger rack UPS
    battery aging ... propose monitoring" and "UPS 3000 runtime ~21 min --
    adequate buffer only if load drops" about a unit with nothing wrong). A
-   chunk whose headline is about exactly one UPS (named by its digits, or by
-   a replace date in the chunk that matches its labels) is dropped (with a
-   following fix chunk) when that UPS is healthy on every signal: replace
+   chunk whose headline is about a UPS is dropped (with a following fix
+   chunk) when every UPS it names is healthy on every signal: replace
    indicator 1, recommended replace date after today, last replace at most
    BATTERY_MAX_AGE_DAYS ago, last self-test passed within SELFTEST_STALE_DAYS,
-   upsBasicOutputStatus 2 (onLine) for the whole window, load <= 80, and
-   runtime at least HEALTHY_RUNTIME_MIN (the UPSLowRuntime alert's 10 min). A
-   chunk naming both UPSes, a node, or any real condition (on battery, a
-   failure, firmware / NMC, cabling, SPOF, a temperature, an overdue date) is
-   KEPT; so is every chunk when any of those series is missing. A chunk that
+   upsBasicOutputStatus 2 (onLine) for the whole window, load <= 80, runtime
+   at least HEALTHY_RUNTIME_MIN (the UPSLowRuntime alert's 10 min), battery
+   capacity at least UPS_CAPACITY_MIN (95%: a freshly swapped pack or a float
+   charge reads 95-100) and no UPS alert firing. A UPS is named by its
+   digits ("1500", "UPS-3000", "1500VA") anywhere in the chunk, else by "smaller /
+   larger rack UPS" (two UPSes), else by a replace date the chunk cites
+   (2026-12-21: the date route alone missed the 1500, whose dates moved with
+   its battery swap, while the 3000's stayed put). A chunk naming both is
+   dropped only when both are healthy. A chunk naming a node, or any real
+   condition (on battery, a failure, firmware / NMC, cabling, SPOF, a
+   temperature, an overdue date) is KEPT; so is every chunk when any of those
+   series is missing. A chunk that
    mentions calibration is dropped only when upsAdvTestCalibrationResults
    reads 1 (ok) or 2 (invalidCalibration: never run, and runtime calibration
    is not run here by policy); 3 (in progress, the UPS is deliberately
@@ -1165,6 +1171,12 @@ Q_UPS_STATUS_MAX = "max_over_time(upsBasicOutputStatus[%s])" % WINDOW
 Q_UPS_LOAD_MAX = "max_over_time(upsAdvOutputLoad[%s])" % WINDOW
 Q_UPS_LAST_REPLACE = "upsBasicBatteryLastReplaceDate"
 Q_UPS_CALIBRATION = "upsAdvTestCalibrationResults"
+Q_UPS_CAPACITY = "upsAdvBatteryCapacity"
+# Any UPS rule alert firing now (the apc-ups PrometheusRule: UPSOnBattery,
+# UPSLowRuntime, UPSLowBattery, UPSBatteryReplace, UPSSelfTestFailed, ...) and
+# the SNMP-target alerts that make the UPS unreadable.
+Q_UPS_ALERTS = 'ALERTS{alertname=~"UPS.*|SnmpExporterApcUps.*",alertstate="firing"}'
+UPS_CAPACITY_MIN = 95  # %; a fresh pack or a float charge reads 95-100
 UPS_ONLINE = 2  # upsBasicOutputStatus onLine
 CAL_QUIET = (1, 2)  # ok, invalidCalibration (never run); 3 = in progress
 UPS_LOAD_MAX = 80  # the UPS high-load alert threshold
@@ -1180,9 +1192,16 @@ _UPS_KEEP = re.compile(
     r"load[ \t]+(?:is[ \t]+)?(?:high|above|over)|\bbypass|notready|offline|\breboot")
 
 
+# "the 1500VA unit": a UPS named by its rating, with no "UPS" word.
+_UPS_VA = re.compile(r"(?i)\b\d{3,5}[ \t]*va\b")
+_SMALL = re.compile(r"(?i)\b(?:smaller|small|lesser)\b")
+_LARGE = re.compile(r"(?i)\b(?:larger|large|bigger)\b")
+
+
 def _needs_ups_health(chunk):
-    return bool(_UPS.search(_first_sentence(chunk)) and not _UPS_KEEP.search(chunk)
-                and not _NODEISH.search(chunk))
+    first = _first_sentence(chunk)
+    return bool((_UPS.search(first) or _UPS_VA.search(first))
+                and not _UPS_KEEP.search(chunk) and not _NODEISH.search(chunk))
 
 
 _CALIBRATION = re.compile(r"(?i)calibrat")
@@ -1204,6 +1223,11 @@ def _ups_health_ctx(prom_url, series, base):
                      for l, _v in _series(prom_url, Q_UPS_LAST_REPLACE, series)}
     h["calibration"] = {l.get("target", ""): v
                         for l, v in _series(prom_url, Q_UPS_CALIBRATION, series)}
+    h["capacity"] = {l.get("target", ""): v
+                     for l, v in _series(prom_url, Q_UPS_CAPACITY, series)}
+    # Targets with a UPS alert firing; "*" when an alert names no target.
+    h["alerting"] = {l.get("target") or "*"
+                     for l, _v in _series(prom_url, Q_UPS_ALERTS, series)}
     return h
 
 
@@ -1213,47 +1237,66 @@ def _digits_in(target, text):
 
 
 def _chunk_ups(chunk, h):
-    """The single UPS a chunk is about, or None."""
+    """The UPSes a chunk is about (a sorted list), or [] when it can't tell.
+
+    Named by the digits of the target ("1500", "UPS-3000", "1500VA"), then by
+    size words ("smaller / larger rack UPS" with exactly two UPSes), then by a
+    replace date the chunk cites. Naming is by chunk, not just the headline:
+    a chunk that names both is about both and is dropped only when both are
+    healthy (2026-12-21: a "smaller rack UPS" chunk, named by no digits, and
+    whose cited date moved with the battery swap, matched no UPS and was kept
+    while the equivalent 3000 chunk, with stable dates, was dropped)."""
     targets = sorted(h["dates"])
-    named = [t for t in targets if _digits_in(t, _first_sentence(chunk))]
+    named = [t for t in targets if _digits_in(t, chunk)]
+    if not named and len(targets) == 2 and all(_target_digits(t) for t in targets):
+        by_size = sorted(targets, key=lambda t: int(_target_digits(t)))
+        if _SMALL.search(chunk):
+            named.append(by_size[0])
+        if _LARGE.search(chunk):
+            named.append(by_size[1])
     if not named:
         cited = {_parse_date(d.group(1)) for d in _DATE_TXT.finditer(chunk)} - {None}
         named = [t for t in targets
                  if cited & {h["dates"].get(t), h["replaced"].get(t)} - {None}]
-    if len(named) != 1 or any(_digits_in(t, chunk) for t in targets if t != named[0]):
-        return None
-    return named[0]
+    return sorted(set(named))
 
 
-def _ups_healthy_fix(chunk, h):
-    """Reason string when the chunk is about one UPS that is healthy on every
-    signal; else None."""
-    if not h or not _needs_ups_health(chunk):
-        return None
-    t = _chunk_ups(chunk, h)
-    if t is None:
-        return None
+def _ups_healthy_one(chunk, h, t):
+    """True when UPS `t` is healthy on every signal."""
     today = h["today"]
     rec, replaced, tested = h["dates"].get(t), h["replaced"].get(t), h["tests"].get(t)
-    checks = (
-        h["indicator"].get(t) == 1,
+    return all((
+        h["indicator"].get(t) == 1,  # PowerNet: 1 = noBatteryNeedsReplacing
         rec is not None and rec > today,
         replaced is not None and 0 <= (today - replaced).days <= BATTERY_MAX_AGE_DAYS,
         tested is not None and 0 <= (today - tested).days <= SELFTEST_STALE_DAYS,
         h["results"].get(t) == 1,
-        h["status_max"].get(t) == UPS_ONLINE,
+        h["status_max"].get(t) == UPS_ONLINE,  # no on-battery event in the window
         h["load_max"].get(t) is not None and h["load_max"][t] <= UPS_LOAD_MAX,
         h["runtime"].get(t, 0.0) >= HEALTHY_RUNTIME_MIN,
+        h["capacity"].get(t) is not None and h["capacity"][t] >= UPS_CAPACITY_MIN,
+        "*" not in h["alerting"] and t not in h["alerting"],
         not _CALIBRATION.search(chunk) or h["calibration"].get(t) in CAL_QUIET,
-    )
-    if not all(checks):
+    ))
+
+
+def _ups_healthy_fix(chunk, h):
+    """Reason string when the chunk is about UPSes that are all healthy on
+    every signal; else None."""
+    if not h or not _needs_ups_health(chunk):
         return None
-    return ("%s healthy: replace indicator 1, due %s, self-test passed %dd ago, "
-            "online all %s, runtime ~%.0f min%s" % (
-                t, rec.strftime("%Y-%m-%d"), (today - tested).days, WINDOW,
-                h["runtime"][t],
-                ", calibration result %d" % h["calibration"][t]
-                if _CALIBRATION.search(chunk) else ""))
+    named = _chunk_ups(chunk, h)
+    if not named or not all(_ups_healthy_one(chunk, h, t) for t in named):
+        return None
+    today = h["today"]
+    return "; ".join(
+        "%s healthy: replace indicator 1, due %s, self-test passed %dd ago, "
+        "online all %s, capacity %.0f%%, no UPS alert, runtime ~%.0f min%s" % (
+            t, h["dates"][t].strftime("%Y-%m-%d"), (today - h["tests"][t]).days,
+            WINDOW, h["capacity"][t], h["runtime"][t],
+            ", calibration result %d" % h["calibration"][t]
+            if _CALIBRATION.search(chunk) else "")
+        for t in named)
 
 
 # --- 13. deterministic re-check of battery-due findings ------------------------

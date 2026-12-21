@@ -4096,6 +4096,15 @@ above.</p>
 <li><code>bootstrap.recovery</code> only fires on first cluster creation — it is
   not a lever for day-2 operations. That's <code>cnpg_restore.md</code>
   territory, not this doc's.</li>
+<li>The bootstrap <code>owner</code>'s password is <strong>not</strong> bootstrap-only: on every
+  primary reconcile the instance manager re-applies it from the app
+  Secret (<code>bootstrap.*.secret</code>, else the generated <code>&lt;cluster&gt;-app</code>).
+  Changing <code>owner</code> while the old <code>-app</code> Secret still names the old user
+  makes every primary reconcile error, and deleting <code>-app</code> regenerates
+  it with a random password that is pushed onto the owner role. An app
+  with its own password needs <code>bootstrap.*.secret</code> holding that
+  password: <code>postgres-immich</code> uses <code>postgres-immich-owner</code>, built from
+  the same 1Password fields as immich's <code>immich-secret</code>.</li>
 </ul>
 <h2 id="see-also">See also<a class="headerlink" href="#see-also" title="Permanent link">&para;</a></h2>
 <ul>

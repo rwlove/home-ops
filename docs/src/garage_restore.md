@@ -108,7 +108,8 @@ produces exactly this scenario.
    app's manifests will re-request their buckets).
 6. Restore the bucket contents from the replica on beast
    ([Replica on beast](#replica-on-beast), path 1) **before** CNPG writes
-   new WAL into the empty buckets. Without the replica, only future
+   new WAL into the empty buckets. A database that can't wait for the
+   copy-back can be restored straight from the replica with path 2. Without the replica, only future
    backups exist and historic data needs the offsite copy.
 7. Verify the `s3.${SECRET_DOMAIN}` route returns 200 from outside
    the cluster.
@@ -204,12 +205,111 @@ To find ungranted buckets, compare `garage bucket list` with
 
    Then restore CNPG clusters as usual (`cnpg_restore.md`). Copy-back time
    for ~150G over NFS has not been measured; expect hours.
-2. **Serve the replica directly** (fast path, **not yet drilled**). Run
-   `rclone serve s3` over `/replica/current` in a temporary pod and point a
-   one-off recovery `ObjectStore`'s `endpointURL` at it. Never edit a
-   production `ObjectStore` for this. Whether barman-cloud restores
-   cleanly against `rclone serve s3` is unverified, so prefer path 1 until
-   a drill proves it.
+2. **Serve the replica directly** (fast path, **drilled 2026-12-21**).
+   Serve `current/` read-only over S3 with `rclone serve s3` and point a
+   one-off recovery `ObjectStore` at it. Each `current/<bucket>/`
+   directory appears as a bucket. Use this to restore a database while
+   Garage is down, or to check the replica. Never edit a production
+   `ObjectStore` for this.
+
+   Drill result: `postgres-authelia` restored in about 2 minutes, and 24
+   of 25 tables matched production exactly. The 25th table was short by
+   exactly the rows written after that bucket's last sync. Expect the
+   recovery to end at the bucket's last sync, up to ~6h before the
+   outage.
+
+   Run everything in the `databases` namespace. Its baseline
+   `allow-intra-namespace` policy lets the recovery pods reach the
+   server, so no CNP change is needed. Recipe (`<app>` is the cluster's
+   app name):
+
+   1. Create drill-only credentials. The server needs some; they are not
+      a Garage key:
+
+      ```sh
+      kubectl -n databases create secret generic garage-replica-drill-s3 \
+        --from-literal=AWS_ACCESS_KEY_ID="drill$(openssl rand -hex 8)" \
+        --from-literal=AWS_SECRET_ACCESS_KEY="$(openssl rand -hex 24)"
+      ```
+
+   2. Apply a read-only PV + PVC of `current/`, the server Pod and its
+      Service. Copy `nfs.server` and `mountOptions` from
+      `garage-replica-pv`, set `nfs.path` to
+      `/mnt/mass_storage/kubernetes/garage-replica/current`, and set
+      `readOnly: true` on the PV, the PVC volume and the mount. Use the
+      rclone image the CronJob pins, run as 65534 with
+      `HOME=/tmp` and a `/tmp` emptyDir, and these args:
+
+      ```yaml
+      args:
+        - serve
+        - s3
+        - --read-only
+        - --addr=:8080
+        - --auth-key=$(AWS_ACCESS_KEY_ID),$(AWS_SECRET_ACCESS_KEY)
+        - /replica
+      ```
+
+      `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` come from the Secret
+      by `secretKeyRef`. Writes return HTTP 500, as they should.
+
+   3. Create a recovery `ObjectStore` and `Cluster`:
+
+      ```yaml
+      apiVersion: barmancloud.cnpg.io/v1
+      kind: ObjectStore
+      metadata:
+        name: drill-replica-<app>
+      spec:
+        configuration:
+          data: {compression: bzip2}
+          wal: {compression: bzip2, maxParallel: 4}
+          destinationPath: s3://postgres-<app>-backup/
+          endpointURL: http://garage-replica-drill-s3.databases.svc.cluster.local:8080
+          s3Credentials:
+            accessKeyId: {name: garage-replica-drill-s3, key: AWS_ACCESS_KEY_ID}
+            secretAccessKey: {name: garage-replica-drill-s3, key: AWS_SECRET_ACCESS_KEY}
+      ---
+      apiVersion: postgresql.cnpg.io/v1
+      kind: Cluster
+      metadata:
+        name: drill-<app>
+      spec:
+        instances: 1
+        imageCatalogRef: {apiGroup: postgresql.cnpg.io, kind: ClusterImageCatalog, name: postgresql, major: 18}
+        bootstrap:
+          recovery: {source: source, database: app, owner: app}
+        externalClusters:
+          - name: source
+            plugin:
+              name: barman-cloud.cloudnative-pg.io
+              enabled: true
+              isWALArchiver: false
+              parameters:
+                barmanObjectName: drill-replica-<app>
+                serverName: postgres-<app>-backup-v18  # the production cluster's serverName
+        storage: {size: 5Gi, storageClass: ceph-block}
+        walStorage: {size: 8Gi, storageClass: ceph-block}
+      ```
+
+      Copy `imageCatalogRef`, `serverName` and the storage sizes from the
+      production `Cluster`. Leave out `plugins:`, so the restored copy
+      never archives WAL anywhere.
+
+   4. Verify. Recovery restores every database in the instance, and an
+      app's tables may live in a database other than `app` (authelia's
+      are in `authelia`). Compare exact per-table row counts against
+      production, or against what you expect.
+
+   5. Clean up: delete the `Cluster` (its PVCs go with it), the
+      `ObjectStore`, the Pod, Service, PVC and Secret, then the PV. The
+      PV is read-only and `Retain`, so deleting it doesn't touch the
+      replica.
+
+   For a real outage, give the recovery `Cluster` the production name and
+   spec, with `bootstrap.recovery` from this `ObjectStore`, instead of a
+   drill name. Point its WAL archiving at the rebuilt Garage later, with
+   a new `serverName`.
 
 The etcd snapshots in `current/etcd-snapshots/` are the same encrypted
 files as on brain; restore them per `etcd_snapshots.md`.

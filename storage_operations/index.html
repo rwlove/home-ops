@@ -3594,13 +3594,20 @@ renders per-node/per-disk usage directly.
 Longhorn stops scheduling new replicas to a disk below that threshold.</p>
 <h2 id="garage-s3">Garage (S3)<a class="headerlink" href="#garage-s3" title="Permanent link">&para;</a></h2>
 <p>Deployment: <code>kubernetes/apps/storage/garage/</code>, namespace <code>storage</code>,
-StatefulSet <code>garage</code>. Exposed at <code>s3.${SECRET_DOMAIN}</code> externally and
+Deployment <code>garage</code> (one replica, <code>Recreate</code>). Exposed at
+<code>s3.${SECRET_DOMAIN}</code> externally and
 <code>garage.storage.svc.cluster.local:3900</code> (S3 API) /
-<code>:3903</code> (admin API) in-cluster. Substrate is two NFS-backed PVCs on
-brain (<code>/mnt/kubernetes/garage/data</code>, <code>/mnt/kubernetes/garage/meta</code>),
-provisioned as static PV/PVC pairs via
-<code>kubernetes/apps/storage/garage/app/nfs-pvc.yaml</code> — not a StorageClass
-provisioner.</p>
+<code>:3903</code> (admin API) in-cluster. Substrate:</p>
+<ul>
+<li><strong>Object data:</strong> NFS on brain (<code>/mnt/kubernetes/garage/data</code>), a static
+  PV/PVC pair in <code>kubernetes/apps/storage/garage/app/nfs-pvc.yaml</code>.</li>
+<li><strong>Metadata (LMDB):</strong> the ceph-block RWO PVC <code>garage-meta-ceph</code>
+  (<code>meta-pvc.yaml</code>), with <code>metadata_fsync = true</code>. LMDB must not run on
+  NFS, so it moved off brain on 2026-12-21.</li>
+<li><strong>Metadata snapshots</strong> (every 6h, last two kept): NFS on brain,
+  <code>/mnt/kubernetes/garage/meta/snapshots</code>, mounted at <code>/meta-snapshots</code>.
+  The root of that volume still holds the pre-migration metadata.</li>
+</ul>
 <p>This cluster runs Garage as a <strong>single-node deployment</strong>
 (<code>replication_factor = 1</code> in <code>resources/configuration.toml</code>) — layout
 health checks below are simple accordingly; there's no multi-node
@@ -3610,16 +3617,16 @@ quorum to reason about.</p>
 </span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>garage
 </span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a>
 </span><span id="__span-14-4"><a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a><span class="c1"># Garage's own status — node health, layout, capacity as Garage sees it</span>
-</span><span id="__span-14-5"><a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>sts/garage<span class="w"> </span>--<span class="w"> </span>garage<span class="w"> </span>status
+</span><span id="__span-14-5"><a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>status
 </span><span id="__span-14-6"><a id="__codelineno-14-6" name="__codelineno-14-6" href="#__codelineno-14-6"></a>
 </span><span id="__span-14-7"><a id="__codelineno-14-7" name="__codelineno-14-7" href="#__codelineno-14-7"></a><span class="c1"># Bucket listing</span>
-</span><span id="__span-14-8"><a id="__codelineno-14-8" name="__codelineno-14-8" href="#__codelineno-14-8"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>sts/garage<span class="w"> </span>--<span class="w"> </span>garage<span class="w"> </span>bucket<span class="w"> </span>list
+</span><span id="__span-14-8"><a id="__codelineno-14-8" name="__codelineno-14-8" href="#__codelineno-14-8"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>bucket<span class="w"> </span>list
 </span><span id="__span-14-9"><a id="__codelineno-14-9" name="__codelineno-14-9" href="#__codelineno-14-9"></a>
 </span><span id="__span-14-10"><a id="__codelineno-14-10" name="__codelineno-14-10" href="#__codelineno-14-10"></a><span class="c1"># Per-bucket size/object count</span>
-</span><span id="__span-14-11"><a id="__codelineno-14-11" name="__codelineno-14-11" href="#__codelineno-14-11"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>sts/garage<span class="w"> </span>--<span class="w"> </span>garage<span class="w"> </span>bucket<span class="w"> </span>info<span class="w"> </span>&lt;bucket-name&gt;
+</span><span id="__span-14-11"><a id="__codelineno-14-11" name="__codelineno-14-11" href="#__codelineno-14-11"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>bucket<span class="w"> </span>info<span class="w"> </span>&lt;bucket-name&gt;
 </span><span id="__span-14-12"><a id="__codelineno-14-12" name="__codelineno-14-12" href="#__codelineno-14-12"></a>
 </span><span id="__span-14-13"><a id="__codelineno-14-13" name="__codelineno-14-13" href="#__codelineno-14-13"></a><span class="c1"># Cluster layout (node roles, assigned capacity)</span>
-</span><span id="__span-14-14"><a id="__codelineno-14-14" name="__codelineno-14-14" href="#__codelineno-14-14"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>sts/garage<span class="w"> </span>--<span class="w"> </span>garage<span class="w"> </span>layout<span class="w"> </span>show
+</span><span id="__span-14-14"><a id="__codelineno-14-14" name="__codelineno-14-14" href="#__codelineno-14-14"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>layout<span class="w"> </span>show
 </span></code></pre></div>
 <p><code>garage repair --yes scrub</code> is available for metadata corruption
 symptoms (<code>lmdb error: MDB_CORRUPTED</code> in logs) — that's DR territory,
@@ -3632,7 +3639,7 @@ underlying NFS filesystem capacity</strong> on brain
 configured layout capacity while the underlying brain filesystem is
 actually tight, or vice versa. Check both before approving growth:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="c1"># Garage's view</span>
-</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>sts/garage<span class="w"> </span>--<span class="w"> </span>garage<span class="w"> </span>layout<span class="w"> </span>show
+</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>layout<span class="w"> </span>show
 </span><span id="__span-15-3"><a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>
 </span><span id="__span-15-4"><a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="c1"># The actual filesystem underneath</span>
 </span><span id="__span-15-5"><a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a>ssh<span class="w"> </span>brain<span class="w"> </span><span class="s1">'df -h /mnt/mass_storage'</span>

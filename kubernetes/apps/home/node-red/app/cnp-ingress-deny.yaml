@@ -1,0 +1,52 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumnetworkpolicy_v2.json
+#
+# Least privilege for the Node-RED editor and admin API (1880, no adminAuth;
+# the Authelia-gated HTTPRoute is the access control for people): no `home`
+# pod and no node may reach it.
+#
+# The gap: the baseline `allow-intra-namespace` CNP admits every `home` pod to
+# every other `home` pod, and `allow-host-probes` admits node traffic on every
+# port, so 1880 was reachable by pods and node processes that have no reason
+# to use it, not only through the route.
+#
+# Why ingressDeny: Cilium deny always wins over allow, so this overrides the
+# shared baselines without editing them (same pattern as
+# home/esphome/app/cnp-ingress-deny.yaml and home/frigate/app/cnp-ingress-deny.yaml).
+#
+# No `home` caller is exempt: a 30-minute Hubble watch on 2026-12-20 (with a
+# positive control proving capture worked) saw no `home` pod connect to 1880,
+# and no Home Assistant config calls Node-RED. Node-RED's HA nodes connect
+# outbound to Home Assistant, which this does not touch.
+#
+# Not affected:
+# - envoy in `network` (the HTTPRoute): `fromEndpoints` below only matches
+#   `home` pods, so `node-red-allow` in helmrelease.yaml still admits it;
+# - kubelet: the pod defines no probes, so nothing needs `host` on 1880;
+# - the git-push sidecar and anything else inside the pod (same netns).
+#
+# Not a default-deny trigger (ingressDeny only subtracts). Rollback: revert the
+# PR that added this file; Flux removes the CNP and the baselines apply again.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: node-red-ingress-deny
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: node-red
+  ingressDeny:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: home
+      toPorts:
+        - ports:
+            - port: "1880"
+              protocol: TCP
+    - fromEntities:
+        - host
+        - remote-node
+      toPorts:
+        - ports:
+            - port: "1880"
+              protocol: TCP

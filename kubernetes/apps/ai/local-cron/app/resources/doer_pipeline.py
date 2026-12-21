@@ -516,9 +516,17 @@ def main():
     branch = "doer/%s-%s-%s" % (AGENT_NAME, action, key)
     owner = REPO.split("/")[0]
 
-    existing = gh_api("GET", "/repos/%s/pulls?state=open&head=%s:%s" % (REPO, owner, branch))
+    # The branch is a pure function of the proposal, so ANY prior PR on it is this exact
+    # proposal: open = awaiting review; closed = Rob declined it (or it merged and was
+    # reverted). Re-proposing a declined change is noise, and the closed PR's leftover
+    # branch would reject the push anyway (non-fast-forward → FAILED email, 2026-12-21).
+    existing = gh_api("GET", "/repos/%s/pulls?state=all&head=%s:%s" % (REPO, owner, branch))
     if existing:
-        log("PR already open (silent, no new PR): %s" % existing[0].get("html_url"))
+        pr = existing[0]
+        if pr.get("state") == "open":
+            log("PR already open (silent, no new PR): %s" % pr.get("html_url"))
+        else:
+            log("proposal previously declined (silent, no new PR): %s" % pr.get("html_url"))
         return
 
     git("checkout", "-b", branch)

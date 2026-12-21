@@ -251,5 +251,42 @@ class DoerPipeline(unittest.TestCase):
         self.assertIn("INERT (no token)", out)
 
 
+class DoerPriorPR(unittest.TestCase):
+    """A proposal whose deterministic branch already has a PR must never push again:
+    a closed PR means Rob declined it, and its leftover branch rejects the push."""
+
+    REPLY = '```json\n{"action": "set_retain", "target": "weekly-backups", ' \
+            '"new_value": "9", "rationale": "%s"}\n```' % MARK
+
+    def _run(self, prior):
+        git = mock.Mock()
+        notify = mock.Mock()
+        with mock.patch.object(doer_pipeline, "ask_agent", return_value=(self.REPLY, "completed")), \
+             mock.patch.object(doer_pipeline, "ALLOWED_ACTIONS", {"set_retain"}), \
+             mock.patch.object(doer_pipeline, "TOKEN", "t"), \
+             mock.patch.object(doer_pipeline, "REPO", "o/r"), \
+             mock.patch.object(doer_pipeline.subprocess, "run"), \
+             mock.patch.object(doer_pipeline, "git", git), \
+             mock.patch.object(doer_pipeline, "find_and_apply", return_value="f.yaml"), \
+             mock.patch.object(doer_pipeline, "gh_api", return_value=prior) as gh, \
+             mock.patch.object(doer_pipeline, "notify", notify):
+            _, out = run_main(doer_pipeline)
+        return out, git, notify, gh
+
+    def test_closed_pr_is_declined_silent_no_push(self):
+        out, git, notify, gh = self._run([{"state": "closed", "html_url": "u/1"}])
+        self.assertIn("state=all", gh.call_args_list[0][0][1])
+        self.assertIn("previously declined", out)
+        self.assertNotIn(MARK, out)
+        self.assertNotIn(mock.call("push", "origin", mock.ANY), git.call_args_list)
+        notify.assert_not_called()
+
+    def test_open_pr_silent_no_push(self):
+        out, git, notify, _ = self._run([{"state": "open", "html_url": "u/2"}])
+        self.assertIn("PR already open", out)
+        self.assertNotIn(mock.call("push", "origin", mock.ANY), git.call_args_list)
+        notify.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

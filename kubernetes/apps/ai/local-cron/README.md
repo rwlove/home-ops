@@ -219,6 +219,14 @@ finding gate: RFC1918 IPv4 addresses become `<internal-ip>` and internal FQDNs
 finding still names the host. Only the count is logged. Other senders
 (digests, doers) have their own send paths and are not covered. Tests: `cd resources && PYTHONPATH=. python3 -m unittest test_scrub`.
 
+**Doer dedupe.** A doer's PR branch (`doer/<agent>-<action>-<hash>`) is a hash
+of the proposal, so `doer_pipeline` checks for a PR on that branch in **any**
+state before pushing. An open PR means the proposal is already in review. A
+closed one means it was declined. Either way the run ends silently, so closing
+a doer PR is enough to stop it coming back. Before this check, a re-proposal
+of a declined change hit the closed PR's leftover branch, failed `git push`,
+and sent a `doer: FAILED` email. Tests: `test_no_reply_logging.DoerPriorPR`.
+
 **Single-paragraph findings.** `triage_run.is_empty_finding` keeps an unmarked
 (no bullet/bold-lead/heading) PROBLEM body, including text on the tag line, when
 it states a proposal and a failure word and does not negate itself

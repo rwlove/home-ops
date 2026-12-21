@@ -3241,7 +3241,8 @@ produces exactly this scenario.</p>
    app's manifests will re-request their buckets).</li>
 <li>Restore the bucket contents from the replica on beast
    (<a href="#replica-on-beast">Replica on beast</a>, path 1) <strong>before</strong> CNPG writes
-   new WAL into the empty buckets. Without the replica, only future
+   new WAL into the empty buckets. A database that can't wait for the
+   copy-back can be restored straight from the replica with path 2. Without the replica, only future
    backups exist and historic data needs the offsite copy.</li>
 <li>Verify the <code>s3.${SECRET_DOMAIN}</code> route returns 200 from outside
    the cluster.</li>
@@ -3324,17 +3325,112 @@ replicated until you grant it</strong>. When provisioning a CNPG backup bucket
 </span></code></pre></div>
 <p>Then restore CNPG clusters as usual (<code>cnpg_restore.md</code>). Copy-back time
    for ~150G over NFS has not been measured; expect hours.
-2. <strong>Serve the replica directly</strong> (fast path, <strong>not yet drilled</strong>). Run
-   <code>rclone serve s3</code> over <code>/replica/current</code> in a temporary pod and point a
-   one-off recovery <code>ObjectStore</code>'s <code>endpointURL</code> at it. Never edit a
-   production <code>ObjectStore</code> for this. Whether barman-cloud restores
-   cleanly against <code>rclone serve s3</code> is unverified, so prefer path 1 until
-   a drill proves it.</p>
+2. <strong>Serve the replica directly</strong> (fast path, <strong>drilled 2026-12-21</strong>).
+   Serve <code>current/</code> read-only over S3 with <code>rclone serve s3</code> and point a
+   one-off recovery <code>ObjectStore</code> at it. Each <code>current/&lt;bucket&gt;/</code>
+   directory appears as a bucket. Use this to restore a database while
+   Garage is down, or to check the replica. Never edit a production
+   <code>ObjectStore</code> for this.</p>
+<p>Drill result: <code>postgres-authelia</code> restored in about 2 minutes, and 24
+   of 25 tables matched production exactly. The 25th table was short by
+   exactly the rows written after that bucket's last sync. Expect the
+   recovery to end at the bucket's last sync, up to ~6h before the
+   outage.</p>
+<p>Run everything in the <code>databases</code> namespace. Its baseline
+   <code>allow-intra-namespace</code> policy lets the recovery pods reach the
+   server, so no CNP change is needed. Recipe (<code>&lt;app&gt;</code> is the cluster's
+   app name):</p>
+<ol>
+<li>
+<p>Create drill-only credentials. The server needs some; they are not
+      a Garage key:</p>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>create<span class="w"> </span>secret<span class="w"> </span>generic<span class="w"> </span>garage-replica-drill-s3<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span>--from-literal<span class="o">=</span><span class="nv">AWS_ACCESS_KEY_ID</span><span class="o">=</span><span class="s2">"drill</span><span class="k">$(</span>openssl<span class="w"> </span>rand<span class="w"> </span>-hex<span class="w"> </span><span class="m">8</span><span class="k">)</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w">  </span>--from-literal<span class="o">=</span><span class="nv">AWS_SECRET_ACCESS_KEY</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>openssl<span class="w"> </span>rand<span class="w"> </span>-hex<span class="w"> </span><span class="m">24</span><span class="k">)</span><span class="s2">"</span>
+</span></code></pre></div>
+</li>
+<li>
+<p>Apply a read-only PV + PVC of <code>current/</code>, the server Pod and its
+      Service. Copy <code>nfs.server</code> and <code>mountOptions</code> from
+      <code>garage-replica-pv</code>, set <code>nfs.path</code> to
+      <code>/mnt/mass_storage/kubernetes/garage-replica/current</code>, and set
+      <code>readOnly: true</code> on the PV, the PVC volume and the mount. Use the
+      rclone image the CronJob pins, run as 65534 with
+      <code>HOME=/tmp</code> and a <code>/tmp</code> emptyDir, and these args:</p>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="nt">args</span><span class="p">:</span>
+</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">serve</span>
+</span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">s3</span>
+</span><span id="__span-9-4"><a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--read-only</span>
+</span><span id="__span-9-5"><a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--addr=:8080</span>
+</span><span id="__span-9-6"><a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--auth-key=$(AWS_ACCESS_KEY_ID),$(AWS_SECRET_ACCESS_KEY)</span>
+</span><span id="__span-9-7"><a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/replica</span>
+</span></code></pre></div>
+<p><code>AWS_ACCESS_KEY_ID</code> / <code>AWS_SECRET_ACCESS_KEY</code> come from the Secret
+  by <code>secretKeyRef</code>. Writes return HTTP 500, as they should.</p>
+</li>
+<li>
+<p>Create a recovery <code>ObjectStore</code> and <code>Cluster</code>:</p>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="nt">apiVersion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">barmancloud.cnpg.io/v1</span>
+</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ObjectStore</span>
+</span><span id="__span-10-3"><a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="nt">metadata</span><span class="p">:</span>
+</span><span id="__span-10-4"><a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a><span class="w">  </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">drill-replica-&lt;app&gt;</span>
+</span><span id="__span-10-5"><a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="nt">spec</span><span class="p">:</span>
+</span><span id="__span-10-6"><a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="w">  </span><span class="nt">configuration</span><span class="p">:</span>
+</span><span id="__span-10-7"><a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a><span class="w">    </span><span class="nt">data</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">compression</span><span class="p">:</span><span class="w"> </span><span class="nv">bzip2</span><span class="p p-Indicator">}</span>
+</span><span id="__span-10-8"><a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a><span class="w">    </span><span class="nt">wal</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">compression</span><span class="p">:</span><span class="w"> </span><span class="nv">bzip2</span><span class="p p-Indicator">,</span><span class="nt"> maxParallel</span><span class="p">:</span><span class="w"> </span><span class="nv">4</span><span class="p p-Indicator">}</span>
+</span><span id="__span-10-9"><a id="__codelineno-10-9" name="__codelineno-10-9" href="#__codelineno-10-9"></a><span class="w">    </span><span class="nt">destinationPath</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">s3://postgres-&lt;app&gt;-backup/</span>
+</span><span id="__span-10-10"><a id="__codelineno-10-10" name="__codelineno-10-10" href="#__codelineno-10-10"></a><span class="w">    </span><span class="nt">endpointURL</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">http://garage-replica-drill-s3.databases.svc.cluster.local:8080</span>
+</span><span id="__span-10-11"><a id="__codelineno-10-11" name="__codelineno-10-11" href="#__codelineno-10-11"></a><span class="w">    </span><span class="nt">s3Credentials</span><span class="p">:</span>
+</span><span id="__span-10-12"><a id="__codelineno-10-12" name="__codelineno-10-12" href="#__codelineno-10-12"></a><span class="w">      </span><span class="nt">accessKeyId</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="nv">garage-replica-drill-s3</span><span class="p p-Indicator">,</span><span class="nt"> key</span><span class="p">:</span><span class="w"> </span><span class="nv">AWS_ACCESS_KEY_ID</span><span class="p p-Indicator">}</span>
+</span><span id="__span-10-13"><a id="__codelineno-10-13" name="__codelineno-10-13" href="#__codelineno-10-13"></a><span class="w">      </span><span class="nt">secretAccessKey</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="nv">garage-replica-drill-s3</span><span class="p p-Indicator">,</span><span class="nt"> key</span><span class="p">:</span><span class="w"> </span><span class="nv">AWS_SECRET_ACCESS_KEY</span><span class="p p-Indicator">}</span>
+</span><span id="__span-10-14"><a id="__codelineno-10-14" name="__codelineno-10-14" href="#__codelineno-10-14"></a><span class="nn">---</span>
+</span><span id="__span-10-15"><a id="__codelineno-10-15" name="__codelineno-10-15" href="#__codelineno-10-15"></a><span class="nt">apiVersion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">postgresql.cnpg.io/v1</span>
+</span><span id="__span-10-16"><a id="__codelineno-10-16" name="__codelineno-10-16" href="#__codelineno-10-16"></a><span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Cluster</span>
+</span><span id="__span-10-17"><a id="__codelineno-10-17" name="__codelineno-10-17" href="#__codelineno-10-17"></a><span class="nt">metadata</span><span class="p">:</span>
+</span><span id="__span-10-18"><a id="__codelineno-10-18" name="__codelineno-10-18" href="#__codelineno-10-18"></a><span class="w">  </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">drill-&lt;app&gt;</span>
+</span><span id="__span-10-19"><a id="__codelineno-10-19" name="__codelineno-10-19" href="#__codelineno-10-19"></a><span class="nt">spec</span><span class="p">:</span>
+</span><span id="__span-10-20"><a id="__codelineno-10-20" name="__codelineno-10-20" href="#__codelineno-10-20"></a><span class="w">  </span><span class="nt">instances</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+</span><span id="__span-10-21"><a id="__codelineno-10-21" name="__codelineno-10-21" href="#__codelineno-10-21"></a><span class="w">  </span><span class="nt">imageCatalogRef</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">apiGroup</span><span class="p">:</span><span class="w"> </span><span class="nv">postgresql.cnpg.io</span><span class="p p-Indicator">,</span><span class="nt"> kind</span><span class="p">:</span><span class="w"> </span><span class="nv">ClusterImageCatalog</span><span class="p p-Indicator">,</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">postgresql</span><span class="p p-Indicator">,</span><span class="nt"> major</span><span class="p">:</span><span class="w"> </span><span class="nv">18</span><span class="p p-Indicator">}</span>
+</span><span id="__span-10-22"><a id="__codelineno-10-22" name="__codelineno-10-22" href="#__codelineno-10-22"></a><span class="w">  </span><span class="nt">bootstrap</span><span class="p">:</span>
+</span><span id="__span-10-23"><a id="__codelineno-10-23" name="__codelineno-10-23" href="#__codelineno-10-23"></a><span class="w">    </span><span class="nt">recovery</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">source</span><span class="p">:</span><span class="w"> </span><span class="nv">source</span><span class="p p-Indicator">,</span><span class="nt"> database</span><span class="p">:</span><span class="w"> </span><span class="nv">app</span><span class="p p-Indicator">,</span><span class="nt"> owner</span><span class="p">:</span><span class="w"> </span><span class="nv">app</span><span class="p p-Indicator">}</span>
+</span><span id="__span-10-24"><a id="__codelineno-10-24" name="__codelineno-10-24" href="#__codelineno-10-24"></a><span class="w">  </span><span class="nt">externalClusters</span><span class="p">:</span>
+</span><span id="__span-10-25"><a id="__codelineno-10-25" name="__codelineno-10-25" href="#__codelineno-10-25"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">source</span>
+</span><span id="__span-10-26"><a id="__codelineno-10-26" name="__codelineno-10-26" href="#__codelineno-10-26"></a><span class="w">      </span><span class="nt">plugin</span><span class="p">:</span>
+</span><span id="__span-10-27"><a id="__codelineno-10-27" name="__codelineno-10-27" href="#__codelineno-10-27"></a><span class="w">        </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">barman-cloud.cloudnative-pg.io</span>
+</span><span id="__span-10-28"><a id="__codelineno-10-28" name="__codelineno-10-28" href="#__codelineno-10-28"></a><span class="w">        </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</span><span id="__span-10-29"><a id="__codelineno-10-29" name="__codelineno-10-29" href="#__codelineno-10-29"></a><span class="w">        </span><span class="nt">isWALArchiver</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+</span><span id="__span-10-30"><a id="__codelineno-10-30" name="__codelineno-10-30" href="#__codelineno-10-30"></a><span class="w">        </span><span class="nt">parameters</span><span class="p">:</span>
+</span><span id="__span-10-31"><a id="__codelineno-10-31" name="__codelineno-10-31" href="#__codelineno-10-31"></a><span class="w">          </span><span class="nt">barmanObjectName</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">drill-replica-&lt;app&gt;</span>
+</span><span id="__span-10-32"><a id="__codelineno-10-32" name="__codelineno-10-32" href="#__codelineno-10-32"></a><span class="w">          </span><span class="nt">serverName</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">postgres-&lt;app&gt;-backup-v18</span><span class="w">  </span><span class="c1"># the production cluster's serverName</span>
+</span><span id="__span-10-33"><a id="__codelineno-10-33" name="__codelineno-10-33" href="#__codelineno-10-33"></a><span class="w">  </span><span class="nt">storage</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">size</span><span class="p">:</span><span class="w"> </span><span class="nv">5Gi</span><span class="p p-Indicator">,</span><span class="nt"> storageClass</span><span class="p">:</span><span class="w"> </span><span class="nv">ceph-block</span><span class="p p-Indicator">}</span>
+</span><span id="__span-10-34"><a id="__codelineno-10-34" name="__codelineno-10-34" href="#__codelineno-10-34"></a><span class="w">  </span><span class="nt">walStorage</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">size</span><span class="p">:</span><span class="w"> </span><span class="nv">8Gi</span><span class="p p-Indicator">,</span><span class="nt"> storageClass</span><span class="p">:</span><span class="w"> </span><span class="nv">ceph-block</span><span class="p p-Indicator">}</span>
+</span></code></pre></div>
+<p>Copy <code>imageCatalogRef</code>, <code>serverName</code> and the storage sizes from the
+  production <code>Cluster</code>. Leave out <code>plugins:</code>, so the restored copy
+  never archives WAL anywhere.</p>
+</li>
+<li>
+<p>Verify. Recovery restores every database in the instance, and an
+      app's tables may live in a database other than <code>app</code> (authelia's
+      are in <code>authelia</code>). Compare exact per-table row counts against
+      production, or against what you expect.</p>
+</li>
+<li>
+<p>Clean up: delete the <code>Cluster</code> (its PVCs go with it), the
+      <code>ObjectStore</code>, the Pod, Service, PVC and Secret, then the PV. The
+      PV is read-only and <code>Retain</code>, so deleting it doesn't touch the
+      replica.</p>
+</li>
+</ol>
+<p>For a real outage, give the recovery <code>Cluster</code> the production name and
+   spec, with <code>bootstrap.recovery</code> from this <code>ObjectStore</code>, instead of a
+   drill name. Point its WAL archiving at the rebuilt Garage later, with
+   a new <code>serverName</code>.</p>
 <p>The etcd snapshots in <code>current/etcd-snapshots/</code> are the same encrypted
 files as on brain; restore them per <code>etcd_snapshots.md</code>.</p>
 <h3 id="run-it-now">Run it now<a class="headerlink" href="#run-it-now" title="Permanent link">&para;</a></h3>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span>create<span class="w"> </span>job<span class="w"> </span>--from<span class="o">=</span>cronjob/garage-replica<span class="w"> </span>garage-replica-manual-<span class="k">$(</span>date<span class="w"> </span>+%s<span class="k">)</span>
-</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span>logs<span class="w"> </span>-f<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>garage-replica
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span>create<span class="w"> </span>job<span class="w"> </span>--from<span class="o">=</span>cronjob/garage-replica<span class="w"> </span>garage-replica-manual-<span class="k">$(</span>date<span class="w"> </span>+%s<span class="k">)</span>
+</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span>logs<span class="w"> </span>-f<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>garage-replica
 </span></code></pre></div>
 <p>Progress prints every 10 minutes. Each source prints <code>ok</code>, <code>FAILED</code> or
 <code>REFUSED</code>.</p>

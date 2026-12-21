@@ -45,9 +45,10 @@ cluster gets it for free; don't hand-roll a bespoke
 ObjectStore/ScheduledBackup pair unless you have a real reason to
 deviate from the fleet.
 
-Almost every cluster runs 3 instances (1 primary + 2 async standbys)
-on PostgreSQL 17.11 (stock `ghcr.io/cloudnative-pg/postgresql:17.11`,
-25 clusters). Two image families sit outside that stock image, and
+Almost every cluster runs 3 instances (1 primary + 2 standbys) on
+PostgreSQL 18.7 (stock `ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie`
+from the `postgresql` catalog, 24 of 28 clusters as of 2026-12-21).
+Two image families sit outside that stock image, and
 you should check the live `status.image` before planning a coordinated
 bump: `postgres-adventurelog` runs `cloudnative-pg/postgis` (PostGIS
 3.7.0, `18.7-3.7.0-standard-bookworm`), and `postgres-khoj` and
@@ -67,12 +68,10 @@ Apps connect via the CNPG-managed services —
 `-ro` for read-only replica traffic, `-r` for any-instance read
 traffic. There is **no Pooler** (pgbouncer) resource anywhere in this
 fleet today; every app holds direct connections to the service.
-`postgres-immich` is the one exception with an app-level need — it
-additionally exposes a `LoadBalancer` Service (`postgres` in
-`kubernetes/apps/databases/cloudnative-pg/config/immich/service.yaml`)
-selecting `cnpg.io/cluster: postgres-immich, role: primary`, for a
-consumer that needs to reach Postgres from outside the cluster
-network path used by everything else.
+No cluster exposes a `LoadBalancer` Service (immich's was removed in
+PR #17049; it uses `postgres-immich-rw`), and ingress to each cluster is
+limited to its listed consumers by a `postgres-<cluster>-consumers`
+CiliumNetworkPolicy.
 
 ## Cluster health checks
 

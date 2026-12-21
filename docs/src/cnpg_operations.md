@@ -47,20 +47,21 @@ deviate from the fleet.
 
 Almost every cluster runs 3 instances (1 primary + 2 standbys) on
 PostgreSQL 18.7 (stock `ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie`
-from the `postgresql` catalog, 24 of 28 clusters as of 2026-12-21).
-Two image families sit outside that stock image, and
+from the `postgresql` catalog, 25 of 28 clusters as of 2026-12-21).
+Two clusters sit outside that stock image, and
 you should check the live `status.image` before planning a coordinated
 bump: `postgres-adventurelog` runs `cloudnative-pg/postgis` (PostGIS
-3.7.0, `18.7-3.7.0-standard-bookworm`), and `postgres-khoj` and
-`postgres-langgraph-memory` run `tensorchord/cloudnative-vectorchord`
-(VectorChord 1.1.1 + pgvector, `18.6-1.1.1`) because they need those
-extensions. `postgres-immich` runs the stock `18.7-standard-trixie`
-image (digest-pinned, `postgresql-vchord` catalog) with VectorChord
-mounted as an image volume; see
-[VectorChord as an image volume](#vectorchord-as-an-image-volume-postgres-immich).
-All four were moved to PG 18 on 2026-11-21 (adventurelog 16 -> 18; the
-vectorchord three 14 -> 14.24-1.1.1 -> 18.6-1.1.1, PG14 having reached
-community EOL on 2026-11-12). Their images are digest-pinned and are
+3.7.0, `18.7-3.7.0-standard-bookworm`), and `postgres-immich` and
+`postgres-langgraph-memory` run a digest-pinned copy of the stock
+`18.7-standard-trixie` image (`postgresql-vchord` catalog) with
+VectorChord mounted as an image volume; see
+[VectorChord as an image volume](#vectorchord-as-an-image-volume).
+`postgres-khoj` needs only pgvector, which the stock image bundles, so
+it is one of the 25. All of these were moved to PG 18 on 2026-11-21
+(adventurelog 16 -> 18; the three vector clusters 14 -> 14.24-1.1.1 ->
+18.6-1.1.1 on the bundled `tensorchord/cloudnative-vectorchord` image,
+PG14 having reached community EOL on 2026-11-12), and the vector
+clusters left that bundled image for the stock one on 2026-12-21. Their images are digest-pinned and are
 now tracked by Renovate per major (see the Renovate paragraph below).
 
 Apps connect via the CNPG-managed services —
@@ -428,8 +429,8 @@ CNPG resolves the catalog entry to `status.image` and rolls a pod only
 when that string differs from the pod's image, so a catalog edit rolls
 **every** cluster on that family at once — the same fleet-wide blast
 radius as the old grouped Renovate PR; merge it in a chosen window.
-PostGIS and the khoj / langgraph-memory VectorChord clusters use
-bundled images. `postgres-immich` is the one image-volume extension user
+PostGIS uses a bundled image. `postgres-immich` and
+`postgres-langgraph-memory` are the image-volume extension users
 (`postgresql-vchord` catalog + `spec.postgresql.extensions`). A per-cluster staged major upgrade is `imageCatalogRef.major`
 (add the new major's entry to the catalog first). Renovate tracks the
 catalog `image:` lines through the custom managers in
@@ -476,10 +477,10 @@ digest-only rebuild therefore shows up as a Renovate PR in the same group
 and rolls every cluster on that catalog, so merge it in a chosen window
 like a minor bump.
 
-`postgresql-vchord` (immich) is the same image line as the `postgresql`
+`postgresql-vchord` (immich, langgraph-memory) is the same image line as the `postgresql`
 catalog. Its own `cnpg-postgresql-vchord` rule keeps it
 out of the fleet's `cnpg-postgresql-18` PR, so tag and digest bumps for
-immich arrive as a separate manual-merge PR. The VectorChord extension
+those two arrive as a separate manual-merge PR. The VectorChord extension
 image (`ghcr.io/tensorchord/vchord-scratch`, tags `pg18-vX.Y.Z`) has
 its own `cnpg-vchord-extension` rule, also manual merge.
 
@@ -501,9 +502,10 @@ can't do cross-major PITR) and run `ANALYZE`. Rollback: revert
 old major — no data is modified on failure. `postgres-nametag` was
 taken 16→17 this way (now on 17.11 with the rest of the stock fleet).
 
-### VectorChord as an image volume (postgres-immich)
+### VectorChord as an image volume
 
-`postgres-immich` runs the stock CNPG image and loads VectorChord from
+`postgres-immich` and `postgres-langgraph-memory` run the stock CNPG
+image and load VectorChord from
 `ghcr.io/tensorchord/vchord-scratch` as a Kubernetes image volume
 (`spec.postgresql.extensions`, PG 18 `extension_control_path`). The
 library is still listed in `shared_preload_libraries` (`vchord.so`).
@@ -530,9 +532,14 @@ Vector searches from `psql` need `SET vchordrq.probes = '1';` first
 
 #### One-time move off the bundled image (bookworm -> trixie)
 
-Moving a bundled-VectorChord cluster onto `postgresql-vchord` (immich
-did this; khoj and langgraph-memory still can) also changes the distro,
-so glibc goes 2.36 -> 2.41 and the `en_US` collation version changes.
+Moving a bundled-VectorChord cluster onto `postgresql-vchord` also
+changes the distro, so glibc goes 2.36 -> 2.41 and the `en_US`
+collation version changes. The window below is the immich one. Check
+the locale first (`SELECT datname, datlocprovider, datcollate FROM
+pg_database`): khoj and langgraph-memory (moved 2026-12-21) use the
+`C` locale throughout, whose sort order doesn't depend on glibc, so
+they needed no client stop, REINDEX or collation refresh. Only steps
+1, 3, 7 and 8 applied, and the apps saw just the switchover.
 Rehearsed 2026-12-21 on a restored copy of `postgres-immich`: 73 text
 btree indexes, 0 amcheck failures before the rebuild, restore + start
 ~2m50s, `REINDEX DATABASE immich` 39s, after which all 501 btree
@@ -791,10 +798,10 @@ above.
 - WAL-archive staleness by clock time is a false signal on an idle
   database — watch the `.ready`-segment backlog count, not time-since-
   last-archive.
-- The PostGIS (`postgres-adventurelog`) and bundled-VectorChord
-  (`postgres-khoj`, `postgres-langgraph-memory`) clusters are off the
-  stock `cloudnative-pg/postgresql` image, and `postgres-immich` runs a
-  digest-pinned copy of it plus a VectorChord image volume — verify the
+- The PostGIS cluster (`postgres-adventurelog`) is off the stock
+  `cloudnative-pg/postgresql` image, and `postgres-immich` and
+  `postgres-langgraph-memory` run a digest-pinned copy of it plus a
+  VectorChord image volume — verify the
   live `status.image` before a coordinated bump. Immich accepts
   PostgreSQL >= 14 < 20 and VectorChord >= 0.3 < 2.0
   (docs.immich.app/administration/postgres-standalone); `immich-admin

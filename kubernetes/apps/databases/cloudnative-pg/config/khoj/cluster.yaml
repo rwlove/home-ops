@@ -8,19 +8,17 @@ spec:
   instances: 3
   priorityClassName: databases-cluster-critical
 
-  # Khoj stores embeddings via pgvector. Reuse the same vectorchord image
-  # langgraph-memory + immich use (mature in this cluster, ships pgvector).
-  # PG 18 MAJOR upgrade (one-way once the pg_upgrade job swaps directories),
-  # hop 2 of the PG14 -> 18 program (hop 1 was 14.17-0.3.0 -> 14.24-1.1.1 plus
-  # ALTER EXTENSION vector UPDATE). Same distro (bookworm) and same
-  # VectorChord (1.1.1). Rollback BEFORE the swap / on job failure: revert
-  # imageName + serverName. After success: restore the pre-upgrade physical
-  # backup (old serverName archive) into a new PG14 cluster, or pg_restore the
-  # off-cluster dump.
+  # Khoj stores embeddings via pgvector only (no vchord extension installed),
+  # so it runs the fleet's stock CNPG image (trixie, digest-pinned in the
+  # `postgresql` catalog), which bundles pgvector. Moved off the bundled
+  # tensorchord cloudnative-vectorchord image (bookworm) on 2026-12-21. Every
+  # database uses the C locale, so the glibc 2.36 -> 2.41 change needed no
+  # REINDEX; `ALTER EXTENSION vector UPDATE` followed the roll (pgvector
+  # 0.8.6 -> 1.0.0). Runbook: docs/src/cnpg_operations.md.
   imageCatalogRef:
     apiGroup: postgresql.cnpg.io
     kind: ClusterImageCatalog
-    name: vectorchord
+    name: postgresql
     major: 18
 
   primaryUpdateMethod: switchover
@@ -33,7 +31,6 @@ spec:
       enabled: true
 
   postgresql:
-    shared_preload_libraries: ["vchord.so"]
     parameters:
       timezone: "America/New_York"
     # Quorum sync replication, self-healing mode: commits wait for 1 healthy

@@ -148,6 +148,14 @@ spec:
   bootstrap:
     recovery:
       source: postgres-immich-backup
+      # Copy database/owner/secret from the cluster's own cluster.yaml.
+      # postgres-immich has no `app` role or database: without these CNPG
+      # defaults the owner to `app` and keeps reconciling a role that does
+      # not exist. (Paperless uses the `app` default, so it omits them.)
+      database: immich
+      owner: immich
+      secret:
+        name: postgres-immich-owner
   externalClusters:
     - name: postgres-immich-backup
       plugin:
@@ -167,6 +175,10 @@ spec:
   bootstrap:
     recovery:
       source: postgres-immich-backup
+      database: immich
+      owner: immich
+      secret:
+        name: postgres-immich-owner
       # Optional: target a specific point in time
       # recoveryTarget:
       #   targetTime: "2026-05-04 18:00:00+00"

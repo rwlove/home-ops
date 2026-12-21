@@ -412,15 +412,128 @@ tests:
           - exp_labels: {severity: warning, instance: beast, serial_number: P1}
             exp_annotations:
               summary: "Drive sdh (serial P1) on beast has 604 bad-block events (worst of reallocated or uncorrectable counters)."
-              description: "The drive has more than 50 reallocated sectors or any uncorrectable error. SMART overall status can still read PASSED. Treat the disk as failing; plan a replacement and check what depends on it (a RAID0 member takes its array down with it)."
+              description: "The drive has more than 50 reallocated sectors or any uncorrectable error, and a counter changed in the last 13d or the drive first appeared in the last 13d. SMART overall status can still read PASSED. Treat the disk as failing; plan a replacement and check what depends on it (a RAID0 member takes its array down with it). A drive whose counts stay flat for 13d stops alerting here; SmartDeviceBadSectorsGrowing and this rule fire again if it starts degrading."
           - exp_labels: {severity: warning, instance: w1, serial_number: P4}
             exp_annotations:
               summary: "Drive sdc (serial P4) on w1 has 1 bad-block events (worst of reallocated or uncorrectable counters)."
-              description: "The drive has more than 50 reallocated sectors or any uncorrectable error. SMART overall status can still read PASSED. Treat the disk as failing; plan a replacement and check what depends on it (a RAID0 member takes its array down with it)."
+              description: "The drive has more than 50 reallocated sectors or any uncorrectable error, and a counter changed in the last 13d or the drive first appeared in the last 13d. SMART overall status can still read PASSED. Treat the disk as failing; plan a replacement and check what depends on it (a RAID0 member takes its array down with it). A drive whose counts stay flat for 13d stops alerting here; SmartDeviceBadSectorsGrowing and this rule fire again if it starts degrading."
           - exp_labels: {severity: warning, instance: w3, serial_number: P7}
             exp_annotations:
               summary: "Drive sdj (serial P7) on w3 has 200 bad-block events (worst of reallocated or uncorrectable counters)."
-              description: "The drive has more than 50 reallocated sectors or any uncorrectable error. SMART overall status can still read PASSED. Treat the disk as failing; plan a replacement and check what depends on it (a RAID0 member takes its array down with it)."
+              description: "The drive has more than 50 reallocated sectors or any uncorrectable error, and a counter changed in the last 13d or the drive first appeared in the last 13d. SMART overall status can still read PASSED. Treat the disk as failing; plan a replacement and check what depends on it (a RAID0 member takes its array down with it). A drive whose counts stay flat for 13d stops alerting here; SmartDeviceBadSectorsGrowing and this rule fire again if it starts degrading."
+
+  # SmartDeviceBadSectorsPresent, 13d look-back (Prometheus keeps 14d). Hourly
+  # series of 720h (30d); a counter change stays visible for 312h (13d).
+  # Q1: flat 411 for all 30d (a known worn drive) -> silent.
+  # Q2: stable serial, 0 -> 411 at t=400h -> fires from ~401h and still fires
+  #     at 700h (300h later, inside 13d); silent at 719h (change is 319h old).
+  # Q3: a serial that first appears at t=500h already at 411 -> fires at 502h
+  #     and at 700h.
+  # Q4: flat 411 drive renamed sdh -> sdb at t=500h while a healthy drive
+  #     moves sdb -> sdh (reboot reshuffle) -> silent (a name-keyed diff would
+  #     read 0 -> 411 on sdb).
+  # Q5: healthy drives, old and newly appeared -> silent.
+  # Q6: flat 411 drive whose instance label changes at t=500h -> silent
+  #     (history is keyed on serial, so a pod/host move is not "new").
+  - interval: 1h
+    input_series:
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sda",instance="i1",job="smartctl-exporter"}'
+        values: "411x720"
+      - series: 'smartctl_device{device="sda",instance="i1",job="smartctl-exporter",serial_number="Q1"}'
+        values: "1x720"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sda",instance="i2",job="smartctl-exporter"}'
+        values: "0x399 411x320"
+      - series: 'smartctl_device{device="sda",instance="i2",job="smartctl-exporter",serial_number="Q2"}'
+        values: "1x720"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sda",instance="i3",job="smartctl-exporter"}'
+        values: "_x500 411x220"
+      - series: 'smartctl_device{device="sda",instance="i3",job="smartctl-exporter",serial_number="Q3"}'
+        values: "_x500 1x220"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sdh",instance="i4",job="smartctl-exporter"}'
+        values: "411x499 0x220"
+      - series: 'smartctl_device{device="sdh",instance="i4",job="smartctl-exporter",serial_number="Q4"}'
+        values: "1x499 _x220"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sdb",instance="i4",job="smartctl-exporter"}'
+        values: "0x499 411x220"
+      - series: 'smartctl_device{device="sdb",instance="i4",job="smartctl-exporter",serial_number="Q4"}'
+        values: "_x500 1x220"
+      - series: 'smartctl_device{device="sdb",instance="i4",job="smartctl-exporter",serial_number="Q4b"}'
+        values: "1x499 _x220"
+      - series: 'smartctl_device{device="sdh",instance="i4",job="smartctl-exporter",serial_number="Q4b"}'
+        values: "_x500 1x220"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sda",instance="i5",job="smartctl-exporter"}'
+        values: "0x720"
+      - series: 'smartctl_device{device="sda",instance="i5",job="smartctl-exporter",serial_number="Q5"}'
+        values: "1x720"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sdc",instance="i5",job="smartctl-exporter"}'
+        values: "_x500 0x220"
+      - series: 'smartctl_device{device="sdc",instance="i5",job="smartctl-exporter",serial_number="Q5new"}'
+        values: "_x500 1x220"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sda",instance="i6a",job="smartctl-exporter"}'
+        values: "411x499 _x220"
+      - series: 'smartctl_device{device="sda",instance="i6a",job="smartctl-exporter",serial_number="Q6"}'
+        values: "1x499 _x220"
+      - series: 'smartctl_device_attribute{attribute_value_type="raw",attribute_name="Reallocated_Sector_Ct",device="sda",instance="i6b",job="smartctl-exporter"}'
+        values: "_x500 411x220"
+      - series: 'smartctl_device{device="sda",instance="i6b",job="smartctl-exporter",serial_number="Q6"}'
+        values: "_x500 1x220"
+    alert_rule_test:
+      # From 600h on: Q1 (flat), Q4 (reshuffle), Q5 (healthy), Q6 (instance
+      # move) stay silent even though Q1/Q4/Q6 carry 411; only Q2 and Q3 may
+      # appear. (Before 312h every series is itself "new" in this test.)
+      # Q2 before its step is healthy:
+      - eval_time: 390h
+        alertname: SmartDeviceBadSectorsPresent
+        exp_alerts: []
+      - eval_time: 402h
+        alertname: SmartDeviceBadSectorsPresent
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: i2, serial_number: Q2}
+            exp_annotations:
+              summary: "Drive sda (serial Q2) on i2 has 411 bad-block events (worst of reallocated or uncorrectable counters)."
+              description: "The drive has more than 50 reallocated sectors or any uncorrectable error, and a counter changed in the last 13d or the drive first appeared in the last 13d. SMART overall status can still read PASSED. Treat the disk as failing; plan a replacement and check what depends on it (a RAID0 member takes its array down with it). A drive whose counts stay flat for 13d stops alerting here; SmartDeviceBadSectorsGrowing and this rule fire again if it starts degrading."
+      - eval_time: 502h
+        alertname: SmartDeviceBadSectorsPresent
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: i2, serial_number: Q2}
+            exp_annotations:
+              summary: "Drive sda (serial Q2) on i2 has 411 bad-block events (worst of reallocated or uncorrectable counters)."
+              description: "The drive has more than 50 reallocated sectors or any uncorrectable error, and a counter changed in the last 13d or the drive first appeared in the last 13d. SMART overall status can still read PASSED. Treat the disk as failing; plan a replacement and check what depends on it (a RAID0 member takes its array down with it). A drive whose counts stay flat for 13d stops alerting here; SmartDeviceBadSectorsGrowing and this rule fire again if it starts degrading."
+          - exp_labels: {severity: warning, instance: i3, serial_number: Q3}
+            exp_annotations:
+              summary: "Drive sda (serial Q3) on i3 has 411 bad-block events (worst of reallocated or uncorrectable counters)."
+              description: "The drive has more than 50 reallocated sectors or any uncorrectable error, and a counter changed in the last 13d or the drive first appeared in the last 13d. SMART overall status can still read PASSED. Treat the disk as failing; plan a replacement and check what depends on it (a RAID0 member takes its array down with it). A drive whose counts stay flat for 13d stops alerting here; SmartDeviceBadSectorsGrowing and this rule fire again if it starts degrading."
+      - eval_time: 600h
+        alertname: SmartDeviceBadSectorsPresent
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: i2, serial_number: Q2}
+            exp_annotations:
+              summary: "Drive sda (serial Q2) on i2 has 411 bad-block events (worst of reallocated or uncorrectable counters)."
+              description: "The drive has more than 50 reallocated sectors or any uncorrectable error, and a counter changed in the last 13d or the drive first appeared in the last 13d. SMART overall status can still read PASSED. Treat the disk as failing; plan a replacement and check what depends on it (a RAID0 member takes its array down with it). A drive whose counts stay flat for 13d stops alerting here; SmartDeviceBadSectorsGrowing and this rule fire again if it starts degrading."
+          - exp_labels: {severity: warning, instance: i3, serial_number: Q3}
+            exp_annotations:
+              summary: "Drive sda (serial Q3) on i3 has 411 bad-block events (worst of reallocated or uncorrectable counters)."
+              description: "The drive has more than 50 reallocated sectors or any uncorrectable error, and a counter changed in the last 13d or the drive first appeared in the last 13d. SMART overall status can still read PASSED. Treat the disk as failing; plan a replacement and check what depends on it (a RAID0 member takes its array down with it). A drive whose counts stay flat for 13d stops alerting here; SmartDeviceBadSectorsGrowing and this rule fire again if it starts degrading."
+      - eval_time: 700h
+        alertname: SmartDeviceBadSectorsPresent
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: i2, serial_number: Q2}
+            exp_annotations:
+              summary: "Drive sda (serial Q2) on i2 has 411 bad-block events (worst of reallocated or uncorrectable counters)."
+              description: "The drive has more than 50 reallocated sectors or any uncorrectable error, and a counter changed in the last 13d or the drive first appeared in the last 13d. SMART overall status can still read PASSED. Treat the disk as failing; plan a replacement and check what depends on it (a RAID0 member takes its array down with it). A drive whose counts stay flat for 13d stops alerting here; SmartDeviceBadSectorsGrowing and this rule fire again if it starts degrading."
+          - exp_labels: {severity: warning, instance: i3, serial_number: Q3}
+            exp_annotations:
+              summary: "Drive sda (serial Q3) on i3 has 411 bad-block events (worst of reallocated or uncorrectable counters)."
+              description: "The drive has more than 50 reallocated sectors or any uncorrectable error, and a counter changed in the last 13d or the drive first appeared in the last 13d. SMART overall status can still read PASSED. Treat the disk as failing; plan a replacement and check what depends on it (a RAID0 member takes its array down with it). A drive whose counts stay flat for 13d stops alerting here; SmartDeviceBadSectorsGrowing and this rule fire again if it starts degrading."
+      # Q2's step is 319h old: out of the 13d window, quiet again. Q3 first
+      # appeared 219h ago, still new.
+      - eval_time: 719h
+        alertname: SmartDeviceBadSectorsPresent
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: i3, serial_number: Q3}
+            exp_annotations:
+              summary: "Drive sda (serial Q3) on i3 has 411 bad-block events (worst of reallocated or uncorrectable counters)."
+              description: "The drive has more than 50 reallocated sectors or any uncorrectable error, and a counter changed in the last 13d or the drive first appeared in the last 13d. SMART overall status can still read PASSED. Treat the disk as failing; plan a replacement and check what depends on it (a RAID0 member takes its array down with it). A drive whose counts stay flat for 13d stops alerting here; SmartDeviceBadSectorsGrowing and this rule fire again if it starts degrading."
 
   # SmartDeviceBadSectorsGrowing regression: a drive that steps 0 -> 411
   # (reallocated) and 0 -> 604 (uncorrectable) at t=30h, same name and serial

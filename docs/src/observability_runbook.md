@@ -524,8 +524,8 @@ Longhorn volume raised nothing. What watches what:
 | iDRAC physical-disk predictive failure (SMART), by disk name | `DellIdracPhysicalDiskPredictiveFailure` | snmp-exporter (physicalDiskSmartAlertIndication) | warning |
 | iDRAC virtual disk failed or degraded (inert while beast's disks are non-RAID) | `DellIdracVirtualDiskFailed`, `DellIdracVirtualDiskDegraded` | snmp-exporter (virtualDiskTable) | critical, warning |
 | NVMe SMART disappears (drive off the bus) | `SmartDeviceDisappeared` | smartctl-exporter, serial-aware | warning |
-| Drive with a standing bad-block count (over 50 reallocated sectors, or any uncorrectable error), even while SMART overall status and iDRAC predictive failure still read healthy | `SmartDeviceBadSectorsPresent` | smartctl-exporter, serial-aware, 1h | warning |
-| Drive still gaining bad blocks (2+ in 24h) | `SmartDeviceBadSectorsGrowing` | smartctl-exporter, serial-aware | warning |
+| Drive with over 50 reallocated sectors or any uncorrectable error whose counters changed, or which first appeared, in the last 13d (a drive whose counts have sat flat longer goes quiet), even while SMART overall status and iDRAC predictive failure still read healthy | `SmartDeviceBadSectorsPresent` | smartctl-exporter, serial-aware, 1h | warning |
+| Drive still gaining bad blocks (2+ in 24h); the guard for a known-worn drive that `SmartDeviceBadSectorsPresent` has gone quiet on, if it starts degrading again | `SmartDeviceBadSectorsGrowing` | smartctl-exporter, serial-aware | warning |
 | Longhorn volume faulted, degraded, or degraded for 24h | `LonghornVolumeFaulted`, `LonghornVolumeDegraded`, `LonghornVolumeDegradedPersistent` | Longhorn manager metrics | critical, warning |
 | Longhorn node or manager down, disk not ready, unschedulable, unhealthy | `LonghornNodeNotReady`, `LonghornNodeDown`, `LonghornDiskNotReady`, `LonghornDiskUnschedulable`, `LonghornDiskUnhealthy` | Longhorn manager metrics | critical, warning |
 
@@ -580,6 +580,19 @@ Things that are easy to get wrong:
   that drops off the bus is caught by `SmartDeviceDisappeared` (1h), and
   `SmartDeviceBadSectorsPresent` warns while it is still readable. Treat a
   RAID0 array as having no md-level alert of its own.
+- **`SmartDeviceBadSectorsPresent` goes quiet on a flat drive; the drive is
+  still failing.** The bad-block counters never decrease, so a worn drive
+  would otherwise page and mail forever. The alert fires only while a counter
+  changed, or the drive first appeared, in the last 13d (Prometheus keeps 14d,
+  so 13d is the longest look-back possible; a 30d window needs a retention
+  raise). A drive whose counts sit flat longer is silent by design, not
+  healthy: schedule the replacement from the drive's own tracking item.
+  `SmartDeviceBadSectorsGrowing` (2+ in 24h) is unchanged and is the guard
+  if a quiet drive starts degrading again; a 13d-old step stops alerting 13d
+  after the last change. A drive installed already damaged still alerts for
+  its first 13d. The history is read from the raw series (subqueries), not a
+  recording rule, so the rule is correct from the first evaluation after a
+  deploy; a recording rule would read every existing drive as new for 13d.
 - **iDRAC is a backstop for the slot-4 card, not the detector.** The card is
   passive, has no iDRAC inventory entry, and the exporter walks no SEL or
   PCIe-device table. Whether a fatal PCIe error moves any health rollup is

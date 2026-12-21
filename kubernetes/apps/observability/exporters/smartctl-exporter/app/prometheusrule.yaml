@@ -216,10 +216,39 @@ spec:
         # untrustworthy. Fires on a standing count that is not noise:
         # reallocated sectors above 50 (the fleet's healthy-but-aged SATA
         # drives sit at 40 and below; a handful of remaps is normal for an
-        # old disk) or ANY uncorrectable-error count. Those counters never
-        # decrease, so this stays firing until the drive is replaced; silence
-        # it per serial once a replacement is scheduled. One alert per
-        # drive: both counters collapse into the worst value.
+        # old disk) or ANY uncorrectable-error count. One alert per drive:
+        # both counters collapse into the worst value.
+        #
+        # Those counters never decrease, so the condition alone stays true
+        # until the drive is replaced, and a known worn drive whose counts
+        # have sat flat for months would page and mail forever. So the
+        # standing count only alerts while it is recent news: one of its
+        # counters changed in the last 13d, or the drive first appeared in
+        # the last 13d (a drive installed already damaged still alerts). A
+        # flat drive goes quiet 13d after its last change; if it starts
+        # degrading again, SmartDeviceBadSectorsGrowing (2+ in 24h) and this
+        # rule (any change) fire again. Quiet is not healthy: the drive is
+        # still failing, so replace it.
+        #
+        # 13d, not 30d: Prometheus retention is 14d, so no rule can see
+        # further back (a recording rule's samples live in the same TSDB
+        # under the same retention). 13d leaves a day of margin. The history
+        # is read from the raw series with subqueries instead of a recording
+        # rule on purpose: a recording rule starts empty at deploy, so every
+        # existing drive would read as "first appeared" and the alert would
+        # fire fleet-wide for the first 13d. The raw series already hold
+        # the full retention window, so the rule is correct from the first
+        # evaluation. If retention ever grows, widen the 13d in both places.
+        #
+        # Each leg of the history check is keyed on serial_number alone (no
+        # instance): a drive moved between hosts, or a pod restart that
+        # changes the instance, is not "new" (same reasoning as
+        # SmartDeviceDisappeared). The changed-leg looks at each counter on
+        # its own (per attribute_name) so a counter that is briefly missing
+        # from a scrape cannot read as a change; changes() only compares the
+        # samples that exist. The device-to-serial join runs at every
+        # subquery step, so an sdX rename reads the counter under the name
+        # the drive had then and a flat drive stays flat.
         #
         # Keyed on (instance, serial_number) like the rules around it, so a
         # reboot that renames sdX neither resets the `for` clock nor
@@ -233,9 +262,13 @@ spec:
               uncorrectable counters).
             description:
               The drive has more than 50 reallocated sectors or any
-              uncorrectable error. SMART overall status can still read
-              PASSED. Treat the disk as failing; plan a replacement and check
-              what depends on it (a RAID0 member takes its array down with it).
+              uncorrectable error, and a counter changed in the last 13d or
+              the drive first appeared in the last 13d. SMART overall status
+              can still read PASSED. Treat the disk as failing; plan a
+              replacement and check what depends on it (a RAID0 member takes
+              its array down with it). A drive whose counts stay flat for
+              13d stops alerting here; SmartDeviceBadSectorsGrowing and this
+              rule fire again if it starts degrading.
           expr: |
             max by (instance, serial_number) (
               (
@@ -245,6 +278,26 @@ spec:
               )
               * on (instance, device) group_left (serial_number)
               max by (instance, device, serial_number) (smartctl_device{serial_number!=""})
+            )
+            and on (serial_number)
+            (
+              max by (serial_number) (
+                changes(
+                  (
+                    max by (serial_number, attribute_name) (
+                      smartctl_device_attribute{attribute_value_type="raw",attribute_name=~"Reallocated_Sector_Ct|Uncorrectable_Error_Cnt|Reported_Uncorrect"}
+                      * on (instance, device) group_left (serial_number)
+                      max by (instance, device, serial_number) (smartctl_device{serial_number!=""})
+                    )
+                  )[13d:1h]
+                ) > 0
+              )
+              or
+              (
+                max by (serial_number) (smartctl_device{serial_number!=""})
+                unless on (serial_number)
+                last_over_time(max by (serial_number) (smartctl_device{serial_number!=""})[6h:5m] offset 13d)
+              )
             )
           for: 1h
           labels:

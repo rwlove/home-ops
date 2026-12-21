@@ -1,0 +1,47 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: dns-proxy-timeout-rules
+spec:
+  groups:
+    # Cluster-wide bursts of Cilium DNS-proxy upstream timeouts (each one is a
+    # 5 s client stall): 12-08/09 (~2.1-2.7k/h), 12-13 (~1.5k/h), 12-16
+    # (~1.5-2.5k/h). Hypothesis: a stall on the shared upstream path
+    # (CoreDNS -> brain / Pi-hole). Nothing alerted on any of them.
+    #
+    # Why this metric and not a CoreDNS one. Replayed over 12-07..12-21:
+    #   - coredns_proxy_healthcheck_failures_total moved in only 3 of 7 burst
+    #     hours (1-4 per hour) and at the same size on ordinary hours.
+    #   - CoreDNS forward p99 (coredns_proxy_request_duration_seconds) was
+    #     0.21-0.24 s in every burst hour against a 14-day p99 of 0.25 s: the
+    #     stall is not visible on CoreDNS's own forward leg.
+    #   - The scoped Cilium timeout count separated cleanly: 15 hours above
+    #     1000/h in 14 days, all inside the four burst episodes; the last 4
+    #     days peaked at 505/h and a typical hour is 30-250.
+    # The metric repeats every query under 10 `scope` values, so the
+    # `scope="processingTime"` matcher is required (without it counts read 10x).
+    #
+    # for: 10m on an hourly increase: a 2k/h burst crosses 1000 within ~30m,
+    # so this pages ~40m in and ignores a short blip. severity: warning,
+    # routed to email (alertmanagerconfig.yaml): a DNS-quality heads-up, not a
+    # page; hard resolver outages are the CoreDNS*Down probes.
+    # Unit tests: prometheusrule-dns-proxy-timeouts.test.yaml.
+    - name: dns-proxy-timeouts
+      rules:
+        - alert: CiliumDNSProxyTimeoutBurst
+          annotations:
+            description: |-
+              The Cilium DNS proxy has logged {{ $value | humanize }} upstream
+              timeouts in the last hour (normal is 30-250/h, bursts were
+              1.5-2.7k/h). Pods are seeing 5 s DNS stalls. Likely the shared
+              upstream path (CoreDNS -> brain / Pi-hole): check
+              coredns_proxy_healthcheck_failures_total, CoreDNSForwardingDown,
+              and the brain resolver. See docs/src/cluster_dns.md.
+            summary: Cilium DNS proxy upstream timeouts are elevated cluster-wide
+          expr: |-
+            sum(increase(cilium_proxy_upstream_reply_seconds_count{protocol_l7="dns", error="timeout", scope="processingTime"}[1h])) > 1000
+          for: 10m
+          labels:
+            severity: warning

@@ -1,0 +1,58 @@
+---
+# promtool unit tests for prometheusrule-dns-proxy-timeouts.yaml
+# (CiliumDNSProxyTimeoutBurst). Not a Kubernetes manifest: deliberately
+# absent from kustomization.yaml. Run with tools/test-prometheusrules.sh.
+#
+# Counters are sampled every 1m. `+Nx` adds N per minute: 2 -> 120/h,
+# 40 -> 2400/h.
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Normal day: 120/h under scope="processingTime", and the same query counted
+  # under a second scope value (the 10x-repeat shape). Nothing fires, because
+  # the matcher ignores the other scopes.
+  - name: normal rate and other scopes stay quiet
+    interval: 1m
+    input_series:
+      - series: 'cilium_proxy_upstream_reply_seconds_count{protocol_l7="dns", error="timeout", scope="processingTime", pod="cilium-a"}'
+        values: "0+2x240"
+      - series: 'cilium_proxy_upstream_reply_seconds_count{protocol_l7="dns", error="timeout", scope="totalTime", pod="cilium-a"}'
+        values: "0+60x240"
+    alert_rule_test:
+      - eval_time: 200m
+        alertname: CiliumDNSProxyTimeoutBurst
+        exp_alerts: []
+
+  # A burst starts at t=60m at 2400/h (40/min) for 90m, then returns to
+  # normal. The hourly increase crosses 1000 at ~t=85m and fires after
+  # `for: 10m`; not yet at t=80m; clears once the hour rolls off.
+  - name: burst fires and clears
+    interval: 1m
+    input_series:
+      - series: 'cilium_proxy_upstream_reply_seconds_count{protocol_l7="dns", error="timeout", scope="processingTime", pod="cilium-a"}'
+        values: "0+2x60 120+40x90 3720+2x120"
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: CiliumDNSProxyTimeoutBurst
+        exp_alerts: []
+      - eval_time: 110m
+        alertname: CiliumDNSProxyTimeoutBurst
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Cilium DNS proxy upstream timeouts are elevated cluster-wide
+              description: |-
+                The Cilium DNS proxy has logged 2.012k upstream
+                timeouts in the last hour (normal is 30-250/h, bursts were
+                1.5-2.7k/h). Pods are seeing 5 s DNS stalls. Likely the shared
+                upstream path (CoreDNS -> brain / Pi-hole): check
+                coredns_proxy_healthcheck_failures_total, CoreDNSForwardingDown,
+                and the brain resolver. See docs/src/cluster_dns.md.
+      - eval_time: 230m
+        alertname: CiliumDNSProxyTimeoutBurst
+        exp_alerts: []

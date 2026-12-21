@@ -470,8 +470,14 @@ bump needs `SELECT postgis_extensions_upgrade()`. Check each
 catalog's current `image`, don't copy a version string
 across all clusters blind.
 
+Both stock catalogs are tag@digest: upstream rebuilds a tag in place, and
+an unpinned tag let replicas of one cluster run different builds. A
+digest-only rebuild therefore shows up as a Renovate PR in the same group
+and rolls every cluster on that catalog, so merge it in a chosen window
+like a minor bump.
+
 `postgresql-vchord` (immich) is the same image line as the `postgresql`
-catalog but tag@digest. Its own `cnpg-postgresql-vchord` rule keeps it
+catalog. Its own `cnpg-postgresql-vchord` rule keeps it
 out of the fleet's `cnpg-postgresql-18` PR, so tag and digest bumps for
 immich arrive as a separate manual-merge PR. The VectorChord extension
 image (`ghcr.io/tensorchord/vchord-scratch`, tags `pg18-vX.Y.Z`) has

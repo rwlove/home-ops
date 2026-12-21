@@ -158,6 +158,16 @@
       "automerge": false
     },
     {
+      // postgres-immich's digest-pinned copy of the stock image gets its own
+      // PR, so a fleet minor bump never rolls immich unannounced. After the
+      // roll, check whether pgvector moved and run `ALTER EXTENSION vector
+      // UPDATE` if it did (docs/src/cnpg_operations.md).
+      "matchFileNames": ["kubernetes/apps/databases/cloudnative-pg/catalog/postgresql-vchord.yaml"],
+      "matchPackageNames": ["ghcr.io/cloudnative-pg/postgresql"],
+      "groupName": "cnpg-postgresql-vchord",
+      "automerge": false
+    },
+    {
       // Versioning + never-auto-merge for ghcr.io/cloudnative-pg/postgis, independent of the
       // current major (so a cluster still on an older major is versioned
       // sanely and never auto-merged). The per-major cap is the next rule.
@@ -207,6 +217,19 @@
       "matchCurrentVersion": "/^18\\./",
       "allowedVersions": "/^18\\./",
       "groupName": "cnpg-vectorchord-18",
+      "automerge": false
+    },
+    {
+      // VectorChord image-volume extension (immich): tags look like
+      // `pg18-v1.1.1`; the per-arch `-amd64`/`-arm64` tags do not match and are
+      // ignored. The PG major is the `compatibility` part, so a PG major never
+      // rides along. Never auto-merge, digests included: every VectorChord
+      // bump needs `ALTER EXTENSION vchord UPDATE` plus a REINDEX of the
+      // vchordrq indexes on the primary, and each one rolls the cluster.
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["ghcr.io/tensorchord/vchord-scratch"],
+      "versioning": "regex:^pg(?<compatibility>\\d+)-v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$",
+      "groupName": "cnpg-vchord-extension",
       "automerge": false
     },
     {

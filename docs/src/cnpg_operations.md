@@ -45,31 +45,33 @@ cluster gets it for free; don't hand-roll a bespoke
 ObjectStore/ScheduledBackup pair unless you have a real reason to
 deviate from the fleet.
 
-Almost every cluster runs 3 instances (1 primary + 2 async standbys)
-on PostgreSQL 17.11 (stock `ghcr.io/cloudnative-pg/postgresql:17.11`,
-25 clusters). Two image families sit outside that stock image, and
+Almost every cluster runs 3 instances (1 primary + 2 standbys) on
+PostgreSQL 18.7 (stock `ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie`
+from the `postgresql` catalog, 24 of 28 clusters as of 2026-12-21).
+Two image families sit outside that stock image, and
 you should check the live `status.image` before planning a coordinated
 bump: `postgres-adventurelog` runs `cloudnative-pg/postgis` (PostGIS
-3.7.0, `18.7-3.7.0-standard-bookworm`), and `postgres-immich`,
-`postgres-khoj` and `postgres-langgraph-memory` run
-`tensorchord/cloudnative-vectorchord` (VectorChord 1.1.1 + pgvector,
-`18.6-1.1.1`) because they need those extensions. All four were moved
-to PG 18 on 2026-11-21 (adventurelog 16 -> 18; the vectorchord three
-14 -> 14.24-1.1.1 -> 18.6-1.1.1, PG14 having reached community EOL on
-2026-11-12). Their images are digest-pinned and are now tracked by
-Renovate per major (see the Renovate paragraph below).
+3.7.0, `18.7-3.7.0-standard-bookworm`), and `postgres-khoj` and
+`postgres-langgraph-memory` run `tensorchord/cloudnative-vectorchord`
+(VectorChord 1.1.1 + pgvector, `18.6-1.1.1`) because they need those
+extensions. `postgres-immich` runs the stock `18.7-standard-trixie`
+image (digest-pinned, `postgresql-vchord` catalog) with VectorChord
+mounted as an image volume; see
+[VectorChord as an image volume](#vectorchord-as-an-image-volume-postgres-immich).
+All four were moved to PG 18 on 2026-11-21 (adventurelog 16 -> 18; the
+vectorchord three 14 -> 14.24-1.1.1 -> 18.6-1.1.1, PG14 having reached
+community EOL on 2026-11-12). Their images are digest-pinned and are
+now tracked by Renovate per major (see the Renovate paragraph below).
 
 Apps connect via the CNPG-managed services —
 `postgres-<app>-rw.databases.svc.cluster.local` for read-write,
 `-ro` for read-only replica traffic, `-r` for any-instance read
 traffic. There is **no Pooler** (pgbouncer) resource anywhere in this
 fleet today; every app holds direct connections to the service.
-`postgres-immich` is the one exception with an app-level need — it
-additionally exposes a `LoadBalancer` Service (`postgres` in
-`kubernetes/apps/databases/cloudnative-pg/config/immich/service.yaml`)
-selecting `cnpg.io/cluster: postgres-immich, role: primary`, for a
-consumer that needs to reach Postgres from outside the cluster
-network path used by everything else.
+No cluster exposes a `LoadBalancer` Service (immich's was removed in
+PR #17049; it uses `postgres-immich-rw`), and ingress to each cluster is
+limited to its listed consumers by a `postgres-<cluster>-consumers`
+CiliumNetworkPolicy.
 
 ## Cluster health checks
 
@@ -426,8 +428,9 @@ CNPG resolves the catalog entry to `status.image` and rolls a pod only
 when that string differs from the pod's image, so a catalog edit rolls
 **every** cluster on that family at once — the same fleet-wide blast
 radius as the old grouped Renovate PR; merge it in a chosen window.
-Bundled images only (PostGIS, VectorChord): image-volume extensions are
-not used. A per-cluster staged major upgrade is `imageCatalogRef.major`
+PostGIS and the khoj / langgraph-memory VectorChord clusters use
+bundled images. `postgres-immich` is the one image-volume extension user
+(`postgresql-vchord` catalog + `spec.postgresql.extensions`). A per-cluster staged major upgrade is `imageCatalogRef.major`
 (add the new major's entry to the catalog first). Renovate tracks the
 catalog `image:` lines through the custom managers in
 `.github/renovate/customManagers.json5`.
@@ -467,6 +470,13 @@ bump needs `SELECT postgis_extensions_upgrade()`. Check each
 catalog's current `image`, don't copy a version string
 across all clusters blind.
 
+`postgresql-vchord` (immich) is the same image line as the `postgresql`
+catalog but tag@digest. Its own `cnpg-postgresql-vchord` rule keeps it
+out of the fleet's `cnpg-postgresql-18` PR, so tag and digest bumps for
+immich arrive as a separate manual-merge PR. The VectorChord extension
+image (`ghcr.io/tensorchord/vchord-scratch`, tags `pg18-vX.Y.Z`) has
+its own `cnpg-vchord-extension` rule, also manual merge.
+
 **Major-version bumps** (e.g. 16→17) *are* supported as a declarative
 in-place upgrade on this operator (CNPG ≥1.26; fleet is on 1.30): bump
 `imageName` to the new major and the operator runs an **offline**
@@ -484,6 +494,113 @@ can't do cross-major PITR) and run `ANALYZE`. Rollback: revert
 `imageCatalogRef.major`; the operator discards the failed job and restarts on the
 old major — no data is modified on failure. `postgres-nametag` was
 taken 16→17 this way (now on 17.11 with the rest of the stock fleet).
+
+### VectorChord as an image volume (postgres-immich)
+
+`postgres-immich` runs the stock CNPG image and loads VectorChord from
+`ghcr.io/tensorchord/vchord-scratch` as a Kubernetes image volume
+(`spec.postgresql.extensions`, PG 18 `extension_control_path`). The
+library is still listed in `shared_preload_libraries` (`vchord.so`).
+pgvector (`vector`, which `vchord` depends on) comes from the stock
+image, not from the extension image.
+
+Two things move independently, and each needs a step on the primary
+after CNPG finishes rolling the instances:
+
+- **Engine image digest** (`postgresql-vchord` catalog). A rebuild of
+  the same tag can move the bundled pgvector (`18.7-standard-trixie`
+  went 0.8.7 -> 1.0.0 without a tag change). After the roll, compare
+  `SELECT extversion FROM pg_extension WHERE extname = 'vector'` with
+  `SELECT default_version FROM pg_available_extensions WHERE name =
+  'vector'` in `immich`, and run `ALTER EXTENSION vector UPDATE;` if
+  they differ. The digest pin keeps every instance on the same pgvector
+  build; with a bare tag and `IfNotPresent` pulls, nodes can diverge.
+- **VectorChord version** (`vchord-scratch` tag). `ALTER EXTENSION
+  vchord UPDATE;` then `REINDEX INDEX face_index; REINDEX INDEX
+  clip_index;` (same as the bundled-image procedure above).
+
+Vector searches from `psql` need `SET vchordrq.probes = '1';` first
+(the indexes are built with `lists = [1]`); immich sets this itself.
+
+#### One-time move off the bundled image (bookworm -> trixie)
+
+Moving a bundled-VectorChord cluster onto `postgresql-vchord` (immich
+did this; khoj and langgraph-memory still can) also changes the distro,
+so glibc goes 2.36 -> 2.41 and the `en_US` collation version changes.
+Rehearsed 2026-12-21 on a restored copy of `postgres-immich`: 73 text
+btree indexes, 0 amcheck failures before the rebuild, restore + start
+~2m50s, `REINDEX DATABASE immich` 39s, after which all 501 btree
+indexes pass amcheck. The window:
+
+1. Take an on-demand base backup (`just k8s pg-backup-now immich`) and
+   wait for the `Backup` to reach `completed`. Every rollback after
+   step 5 depends on it.
+2. Stop both direct DB clients: suspend the `immich` and
+   `immich-power-tools` HelmReleases in `media`, then scale the
+   `immich-server` and `immich-power-tools` StatefulSets to 0.
+   `immich-machine-learning` doesn't touch the DB and can stay up.
+3. Merge the image PR. CNPG rolls the standbys, then switches over and
+   restarts the old primary (the timeline moves on by one). Watch the
+   Cluster, not the Flux Kustomization: the `immich` Kustomization's 5m
+   health check can time out once during the roll and retry. Done when
+   the phase is `Cluster in healthy state` and `status.image` (or the
+   pod spec image) is the `postgresql-vchord` digest. The pods'
+   `imageID` shows the per-platform digest, so it won't match.
+4. On the primary, list what needs a collation refresh:
+
+   ```sql
+   SELECT datname, datcollversion,
+          pg_database_collation_actual_version(oid) AS actual
+     FROM pg_database;
+   SELECT collname FROM pg_collation
+    WHERE collversion IS DISTINCT FROM pg_collation_actual_version(oid);
+   ```
+
+5. Rebuild and refresh every database that accepts connections, then
+   `template0` (refresh only):
+
+   ```sql
+   -- \c immich
+   REINDEX DATABASE immich;
+   ALTER DATABASE immich REFRESH COLLATION VERSION;
+   -- \c postgres
+   REINDEX DATABASE postgres;
+   ALTER DATABASE postgres REFRESH COLLATION VERSION;
+   -- \c template1
+   REINDEX DATABASE template1;
+   ALTER DATABASE template1 REFRESH COLLATION VERSION;
+   ALTER DATABASE template0 REFRESH COLLATION VERSION;
+   ```
+
+   Do the same for any other non-template database that step 4 lists.
+   `REINDEX DATABASE` also rebuilds the two vchordrq indexes. Reindexing
+   only the collatable btree indexes (1.6s in the rehearsal) is enough
+   for the collation change, but with the app down the full rebuild is
+   cheap. An optional check that leaves nothing behind:
+   `BEGIN; CREATE EXTENSION amcheck; SELECT bt_index_check(c.oid) FROM
+   pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am a ON
+   a.oid = c.relam WHERE a.amname = 'btree' AND c.relkind = 'i'; ROLLBACK;`
+6. Start the clients: resume both HelmReleases, **then scale both
+   StatefulSets back to 1 by hand**. These HelmReleases have no drift
+   detection, so a resume does not undo the step-2 scale. Check that a
+   smart (CLIP) search and a face search return results.
+7. Only once step 6 passes: `ALTER EXTENSION vector UPDATE;` in
+   `immich`, then repeat the search checks. vchord search works on the
+   new image before this ALTER, and the ALTER is the one-way step.
+8. Take a fresh base backup (`just k8s pg-backup-now immich`), so the
+   latest base already has the rebuilt indexes.
+
+Rollback:
+
+- **Before step 5:** revert the PR. CNPG rolls back to the bundled
+  image, and nothing has been rewritten yet.
+- **Steps 5–6:** revert the PR, then repeat step 5 on the old image.
+- **After step 7:** there's no downgrade path. The bundled image ships
+  pgvector 0.8.x, and the catalog says 1.0.0. Restore or PITR from the
+  step-1 backup.
+- Any restore or PITR to a point **before** step 5, onto this image,
+  needs step 5 run again. A latest-point restore replays the REINDEX
+  from WAL and doesn't.
 
 ### Onboarding a new cluster — seed the first backup
 
@@ -668,10 +785,11 @@ above.
 - WAL-archive staleness by clock time is a false signal on an idle
   database — watch the `.ready`-segment backlog count, not time-since-
   last-archive.
-- The PostGIS (`postgres-adventurelog`) and VectorChord
-  (`postgres-immich`, `postgres-khoj`, `postgres-langgraph-memory`)
-  clusters are off the stock `cloudnative-pg/postgresql` image — verify
-  the live `status.image` before a coordinated bump. Immich accepts
+- The PostGIS (`postgres-adventurelog`) and bundled-VectorChord
+  (`postgres-khoj`, `postgres-langgraph-memory`) clusters are off the
+  stock `cloudnative-pg/postgresql` image, and `postgres-immich` runs a
+  digest-pinned copy of it plus a VectorChord image volume — verify the
+  live `status.image` before a coordinated bump. Immich accepts
   PostgreSQL >= 14 < 20 and VectorChord >= 0.3 < 2.0
   (docs.immich.app/administration/postgres-standalone); `immich-admin
   schema-check` may report false drift for two trigger functions when an

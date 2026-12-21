@@ -248,3 +248,53 @@ tests:
       - eval_time: 60m
         alertname: MediacorrectorLogFilterNotDropping
         exp_alerts: []
+
+  # One agent container restarts at t=20m (counter 0 -> 1); a second agent
+  # never restarts. The 30m increase stays >0 until t=50m, so it fires after
+  # `for: 10m` (by t=31m) with no dependence on the terminated reason, and
+  # clears once the window passes. The steady pod never fires.
+  - name: one restart fires and clears
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{namespace="observability", pod="vector-agent-a", container="app"}'
+        values: "0x20 1x60"
+      - series: 'kube_pod_container_status_restarts_total{namespace="observability", pod="vector-agent-b", container="app"}'
+        values: "0x80"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: VectorPodRestarted
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: VectorPodRestarted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: observability
+              pod: vector-agent-a
+              container: app
+            exp_annotations:
+              summary: Vector container app restarted on vector-agent-a
+              description: |-
+                Container app in vector-agent-a restarted
+                1 time(s) in the last 30m. Check
+                `kubectl -n observability describe pod vector-agent-a` for the
+                last-terminated reason (OOMKilled, Error, or ContainerStatusUnknown
+                after a node reboot) and the working-set trend against the 1Gi
+                limit. A restarted agent drops that node's in-flight log batch.
+      - eval_time: 70m
+        alertname: VectorPodRestarted
+        exp_alerts: []
+
+  # A pod that is simply created (first sample 0, no restarts) or a different
+  # namespace restarting must not fire.
+  - name: new pod and other namespaces stay quiet
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{namespace="observability", pod="vector-agent-new", container="app"}'
+        values: "_x20 0x40"
+      - series: 'kube_pod_container_status_restarts_total{namespace="media", pod="vector-agent-x", container="app"}'
+        values: "0x20 3x40"
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: VectorPodRestarted
+        exp_alerts: []

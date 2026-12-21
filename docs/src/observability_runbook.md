@@ -485,6 +485,7 @@ every pod log for 15+ days with no alert (#16134). Four rules in
 | `VectorSinkErrors` | a vector-agent sink reports component errors for 10m | warning |
 | `VectorAgentSinkStalled` | one agent's `kubernetes` sink delivers <0.1 events/s for 15m (every agent normally ships >1.6/s; this catches both dropped sends and a blocked sink back-pressuring its source) | warning |
 | `LokiIngestStalled` | Loki receives <10 lines/s for 15m (normal floor ~266/s), or the metric is absent; the only view of the aggregator → Loki hop, which is not scraped | critical |
+| `VectorPodRestarted` | a vector-agent or vector-aggregator container restarted (`increase(kube_pod_container_status_restarts_total[30m]) > 0` for 10m); keys on the counter, not the terminated reason, so reboot-lost kills (`ContainerStatusUnknown`) are caught. Routed to email | warning |
 | `MediacorrectorLogFilterNotDropping` | the mediacorrector Job has been active for 20m but the aggregator's `drop_mediacorrector` filter discarded nothing (`vector_component_discarded_events_total`, scraped from the aggregator's `:9598` by the `vector-aggregator` PodMonitor); its log lines may be reaching Loki. Inspect by count only. Routed to email | warning |
 
 If none of those are firing but Grafana shows no log data:

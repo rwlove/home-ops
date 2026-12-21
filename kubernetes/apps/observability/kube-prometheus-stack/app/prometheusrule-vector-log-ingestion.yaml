@@ -31,6 +31,16 @@ spec:
     #     (verified against the pinned image). While the Job runs, that
     #     counter must climb; flat means the filter regressed (or the
     #     aggregator is not scraped), and the lines may be in Loki.
+    #   - VectorPodRestarted: any vector-agent / vector-aggregator container
+    #     restarted. Six agent restarts (12-16..12-18, the --allocation-tracing
+    #     memory growth) raised no alert: OOMKilled is gated on the
+    #     last-terminated reason, and a reboot- or kubelet-lost kill reports
+    #     ContainerStatusUnknown, not OOMKilled. This keys only on the restart
+    #     counter, never on the reason. for: 10m with a 30m increase window
+    #     means one restart (the series stays >0 for 30m) alerts ~10m later;
+    #     a fresh pod (first sample 0) or a rollout does not. Memory growth
+    #     before the kill is covered by ContainerMemoryNearLimit
+    #     (85% of limit + 75% RSS, 30m).
     #
     # Unit tests: prometheusrule-vector-log-ingestion.test.yaml.
     - name: vector-log-ingestion
@@ -83,6 +93,21 @@ spec:
           for: 15m
           labels:
             severity: critical
+        - alert: VectorPodRestarted
+          annotations:
+            description: |-
+              Container {{ $labels.container }} in {{ $labels.pod }} restarted
+              {{ $value | humanize }} time(s) in the last 30m. Check
+              `kubectl -n observability describe pod {{ $labels.pod }}` for the
+              last-terminated reason (OOMKilled, Error, or ContainerStatusUnknown
+              after a node reboot) and the working-set trend against the 1Gi
+              limit. A restarted agent drops that node's in-flight log batch.
+            summary: Vector container {{ $labels.container }} restarted on {{ $labels.pod }}
+          expr: |-
+            increase(kube_pod_container_status_restarts_total{namespace="observability", pod=~"vector-(agent|aggregator)-.*"}[30m]) > 0
+          for: 10m
+          labels:
+            severity: warning
         - alert: MediacorrectorLogFilterNotDropping
           annotations:
             description: |-

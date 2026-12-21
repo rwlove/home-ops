@@ -314,11 +314,19 @@ module.exports = {
      * provided here will enable file-based context that flushes to disk every 30 seconds.
      * Refer to the documentation for further options: https://nodered.org/docs/api/context/
      */
-    //contextStorage: {
-    //    default: {
-    //        module:"localfilesystem"
-    //    },
-    //},
+    // default stays in memory (unchanged behaviour for flows; the HA server
+    // node's global entity-state cache is not written to disk). `file` is a
+    // persistent store under /data/context on the PVC, for the Home Assistant
+    // nodes (0.87+), which keep node enabled state, last payloads and hidden
+    // issues in context and warn until a persistent store is selected.
+    contextStorage: {
+        default: {
+            module: "memory"
+        },
+        file: {
+            module: "localfilesystem"
+        },
+    },
 
     /** `global.keys()` returns a list of all properties set in global context.
      * This allows them to be displayed in the Context Sidebar within the editor.

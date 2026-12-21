@@ -22,6 +22,11 @@ IoT devices and services together. Deployed as an app-template
   on the data volume.
 - **Persistence:** flows and credentials live on the `node-red-data-pvc`
   Longhorn volume (projects mode enabled).
+- **Context stores:** `default` is in-memory; `file` (localfilesystem,
+  `/data/context`, outside the project repo) is persistent. The Home
+  Assistant nodes keep their state in context and must be pointed at
+  `file` once, in the editor's Home Assistant storage prompt (saved in
+  Node-RED's runtime settings on the volume).
 - **Runs as UID/GID 568** with `NET_ADMIN`/`NET_RAW` for IoT probing.
 - **Git push:** Node-RED commits the project on every Deploy (Projects
   workflow mode `auto`) but has no auto-push. The `git-push` native sidecar

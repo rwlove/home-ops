@@ -948,6 +948,56 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#model-residency" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Model residency
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Model residency">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#how-residency-is-held" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How residency is held
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-did-a-model-load-or-unload" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When did a model load or unload?
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#why-did-it-unload" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why did it unload?
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#tools" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3102,6 +3152,56 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#model-residency" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Model residency
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Model residency">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#how-residency-is-held" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How residency is held
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-did-a-model-load-or-unload" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When did a model load or unload?
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#why-did-it-unload" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why did it unload?
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#tools" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3371,9 +3471,9 @@ P40 workloads (Ollama, Whisper voice, Immich ML) down for about 10–15 minutes.
 </thead>
 <tbody>
 <tr>
-<td>Ollama (Qwen 2.5 7B/14B, embeddings)</td>
-<td>Resident; idles down on keep-alive timeout</td>
-<td>5–9 GiB</td>
+<td>Ollama warm set (<code>qwen2.5:7b</code>, <code>qwen2.5vl:3b</code>, <code>bge-m3</code>)</td>
+<td>Resident, pinned (see Model residency)</td>
+<td>~8.5 GiB</td>
 </tr>
 <tr>
 <td>Immich machine-learning (CLIP + face recognition)</td>
@@ -3389,11 +3489,6 @@ P40 workloads (Ollama, Whisper voice, Immich ML) down for about 10–15 minutes.
 <td>ComfyUI (SD checkpoints / Flux fp8)</td>
 <td>On-demand</td>
 <td>2–16 GiB</td>
-</tr>
-<tr>
-<td>Frigate GenAI captions (<code>gemma3:4b</code> via Ollama)</td>
-<td>On-demand</td>
-<td>~3 GiB</td>
 </tr>
 <tr>
 <td><code>immich-pet-tagger</code> (Pascal fork)</td>
@@ -3415,6 +3510,74 @@ P40 workloads (Ollama, Whisper voice, Immich ML) down for about 10–15 minutes.
 <li><code>DCGM_FI_DEV_GPU_TEMP_CELSIUS</code> — important for fan control discussion below</li>
 </ul>
 <p>Alerts are defined in <a href="https://github.com/rwlove/home-ops/blob/main/kubernetes/apps/kube-system/gpu-operator/app/monitoring/alerts.yaml"><code>monitoring/alerts.yaml</code></a>.</p>
+<h2 id="model-residency">Model residency<a class="headerlink" href="#model-residency" title="Permanent link">&para;</a></h2>
+<p>Ollama keeps a fixed warm set loaded: <code>qwen2.5:7b</code>, <code>qwen2.5vl:3b</code> and
+<code>bge-m3</code>. The set is defined in <code>.agents/instructions/gpu-routing.md</code>
+§ P40 warm set. A cold load costs 25–45 s, and a voice request feels that
+as a hang.</p>
+<h3 id="how-residency-is-held">How residency is held<a class="headerlink" href="#how-residency-is-held" title="Permanent link">&para;</a></h3>
+<ul>
+<li><code>OLLAMA_KEEP_ALIVE=-1</code> pins every model loaded without its own
+  keep-alive. Keep-alive is per request and the last request wins.
+  OpenAI-compatible <code>/v1</code> calls can't send one, so they get this
+  default.</li>
+<li><code>OLLAMA_MAX_LOADED_MODELS=3</code>, and the PVC holds only these three
+  models, so no fourth model can push one out.</li>
+<li>One warm probe per model (<code>ollama-chat-warm</code>, <code>ollama-vlm-warm</code>,
+  <code>ollama-embed</code>) reloads it within 5 minutes of any unload.</li>
+</ul>
+<h3 id="when-did-a-model-load-or-unload">When did a model load or unload?<a class="headerlink" href="#when-did-a-model-load-or-unload" title="Permanent link">&para;</a></h3>
+<p>Each <code>ollama-resident-*</code> probe
+checks <code>/api/ps</code> once a minute and loads nothing. Query:</p>
+<div class="language-promql highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nv">ollama</span><span class="err">:</span><span class="nv">model_resident</span><span class="w">          </span><span class="c1"># 1 = loaded, per model</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="kr">changes</span><span class="o">(</span><span class="nv">ollama</span><span class="err">:</span><span class="nv">model_resident</span><span class="p">[</span><span class="s">1d</span><span class="p">]</span><span class="o">)</span>
+</span></code></pre></div>
+<h3 id="why-did-it-unload">Why did it unload?<a class="headerlink" href="#why-did-it-unload" title="Permanent link">&para;</a></h3>
+<p><code>OLLAMA_DEBUG=1</code> is on because Ollama logs these
+reasons only at Debug. In Grafana Explore (Loki):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>{namespace="ai", app="ollama"} |~ "expiring to unload|make room|evicting|OOM detected|adding timer|starting llama-server"
+</span></code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Log line</th>
+<th>Meaning</th>
+<th>Alert</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>timer expired, expiring to unload</code></td>
+<td>Keep-alive ran out</td>
+<td><code>OllamaModelExpired</code></td>
+</tr>
+<tr>
+<td><code>adding timer ... duration=</code> (not <code>2562047h…</code>)</td>
+<td>A client sent a finite keep-alive</td>
+<td><code>OllamaKeepAliveNotPinned</code></td>
+</tr>
+<tr>
+<td><code>max runners achieved, unloading one to make room</code></td>
+<td>A model outside the warm set loaded at the cap</td>
+<td><code>OllamaModelEvicted</code></td>
+</tr>
+<tr>
+<td><code>predicted to exceed available memory, evicting</code> / <code>runtime OOM detected</code></td>
+<td>Out of VRAM</td>
+<td><code>OllamaModelEvicted</code></td>
+</tr>
+<tr>
+<td><code>starting llama-server</code></td>
+<td>A (re)load started</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<p>To find the client responsible, take the <code>[GIN]</code> line just before the
+event: its source IP maps to a pod via
+<code>kubectl get pods -A -o wide | grep &lt;ip&gt;</code>. A model that stays unloaded
+for 10 minutes fires <code>OllamaWarmModelNotResident</code>, which means self-heal
+failed.</p>
 <h2 id="tools">Tools<a class="headerlink" href="#tools" title="Permanent link">&para;</a></h2>
 <ul>
 <li><a href="https://github.com/peci1/nvidia-htop"><code>nvidia-htop</code></a> — improved <code>nvidia-smi</code> with per-process detail.</li>

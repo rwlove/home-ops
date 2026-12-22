@@ -3056,12 +3056,11 @@ specific timestamp without losing the cluster.</p>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="c1"># find the latest WAL timestamp before the bad event</span>
 </span></code></pre></div>
 <ol>
-<li><strong>Pre-armed</strong> clusters (<code>atuin</code>, <code>home-assistant</code>, <code>immich</code>, <code>lldap</code>,
-   <code>paperless</code> — see <code>cluster_rebuild.md</code> → <em>State of the bootstrap
-   blocks</em> for the current arming lists) already ship a
+<li><strong>Pre-armed</strong> clusters (see <code>cluster_rebuild.md</code> → <em>State of the
+   bootstrap blocks</em> for the current arming lists) already ship a
    <code>bootstrap.recovery</code> stanza (<code>source: source</code>, with an
-   <code>externalClusters[name: source]</code> reusing a <code>&amp;params</code> plugin anchor —
-   <code>barmanObjectName: garage-&lt;app&gt;</code>, <code>serverName: postgres-&lt;app&gt;-backup</code>).
+   <code>externalClusters[name: source]</code> entry —
+   <code>barmanObjectName: garage-&lt;app&gt;</code>, <code>serverName: postgres-&lt;app&gt;-backup-v18</code>).
    For a commented / no-recovery cluster you first add/uncomment that
    block. Then, for PITR, add a <code>recoveryTarget</code> to it in
    <code>kubernetes/apps/databases/cloudnative-pg/config/&lt;app&gt;/cluster.yaml</code>:</li>
@@ -3100,8 +3099,11 @@ specific timestamp without losing the cluster.</p>
 </span></code></pre></div>
 <p>Recovery applies the base backup + WALs up to <code>targetTime</code>.</p>
 <ol>
-<li>Verify and remove the <code>bootstrap.recovery</code> block (or leave it
-   commented out for next time) in a follow-up PR.</li>
+<li>Open the archive gate (bump <code>plugins[0].parameters.serverName</code>) as
+   described in <code>cluster_rebuild.md</code> → <em>Per-cluster recovery</em>: the
+   restored instance refuses to archive into the <code>serverName</code> it
+   restored from. Then verify, and remove only the <code>recoveryTarget</code> in a
+   follow-up PR. The <code>bootstrap.recovery</code> block itself stays.</li>
 </ol>
 <h3 id="scenario-b--total-cluster-loss">Scenario B — total cluster loss<a class="headerlink" href="#scenario-b--total-cluster-loss" title="Permanent link">&para;</a></h3>
 <p>PGData PVCs gone (ceph-block wipe, namespace nuked, etc.). Restore
@@ -3126,8 +3128,10 @@ step 2), or it will bootstrap empty via <code>initdb</code> and lose the data.</
 <ol>
 <li>
 <p>Reconcile Flux to re-create the cluster CR. CNPG sees no
-   PGData PVC and falls back to bootstrap-from-ObjectStore
-   automatically (this is the default behavior with our setup).</p>
+   PGData PVC and bootstraps from the ObjectStore on its own, then
+   stops at the archive gate ("Expected empty archive"). Bump
+   <code>plugins[0].parameters.serverName</code> to open it: see
+   <code>cluster_rebuild.md</code> → <em>Per-cluster recovery</em>.</p>
 </li>
 <li>
 <p>Watch logs as above. Recovery completes when the cluster

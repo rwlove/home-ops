@@ -60,12 +60,22 @@ spec:
   superuserSecret:
     name: cloudnative-pg
 
+  # Self-restore (gated): with no PGData, CNPG bootstraps from the newest
+  # backup in `postgres-khoj-backup` instead of running initdb. The archive
+  # check then stops it before it writes into that same serverName, so after
+  # a disaster a human bumps plugins[0].parameters.serverName
+  # (docs/src/cnpg_restore.md).
+  # No-op on a running cluster.
+  # khoj logs in as the owner with its 1Password password, so `secret` holds
+  # those credentials. Without it a restore would regenerate postgres-khoj-app
+  # with a random password, push it onto the role and lock khoj out.
   bootstrap:
-    initdb:
+    recovery:
+      source: postgres-khoj-backup
       database: khoj
       owner: khoj
-      postInitApplicationSQL:
-        - "CREATE EXTENSION IF NOT EXISTS vector;"
+      secret:
+        name: postgres-khoj-owner
 
   # PodMonitor comes from the cnpg-app-database component; enablePodMonitor
   # is deprecated in CloudNativePG 1.30.

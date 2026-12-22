@@ -48,12 +48,11 @@ specific timestamp without losing the cluster.
    # find the latest WAL timestamp before the bad event
    ```
 
-2. **Pre-armed** clusters (`atuin`, `home-assistant`, `immich`, `lldap`,
-   `paperless` — see `cluster_rebuild.md` → *State of the bootstrap
-   blocks* for the current arming lists) already ship a
+2. **Pre-armed** clusters (see `cluster_rebuild.md` → *State of the
+   bootstrap blocks* for the current arming lists) already ship a
    `bootstrap.recovery` stanza (`source: source`, with an
-   `externalClusters[name: source]` reusing a `&params` plugin anchor —
-   `barmanObjectName: garage-<app>`, `serverName: postgres-<app>-backup`).
+   `externalClusters[name: source]` entry —
+   `barmanObjectName: garage-<app>`, `serverName: postgres-<app>-backup-v18`).
    For a commented / no-recovery cluster you first add/uncomment that
    block. Then, for PITR, add a `recoveryTarget` to it in
    `kubernetes/apps/databases/cloudnative-pg/config/<app>/cluster.yaml`:
@@ -98,8 +97,11 @@ specific timestamp without losing the cluster.
 
    Recovery applies the base backup + WALs up to `targetTime`.
 
-6. Verify and remove the `bootstrap.recovery` block (or leave it
-   commented out for next time) in a follow-up PR.
+6. Open the archive gate (bump `plugins[0].parameters.serverName`) as
+   described in `cluster_rebuild.md` → *Per-cluster recovery*: the
+   restored instance refuses to archive into the `serverName` it
+   restored from. Then verify, and remove only the `recoveryTarget` in a
+   follow-up PR. The `bootstrap.recovery` block itself stays.
 
 ### Scenario B — total cluster loss
 
@@ -127,8 +129,10 @@ Concretely:
    ```
 
 2. Reconcile Flux to re-create the cluster CR. CNPG sees no
-   PGData PVC and falls back to bootstrap-from-ObjectStore
-   automatically (this is the default behavior with our setup).
+   PGData PVC and bootstraps from the ObjectStore on its own, then
+   stops at the archive gate ("Expected empty archive"). Bump
+   `plugins[0].parameters.serverName` to open it: see
+   `cluster_rebuild.md` → *Per-cluster recovery*.
 
 3. Watch logs as above. Recovery completes when the cluster
    pod reports `database system is ready to accept connections`.

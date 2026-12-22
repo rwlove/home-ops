@@ -164,7 +164,7 @@ done
 
 **Pre-armed** — `bootstrap.recovery` is un-commented. No-op while the cluster exists; ready to recover on next bootstrap:
 
-- `atuin`, `home-assistant`, `immich`, `lldap`, `paperless`
+- `atuin`, `home-assistant`, `immich`, `khoj`, `lldap`, `monica`, `paperless`
 
 **Commented** — block exists in the file but is commented out. Uncomment before the relevant Flux Kustomization runs on rebuild:
 
@@ -172,20 +172,54 @@ done
 
 **No recovery block at all** — these clusters have never been wired for Barman recovery. **Add a `bootstrap.recovery` block (and confirm an `ObjectStore` + `ScheduledBackup` exist) before any rebuild that needs them to survive:**
 
-- `authelia`, `kagent-substrate`, `khoj`, `langgraph-memory`, `monica`, `nametag`, `videodupfinder`, `vikunja`, `wardrowbe`, `windmill`
+- `authelia`, `kagent-substrate`, `langgraph-memory`, `nametag`, `videodupfinder`, `vikunja`, `wardrowbe`, `windmill`
 
-For commented and no-recovery sets, edit `cluster.yaml` to include:
+Every cluster is being moved to pre-armed in batches of about five. The
+recovery block is permanent, not something to add for a rebuild and remove
+afterwards. For a cluster still in the commented or no-recovery set, add:
 
 ```yaml
 bootstrap:
   recovery:
-    source: source
+    source: source        # the externalClusters entry name
+    database: <db>        # copy from the old initdb block, if it set one
+    owner: <owner>        # copy from the old initdb block, if it set one
 ```
+
+Keep `database` and `owner` equal to what `initdb` used. CNPG re-applies
+the owner's password from the app Secret on every primary reconcile, so
+changing the owner on a live cluster breaks that reconcile (see
+[`cnpg_operations.md`](cnpg_operations.md)). If the app logs in as the
+owner with its own password instead of reading the generated
+`postgres-<app>-app` Secret, also set `secret:` to a Secret holding those
+credentials (`postgres-immich-owner`, `postgres-khoj-owner`). Otherwise a
+restore regenerates `-app` with a random password, pushes it onto the role,
+and locks the app out.
+
+The swap goes through the CNPG webhook, which allows only one bootstrap
+method, so Flux has to remove `initdb` in the same apply. It can only
+remove fields it owns. When `cluster.yaml` has no `bootstrap` block, or
+only a commented one, CNPG's defaulting webhook filled in `initdb` and no
+field manager owns it: a direct swap fails with `Only one bootstrap method
+can be specified at a time`. Do those clusters in two PRs:
+
+1. Spell out `initdb` with the live values (`kubectl get cluster
+   postgres-<app> -o jsonpath='{.spec.bootstrap}'`) and add a temporary
+   `home-ops.io/bootstrap-claim` annotation. The annotation is the only
+   real change: Flux skips an apply when nothing but `managedFields`
+   would differ. After it reconciles, `kustomize-controller` owns
+   `spec.bootstrap.initdb`.
+2. Replace `initdb` with `recovery` and drop the annotation.
+
+Check either step first with `kubectl apply --dry-run=server
+--server-side --field-manager=kustomize-controller` on the rendered
+Cluster. A dry-run under any other field manager reports the same error
+even when Flux's apply would succeed.
 
 Commit and push so Flux sees it. (For a planned rebuild you can do
 this in advance on a branch and merge right before destroy.)
 
-### Per-cluster recovery (no manual steps required if pre-armed)
+### Per-cluster recovery (gated: one manual step)
 
 1. Wait for `cnpg` operator + `plugin-barman-cloud` HelmReleases to
    be ready, and the `garage` Kustomization to be Ready.
@@ -194,8 +228,34 @@ this in advance on a branch and merge right before destroy.)
 3. CNPG sees no PGData PVC, runs the bootstrap recovery job, which
    pulls the most recent base backup from `s3://postgres-<app>-backup/`
    and replays WAL up to the latest archived segment.
-4. Cluster transitions through `Setting up primary` → `Cluster in
+4. **The gate.** The restored instance would archive into the same
+   `serverName` it restored from, and the archive check refuses that.
+   The bootstrap pod fails with `WAL archive check failed for server
+   postgres-<app>-backup-v18: Expected empty archive`, and the Cluster
+   phase reads "unrecoverable and needs manual intervention". Nothing
+   is lost and nothing needs deleting. This stop is deliberate: a
+   person confirms the restore point before the new timeline starts
+   writing to the archive.
+5. Open the gate: in `cluster.yaml`, bump
+   `spec.plugins[0].parameters.serverName` to a fresh name (for example
+   `postgres-<app>-backup-v18-r1`). Leave `externalClusters` pointing
+   at the old name. Merge (or, mid-incident, `kubectl patch` the same
+   field and commit it right after). The 2026-12-21 drill healed in
+   about a minute with no delete. Expect about 20 seconds of
+   `00000002.history` archive retries just after start; they clear on
+   their own.
+6. Cluster transitions through `Setting up primary` → `Cluster in
    healthy state`. Replicas are then created normally on `ceph-block`.
+7. Once the first base backup lands under the new `serverName`, repoint
+   `externalClusters[].plugin.parameters.serverName` at it, so the next
+   restore starts from the new archive.
+8. Restart any app that reads the generated `postgres-<app>-app` Secret
+   (directly or through reflector). A restore regenerates that Secret.
+
+If the ObjectStore's credential Secret syncs late, the phase also reads
+"unrecoverable" and the bootstrap pod crash-loops on the missing Secret.
+It heals by itself about three minutes after the Secret appears (drill,
+2026-12-21). Don't delete anything in response.
 
 Watch one cluster at a time:
 
@@ -282,11 +342,10 @@ NFS, *not* in CNPG. Recovery for those:
    cat ~/.kube/config | base64 -w0
    ```
 
-2. **Re-comment any `bootstrap.recovery` blocks you uncommented**
-   for the rebuild, in a follow-up commit. They're no-ops once the
-   cluster exists, but leaving an explicit recovery source in Git
-   confuses future readers about whether the cluster is currently
-   recovering.
+2. **Leave the `bootstrap.recovery` blocks in place.** They're
+   no-ops once the cluster exists and arm the next restore. Do finish
+   step 7 of the per-cluster recovery (repoint `externalClusters` at
+   the new `serverName`) once each cluster's first base backup lands.
 3. **Re-suspend any Flux resources** that were suspended pre-rebuild
    (suspension state is not in Git).
 4. **Verify the Ceph dashboard password**:

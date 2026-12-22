@@ -3056,13 +3056,11 @@ specific timestamp without losing the cluster.</p>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="c1"># find the latest WAL timestamp before the bad event</span>
 </span></code></pre></div>
 <ol>
-<li><strong>Pre-armed</strong> clusters (see <code>cluster_rebuild.md</code> → <em>State of the
-   bootstrap blocks</em> for the current arming lists) already ship a
-   <code>bootstrap.recovery</code> stanza (<code>source: source</code>, with an
-   <code>externalClusters[name: source]</code> entry —
-   <code>barmanObjectName: garage-&lt;app&gt;</code>, <code>serverName: postgres-&lt;app&gt;-backup-v18</code>).
-   For a commented / no-recovery cluster you first add/uncomment that
-   block. Then, for PITR, add a <code>recoveryTarget</code> to it in
+<li>Every cluster ships a <code>bootstrap.recovery</code> stanza (see
+   <code>cluster_rebuild.md</code> → <em>State of the bootstrap blocks</em>), with
+   <code>source</code> naming its <code>externalClusters</code> entry
+   (<code>barmanObjectName: garage-&lt;app&gt;</code>, <code>serverName: postgres-&lt;app&gt;-backup-v18</code>).
+   For PITR, add a <code>recoveryTarget</code> to it in
    <code>kubernetes/apps/databases/cloudnative-pg/config/&lt;app&gt;/cluster.yaml</code>:</li>
 </ol>
 <div class="language-yaml highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nt">spec</span><span class="p">:</span>
@@ -3110,12 +3108,10 @@ specific timestamp without losing the cluster.</p>
 the cluster from scratch from the latest base backup + WALs to
 "now".</p>
 <p>Same as Scenario A but with <code>recoveryTarget</code> set to <code>latest</code>
-(omitting <code>targetTime</code>). For a <strong>pre-armed</strong> cluster (Scenario A
-step 2) the <code>bootstrap.recovery</code> stanza is already in place, so
-CNPG bootstraps from the ObjectStore on its own once the PGData PVC
-is gone — just reconcile. For a commented / no-recovery cluster,
-add the recovery + <code>externalClusters</code> block first (Scenario A
-step 2), or it will bootstrap empty via <code>initdb</code> and lose the data.</p>
+(omitting <code>targetTime</code>). The <code>bootstrap.recovery</code> stanza is already
+in place on every cluster, so CNPG bootstraps from the ObjectStore on
+its own once the PGData PVC is gone. Reconcile, then open the archive
+gate (step 2 below).</p>
 <p>Concretely:</p>
 <ol>
 <li>Verify the ObjectStore is intact:</li>

@@ -3297,30 +3297,18 @@ PVC already exists for the cluster, CNPG will resume from local data,
 not from Garage. That's why teardown wipes Ceph — it forces a true
 first-creation on the way back up.</p>
 <h3 id="state-of-the-bootstrap-blocks">State of the bootstrap blocks<a class="headerlink" href="#state-of-the-bootstrap-blocks" title="Permanent link">&para;</a></h3>
-<p>CNPG clusters fall into three groups today. Verify with:</p>
+<p>All CNPG clusters are pre-armed: each <code>cluster.yaml</code> carries a live
+<code>bootstrap.recovery</code> block. It is a no-op while the cluster exists and
+restores from Garage on the next bootstrap. Verify with:</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">for</span><span class="w"> </span>f<span class="w"> </span><span class="k">in</span><span class="w"> </span>kubernetes/apps/databases/cloudnative-pg/config/*/cluster.yaml<span class="p">;</span><span class="w"> </span><span class="k">do</span>
 </span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span><span class="nv">name</span><span class="o">=</span><span class="k">$(</span>basename<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>dirname<span class="w"> </span><span class="s2">"</span><span class="nv">$f</span><span class="s2">"</span><span class="k">)</span><span class="s2">"</span><span class="k">)</span>
-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span><span class="k">if</span><span class="w">   </span>grep<span class="w"> </span>-qE<span class="w"> </span><span class="s1">'^[^#]*recovery:'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$f</span><span class="s2">"</span><span class="p">;</span><span class="w"> </span><span class="k">then</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"PRE-ARMED:  </span><span class="nv">$name</span><span class="s2">"</span>
-</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">  </span><span class="k">elif</span><span class="w"> </span>grep<span class="w"> </span>-qE<span class="w"> </span><span class="s1">'^\s*#\s*recovery:'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$f</span><span class="s2">"</span><span class="p">;</span><span class="w"> </span><span class="k">then</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"COMMENTED:  </span><span class="nv">$name</span><span class="s2">"</span>
-</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">  </span><span class="k">else</span><span class="w">                                       </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"NO_RECOVERY:</span><span class="nv">$name</span><span class="s2">"</span>
-</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">  </span><span class="k">fi</span>
-</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="k">done</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span>yq<span class="w"> </span>-e<span class="w"> </span><span class="s1">'.spec.bootstrap.recovery'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$f</span><span class="s2">"</span><span class="w"> </span>&gt;/dev/null<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">    </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"PRE-ARMED:   </span><span class="nv">$name</span><span class="s2">"</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"NOT ARMED:   </span><span class="nv">$name</span><span class="s2">"</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="k">done</span>
 </span></code></pre></div>
-<p><strong>Pre-armed</strong> — <code>bootstrap.recovery</code> is un-commented. No-op while the cluster exists; ready to recover on next bootstrap:</p>
-<ul>
-<li><code>adventurelog</code>, <code>atuin</code>, <code>home-assistant</code>, <code>immich</code>, <code>kagent-substrate</code>, <code>khoj</code>, <code>langgraph-memory</code>, <code>lldap</code>, <code>monica</code>, <code>nametag</code>, <code>paperless</code>, <code>pump</code>, <code>reactive-resume</code>, <code>romm</code>, <code>vikunja</code>, <code>wardrowbe</code>, <code>windmill</code></li>
-</ul>
-<p><strong>Commented</strong> — block exists in the file but is commented out. Uncomment before the relevant Flux Kustomization runs on rebuild:</p>
-<ul>
-<li><code>ghostfolio</code>, <code>lubelogger</code>, <code>medikeep</code>, <code>netbox</code>, <code>nocodb</code>, the media-pull-stack apps</li>
-</ul>
-<p><strong>No recovery block at all</strong> — these clusters have never been wired for Barman recovery. <strong>Add a <code>bootstrap.recovery</code> block (and confirm an <code>ObjectStore</code> + <code>ScheduledBackup</code> exist) before any rebuild that needs them to survive:</strong></p>
-<ul>
-<li><code>authelia</code>, <code>videodupfinder</code></li>
-</ul>
-<p>Every cluster is being moved to pre-armed; the rest are mid-swap. The
-recovery block is permanent, not something to add for a rebuild and remove
-afterwards. For a cluster still in the commented or no-recovery set, add:</p>
+<p>The recovery block is permanent, not something to add for a rebuild and
+remove afterwards. A new cluster starts on <code>initdb</code>, since there is nothing
+to restore yet. Once its first base backup has landed, switch it to:</p>
 <div class="language-yaml highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nt">bootstrap</span><span class="p">:</span>
 </span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span><span class="nt">recovery</span><span class="p">:</span>
 </span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">    </span><span class="nt">source</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">source</span><span class="w">        </span><span class="c1"># the externalClusters entry name</span>
@@ -3355,8 +3343,6 @@ can be specified at a time</code>. Do those clusters in two PRs:</p>
 --server-side --field-manager=kustomize-controller</code> on the rendered
 Cluster. A dry-run under any other field manager reports the same error
 even when Flux's apply would succeed.</p>
-<p>Commit and push so Flux sees it. (For a planned rebuild you can do
-this in advance on a branch and merge right before destroy.)</p>
 <h3 id="per-cluster-recovery-gated-one-manual-step">Per-cluster recovery (gated: one manual step)<a class="headerlink" href="#per-cluster-recovery-gated-one-manual-step" title="Permanent link">&para;</a></h3>
 <ol>
 <li>Wait for <code>cnpg</code> operator + <code>plugin-barman-cloud</code> HelmReleases to

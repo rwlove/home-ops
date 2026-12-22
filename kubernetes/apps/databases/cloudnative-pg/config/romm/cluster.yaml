@@ -4,8 +4,6 @@ apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
   name: postgres-romm
-  annotations:
-    home-ops.io/bootstrap-claim: "2026-12-22"
 spec:
   instances: 3
   priorityClassName: databases-cluster-critical
@@ -80,20 +78,14 @@ spec:
         # it. A fresh base backup must be taken into the new path right after.
         serverName: postgres-romm-backup-v18
 
-  # Step 1 of 2 toward bootstrap.recovery. The live initdb block was filled
-  # in by CNPG's defaulting webhook, so no field manager owns it and Flux
-  # could not remove it when the recovery swap lands (the webhook allows one
-  # bootstrap method). Spelling it out with the live values, plus the
-  # bootstrap-claim annotation (Flux skips an apply when only managedFields
-  # would change), makes kustomize-controller own it. No-op for the
-  # database; step 2 replaces both.
+  # Self-restore (gated): with no PGData, CNPG bootstraps from the newest
+  # backup in `source` instead of running initdb. The archive check then
+  # stops it before it writes into that same serverName, so after a disaster
+  # a human bumps plugins[0].parameters.serverName (docs/src/cnpg_restore.md).
+  # No-op on a running cluster.
   bootstrap:
-    initdb:
-      database: app
-      owner: app
-      encoding: UTF8
-      localeCType: C
-      localeCollate: C
+    recovery:
+      source: source
 
   externalClusters:
     # Repointed to the PG18 archive (-v18) after its first base backup landed.

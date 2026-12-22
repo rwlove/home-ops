@@ -164,15 +164,15 @@ done
 
 **Pre-armed** — `bootstrap.recovery` is un-commented. No-op while the cluster exists; ready to recover on next bootstrap:
 
-- `atuin`, `home-assistant`, `immich`, `khoj`, `lldap`, `monica`, `paperless`
+- `atuin`, `home-assistant`, `immich`, `khoj`, `lldap`, `monica`, `nametag`, `paperless`, `reactive-resume`, `romm`
 
 **Commented** — block exists in the file but is commented out. Uncomment before the relevant Flux Kustomization runs on rebuild:
 
-- `ghostfolio`, `lubelogger`, `medikeep`, `netbox`, `nocodb`, `pump`, `reactive-resume`, `romm`, the media-pull-stack apps
+- `ghostfolio`, `lubelogger`, `medikeep`, `netbox`, `nocodb`, `pump`, the media-pull-stack apps
 
 **No recovery block at all** — these clusters have never been wired for Barman recovery. **Add a `bootstrap.recovery` block (and confirm an `ObjectStore` + `ScheduledBackup` exist) before any rebuild that needs them to survive:**
 
-- `authelia`, `kagent-substrate`, `langgraph-memory`, `nametag`, `videodupfinder`, `vikunja`, `wardrowbe`, `windmill`
+- `authelia`, `kagent-substrate`, `langgraph-memory`, `videodupfinder`, `vikunja`, `wardrowbe`, `windmill`
 
 Every cluster is being moved to pre-armed in batches of about five. The
 recovery block is permanent, not something to add for a rebuild and remove

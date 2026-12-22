@@ -150,33 +150,21 @@ first-creation on the way back up.
 
 ### State of the bootstrap blocks
 
-CNPG clusters fall into three groups today. Verify with:
+All CNPG clusters are pre-armed: each `cluster.yaml` carries a live
+`bootstrap.recovery` block. It is a no-op while the cluster exists and
+restores from Garage on the next bootstrap. Verify with:
 
 ```sh
 for f in kubernetes/apps/databases/cloudnative-pg/config/*/cluster.yaml; do
   name=$(basename "$(dirname "$f")")
-  if   grep -qE '^[^#]*recovery:' "$f"; then echo "PRE-ARMED:  $name"
-  elif grep -qE '^\s*#\s*recovery:' "$f"; then echo "COMMENTED:  $name"
-  else                                       echo "NO_RECOVERY:$name"
-  fi
+  yq -e '.spec.bootstrap.recovery' "$f" >/dev/null 2>&1 \
+    && echo "PRE-ARMED:   $name" || echo "NOT ARMED:   $name"
 done
 ```
 
-**Pre-armed** — `bootstrap.recovery` is un-commented. No-op while the cluster exists; ready to recover on next bootstrap:
-
-- `adventurelog`, `atuin`, `home-assistant`, `immich`, `kagent-substrate`, `khoj`, `langgraph-memory`, `lldap`, `monica`, `nametag`, `paperless`, `pump`, `reactive-resume`, `romm`, `vikunja`, `wardrowbe`, `windmill`
-
-**Commented** — block exists in the file but is commented out. Uncomment before the relevant Flux Kustomization runs on rebuild:
-
-- `ghostfolio`, `lubelogger`, `medikeep`, `netbox`, `nocodb`, the media-pull-stack apps
-
-**No recovery block at all** — these clusters have never been wired for Barman recovery. **Add a `bootstrap.recovery` block (and confirm an `ObjectStore` + `ScheduledBackup` exist) before any rebuild that needs them to survive:**
-
-- `authelia`, `videodupfinder`
-
-Every cluster is being moved to pre-armed; the rest are mid-swap. The
-recovery block is permanent, not something to add for a rebuild and remove
-afterwards. For a cluster still in the commented or no-recovery set, add:
+The recovery block is permanent, not something to add for a rebuild and
+remove afterwards. A new cluster starts on `initdb`, since there is nothing
+to restore yet. Once its first base backup has landed, switch it to:
 
 ```yaml
 bootstrap:
@@ -215,9 +203,6 @@ Check either step first with `kubectl apply --dry-run=server
 --server-side --field-manager=kustomize-controller` on the rendered
 Cluster. A dry-run under any other field manager reports the same error
 even when Flux's apply would succeed.
-
-Commit and push so Flux sees it. (For a planned rebuild you can do
-this in advance on a branch and merge right before destroy.)
 
 ### Per-cluster recovery (gated: one manual step)
 

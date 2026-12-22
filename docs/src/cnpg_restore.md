@@ -48,13 +48,11 @@ specific timestamp without losing the cluster.
    # find the latest WAL timestamp before the bad event
    ```
 
-2. **Pre-armed** clusters (see `cluster_rebuild.md` → *State of the
-   bootstrap blocks* for the current arming lists) already ship a
-   `bootstrap.recovery` stanza (`source: source`, with an
-   `externalClusters[name: source]` entry —
-   `barmanObjectName: garage-<app>`, `serverName: postgres-<app>-backup-v18`).
-   For a commented / no-recovery cluster you first add/uncomment that
-   block. Then, for PITR, add a `recoveryTarget` to it in
+2. Every cluster ships a `bootstrap.recovery` stanza (see
+   `cluster_rebuild.md` → *State of the bootstrap blocks*), with
+   `source` naming its `externalClusters` entry
+   (`barmanObjectName: garage-<app>`, `serverName: postgres-<app>-backup-v18`).
+   For PITR, add a `recoveryTarget` to it in
    `kubernetes/apps/databases/cloudnative-pg/config/<app>/cluster.yaml`:
 
    ```yaml
@@ -110,12 +108,10 @@ the cluster from scratch from the latest base backup + WALs to
 "now".
 
 Same as Scenario A but with `recoveryTarget` set to `latest`
-(omitting `targetTime`). For a **pre-armed** cluster (Scenario A
-step 2) the `bootstrap.recovery` stanza is already in place, so
-CNPG bootstraps from the ObjectStore on its own once the PGData PVC
-is gone — just reconcile. For a commented / no-recovery cluster,
-add the recovery + `externalClusters` block first (Scenario A
-step 2), or it will bootstrap empty via `initdb` and lose the data.
+(omitting `targetTime`). The `bootstrap.recovery` stanza is already
+in place on every cluster, so CNPG bootstraps from the ObjectStore on
+its own once the PGData PVC is gone. Reconcile, then open the archive
+gate (step 2 below).
 
 Concretely:
 

@@ -57,8 +57,14 @@ spec:
   superuserSecret:
     name: cloudnative-pg
 
+  # Self-restore (gated): with no PGData, CNPG bootstraps from the newest backup
+  # in `postgres-wardrowbe-backup` instead of running initdb. The archive check
+  # then stops it before it writes into that same serverName, so after a
+  # disaster a human bumps plugins[0].parameters.serverName
+  # (docs/src/cnpg_restore.md). No-op on a running cluster.
   bootstrap:
-    initdb:
+    recovery:
+      source: postgres-wardrowbe-backup
       database: wardrowbe
       owner: wardrowbe
 

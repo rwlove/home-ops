@@ -60,15 +60,19 @@ spec:
   superuserSecret:
     name: cloudnative-pg
 
+  # Self-restore (gated): with no PGData, CNPG bootstraps from the newest backup
+  # in `postgres-adventurelog-backup` instead of running initdb. The archive
+  # check then stops it before it writes into that same serverName, so after a
+  # disaster a human bumps plugins[0].parameters.serverName
+  # (docs/src/cnpg_restore.md). No-op on a running cluster.
+  # A restore brings back the postgis extension; an empty
+  # rebuild (no usable backup) needs initdb with postInitApplicationSQL
+  # creating it again.
   bootstrap:
-    initdb:
+    recovery:
+      source: postgres-adventurelog-backup
       database: adventurelog
       owner: adventurelog
-      # The app's migrations need PostGIS in the application DB, but the
-      # non-superuser owner can't CREATE EXTENSION. Create it here as the
-      # bootstrap superuser against the application database.
-      postInitApplicationSQL:
-        - CREATE EXTENSION IF NOT EXISTS postgis;
 
   # CNPG generates the `postgres-adventurelog-app` Secret (username/password/
   # host/dbname) in this namespace. The AdventureLog HelmRelease consumes it

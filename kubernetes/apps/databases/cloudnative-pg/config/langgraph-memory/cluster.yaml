@@ -75,13 +75,19 @@ spec:
   superuserSecret:
     name: cloudnative-pg
 
+  # Self-restore (gated): with no PGData, CNPG bootstraps from the newest backup
+  # in `postgres-langgraph-memory-backup` instead of running initdb. The archive
+  # check then stops it before it writes into that same serverName, so after a
+  # disaster a human bumps plugins[0].parameters.serverName
+  # (docs/src/cnpg_restore.md). No-op on a running cluster.
+  # A restore brings back the vector, vchord extensions; an empty
+  # rebuild (no usable backup) needs initdb with postInitApplicationSQL
+  # creating them again.
   bootstrap:
-    initdb:
+    recovery:
+      source: postgres-langgraph-memory-backup
       database: langgraph_memory
       owner: langgraph
-      postInitApplicationSQL:
-        - "CREATE EXTENSION IF NOT EXISTS vector;"
-        - "CREATE EXTENSION IF NOT EXISTS vchord;"
 
   # CNPG generates `postgres-langgraph-memory-app` in this namespace.
   # Two consumers need it cross-namespace via emberstack reflector:

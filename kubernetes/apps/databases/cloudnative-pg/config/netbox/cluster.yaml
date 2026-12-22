@@ -4,6 +4,8 @@ apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
   name: postgres-netbox
+  annotations:
+    home-ops.io/bootstrap-claim: "2026-12-22"
 spec:
   instances: 3
   priorityClassName: databases-cluster-critical
@@ -82,6 +84,21 @@ spec:
   #     recoveryTarget:
   #      # Time base target for the recovery
   #      targetTime: "2025-12-01 00:00:00.00000+00"
+  # Step 1 of 2 toward bootstrap.recovery. The live initdb block was filled
+  # in by CNPG's defaulting webhook, so no field manager owns it and Flux
+  # could not remove it when the recovery swap lands (the webhook allows one
+  # bootstrap method). Spelling it out with the live values, plus the
+  # bootstrap-claim annotation (Flux skips an apply when only managedFields
+  # would change), makes kustomize-controller own it. No-op for the
+  # database; step 2 replaces both.
+  bootstrap:
+    initdb:
+      database: app
+      owner: app
+      encoding: UTF8
+      localeCType: C
+      localeCollate: C
+
   externalClusters:
     - name: postgres-netbox-backup
       plugin:

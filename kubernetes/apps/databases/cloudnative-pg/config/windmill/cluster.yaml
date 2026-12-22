@@ -57,33 +57,45 @@ spec:
   superuserSecret:
     name: cloudnative-pg
 
+  # Self-restore (gated): with no PGData, CNPG bootstraps from the newest backup
+  # in `postgres-windmill-backup` instead of running initdb. The archive check
+  # then stops it before it writes into that same serverName, so after a
+  # disaster a human bumps plugins[0].parameters.serverName
+  # (docs/src/cnpg_restore.md). No-op on a running cluster.
+  # An empty rebuild (no usable backup) needs initdb back, with the roles
+  # and grants Windmill expects. The old block, for that case:
+  # bootstrap:
+  #   initdb:
+  #     database: windmill
+  #     owner: windmill
+  #     # Windmill's migration 20221211192539 grants USAGE on the schema to
+  #     # windmill_admin + windmill_user (NOLOGIN roles it expects to exist).
+  #     # Without these, migrations fail mid-run and the app crash-loops.
+  #     #
+  #     # The DEFAULT PRIVILEGES + GRANT ALL block is needed because the
+  #     # Windmill app `SET LOCAL ROLE windmill_admin`s before INSERT/UPDATE
+  #     # operations on the public schema. When the app's role becomes
+  #     # windmill_admin, it loses windmill's owner-implicit table perms
+  #     # and falls back to per-role grants — which would be empty without
+  #     # this. Without this block, `POST /scripts/create` fails with
+  #     # `permission denied for table script`.
+  #     postInitApplicationSQL:
+  #       - CREATE ROLE windmill_admin WITH NOLOGIN
+  #       - CREATE ROLE windmill_user WITH NOLOGIN
+  #       - GRANT windmill_admin TO windmill
+  #       - GRANT windmill_user TO windmill
+  #       - GRANT ALL ON SCHEMA public TO windmill_admin
+  #       - GRANT ALL ON SCHEMA public TO windmill_user
+  #       # FOR ROLE windmill — Windmill migrations CREATE TABLE while
+  #       # connected as windmill, so default privileges must target that
+  #       # role to auto-grant on every future migration's table.
+  #       - ALTER DEFAULT PRIVILEGES FOR ROLE windmill IN SCHEMA public GRANT ALL ON TABLES TO windmill_admin, windmill_user
+  #       - ALTER DEFAULT PRIVILEGES FOR ROLE windmill IN SCHEMA public GRANT ALL ON SEQUENCES TO windmill_admin, windmill_user
   bootstrap:
-    initdb:
+    recovery:
+      source: postgres-windmill-backup
       database: windmill
       owner: windmill
-      # Windmill's migration 20221211192539 grants USAGE on the schema to
-      # windmill_admin + windmill_user (NOLOGIN roles it expects to exist).
-      # Without these, migrations fail mid-run and the app crash-loops.
-      #
-      # The DEFAULT PRIVILEGES + GRANT ALL block is needed because the
-      # Windmill app `SET LOCAL ROLE windmill_admin`s before INSERT/UPDATE
-      # operations on the public schema. When the app's role becomes
-      # windmill_admin, it loses windmill's owner-implicit table perms
-      # and falls back to per-role grants — which would be empty without
-      # this. Without this block, `POST /scripts/create` fails with
-      # `permission denied for table script`.
-      postInitApplicationSQL:
-        - CREATE ROLE windmill_admin WITH NOLOGIN
-        - CREATE ROLE windmill_user WITH NOLOGIN
-        - GRANT windmill_admin TO windmill
-        - GRANT windmill_user TO windmill
-        - GRANT ALL ON SCHEMA public TO windmill_admin
-        - GRANT ALL ON SCHEMA public TO windmill_user
-        # FOR ROLE windmill — Windmill migrations CREATE TABLE while
-        # connected as windmill, so default privileges must target that
-        # role to auto-grant on every future migration's table.
-        - ALTER DEFAULT PRIVILEGES FOR ROLE windmill IN SCHEMA public GRANT ALL ON TABLES TO windmill_admin, windmill_user
-        - ALTER DEFAULT PRIVILEGES FOR ROLE windmill IN SCHEMA public GRANT ALL ON SEQUENCES TO windmill_admin, windmill_user
 
   # CNPG generates the `postgres-windmill-app` Secret with the connection
   # URI in this namespace. The Windmill HR consumes it cross-namespace

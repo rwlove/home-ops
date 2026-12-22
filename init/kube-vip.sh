@@ -10,7 +10,7 @@ set -euo pipefail
 export VIP=192.168.6.1
 export INTERFACE=enp1s0
 # renovate: datasource=docker depName=ghcr.io/kube-vip/kube-vip
-KUBE_VIP_VERSION="v1.3.2"
+KUBE_VIP_VERSION="v1.3.3"
 
 mkdir -p /etc/kubernetes/manifests/
 

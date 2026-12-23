@@ -18,6 +18,12 @@ allowlisted namespace. A server-side dry-run of one deliberate violation per
 policy is denied. A Flux-applied violation shows up as a failed Kustomization
 apply naming the policy.
 
+Node debug pods (`kubectl debug node/...`, `just k8s node-shell`) are privileged
+and use the host namespaces, so they must run in `kube-system`, which the
+policy excludes. In any other namespace they are denied. A pod-level
+`kubectl debug` with the default profile still works everywhere; `--profile
+sysadmin` works only in the namespaces on the privileged allowlist.
+
 | Policy | Guards | Matches |
 |---|---|---|
 | `restrict-privileged-workloads` | privileged containers, `hostPID`/`hostIPC`, `hostNetwork`, `hostPath` | pod CREATE, `pods/ephemeralcontainers` UPDATE |

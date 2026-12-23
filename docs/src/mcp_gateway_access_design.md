@@ -243,8 +243,9 @@ Rotating the client secret does not help, because tokens already issued stay
 valid. The rotators write their Secret with server-side apply. A client-side
 `kubectl apply` would keep a copy of the token in the
 `last-applied-configuration` annotation, where a metadata-only read leaks it.
-That happened on 2026-12-14 and is why `securitypolicy-laptop.yaml` carries
-a revoked `jti` until 2026-12-21.
+That happened on 2026-12-14. `securitypolicy-laptop.yaml` carried a deny
+rule for the leaked laptop token's `jti` until it expired on 2026-12-21; the
+rule was removed on 2026-12-23.
 
 **Rollout (make before break).** Each step is its own change and is verified
 before the next.

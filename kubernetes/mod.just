@@ -11,8 +11,8 @@ browse-pvc namespace claim:
 
 [doc('Open a shell on a node')]
 node-shell node:
-    kubectl debug node/{{ node }} -n default -it --image='mirror.gcr.io/alpine:latest' --profile sysadmin
-    kubectl delete pod -n default -l app.kubernetes.io/managed-by=kubectl-debug
+    kubectl debug node/{{ node }} -n kube-system -it --image='mirror.gcr.io/alpine:latest' --profile sysadmin
+    kubectl delete pod -n kube-system -l app.kubernetes.io/managed-by=kubectl-debug
 
 [doc('Drop a netshoot pod for ad-hoc network debugging')]
 netshoot:

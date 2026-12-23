@@ -99,7 +99,7 @@ ARGS='--conf /etc/ceph/ceph.conf
       -m "[v2:<mon-ip>:3300,v1:<mon-ip>:6789]"'   # adjust to your mons
 
 # 2. Identify the image_id from the affected node's kernel state:
-kubectl debug node/<node> -it=false --image=busybox:1.36 -- \
+kubectl debug node/<node> -n kube-system -it=false --image=busybox:1.36 -- \
   cat /host/sys/bus/rbd/devices/<N>/image_id
 # → e.g. 0e6ed03d95369c
 

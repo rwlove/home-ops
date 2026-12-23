@@ -5,16 +5,24 @@ guard the changes that would widen the cluster's attack surface. They live in
 `kubernetes/flux/meta/vap-*.yaml`, delivered by `cluster-config` alongside the
 [Pod Security default](pod_security_default.md) policy.
 
-**Status (2026-12-17).** `restrict-cluster-admin-bindings`,
-`restrict-external-gateway-routes` and `restrict-loadbalancer-services` are
-`validationActions: [Deny, Audit]` since 2026-12-17 (#17147): a violating
-request is rejected and recorded in the API server audit log. The flip went in
-after a Warn+Audit soak (2026-12-10 to 12-17, including the 12-16 node drains)
-with zero violations. A server-side dry-run of one deliberate violation per
-policy was denied. A Flux-applied violation shows up as a failed
-Kustomization apply naming the policy. `restrict-privileged-workloads` is still
-`[Warn, Audit]` (nothing rejected; see [Flipping to Deny](#flipping-to-deny)),
-flipped last because it sees the most pod churn.
+**Status (2026-12-23).** All four bindings are `validationActions: [Deny, Audit]`:
+a violating request is rejected and recorded in the API server audit log.
+`restrict-cluster-admin-bindings`, `restrict-external-gateway-routes` and
+`restrict-loadbalancer-services` flipped on 2026-12-17 (#17147), after a
+Warn+Audit soak (2026-12-10 to 12-17, including the 12-16 node drains) with zero
+violations. `restrict-privileged-workloads` flipped last, on 2026-12-23, because
+it sees the most pod churn: its audit trail showed zero violations from 12-12 to
+12-23 (about 7,000 audited pod creates a day, the 12-16 node drains included),
+and every live privileged, host-namespace or `hostPath` pod was already in an
+allowlisted namespace. A server-side dry-run of one deliberate violation per
+policy is denied. A Flux-applied violation shows up as a failed Kustomization
+apply naming the policy.
+
+Node debug pods (`kubectl debug node/...`, `just k8s node-shell`) are privileged
+and use the host namespaces, so they must run in `kube-system`, which the
+policy excludes. In any other namespace they are denied. A pod-level
+`kubectl debug` with the default profile still works everywhere; `--profile
+sysadmin` works only in the namespaces on the privileged allowlist.
 
 | Policy | Guards | Matches |
 |---|---|---|

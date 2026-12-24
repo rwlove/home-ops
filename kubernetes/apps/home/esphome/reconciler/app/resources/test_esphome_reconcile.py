@@ -1,4 +1,4 @@
-"""Tests for esphome_reconcile.failure_excerpt.
+"""Tests for esphome_reconcile.failure_excerpt and exec_pod.
 
 Run from this directory: python3 -m unittest test_esphome_reconcile
 
@@ -83,6 +83,59 @@ class FailureExcerptTest(unittest.TestCase):
     def test_timeout_note_on_stderr_without_marker(self):
         ex = r.failure_excerpt("INFO Compiling\n", "\n[reconciler] exec timed out after 1500s")
         self.assertIn("timed out after 1500s", ex)
+
+
+class _FakeResp:
+    """A closed exec stream with no output: the command never ran."""
+
+    def __init__(self, returncode_exc=None, returncode=None):
+        self._exc = returncode_exc
+        self._rc = returncode
+
+    def is_open(self):
+        return False
+
+    def close(self):
+        pass
+
+    @property
+    def returncode(self):
+        if self._exc:
+            raise self._exc
+        return self._rc
+
+
+class ExecPodTest(unittest.TestCase):
+    def _run(self, resp):
+        saved = (r.stream, r._core)
+        r.stream = lambda *a, **kw: resp
+        r._core = types.SimpleNamespace(connect_get_namespaced_pod_exec=None)
+        try:
+            return r.exec_pod("true")
+        finally:
+            r.stream, r._core = saved
+
+    def test_container_not_running_is_a_failed_exec_not_a_crash(self):
+        # Regression: 2026-12-24 run died with this ValueError after the
+        # compile OOM-killed esphome-0 and the next exec hit the restarting
+        # container.
+        exc = ValueError(
+            "invalid literal for int() with base 10: 'Internal error occurred: "
+            "error executing command in container: container is not created "
+            "or running'")
+        rc, out, err = self._run(_FakeResp(returncode_exc=exc))
+        self.assertEqual(rc, 1)
+        self.assertEqual(out, "")
+        self.assertIn("[reconciler] exec failed", err)
+        self.assertIn("not created or running", err)
+
+    def test_no_sentinel_uses_client_returncode(self):
+        rc, _, _ = self._run(_FakeResp(returncode=7))
+        self.assertEqual(rc, 7)
+
+    def test_no_sentinel_no_returncode_is_failure(self):
+        rc, _, _ = self._run(_FakeResp(returncode=None))
+        self.assertEqual(rc, 1)
 
 
 if __name__ == "__main__":

@@ -156,7 +156,18 @@ def exec_pod(cmd, timeout=60):
                 rc = 1
     sout = "\n".join(l for l in sout.splitlines() if not l.startswith(sentinel))
     if rc is None:
-        rc = resp.returncode if resp.returncode is not None else 1
+        # No sentinel: the command never ran or was killed. The client parses
+        # the exec error channel's message as an exit code, so an exec-level
+        # failure (container not running, e.g. esphome-0 restarting after an
+        # OOM kill mid-compile) raises ValueError instead of returning one.
+        # Treat it as a failed command, not a crash of the whole run.
+        try:
+            rc = resp.returncode
+        except (ValueError, KeyError, IndexError, TypeError) as e:
+            serr += "\n[reconciler] exec failed: %s" % e
+            rc = None
+        if rc is None:
+            rc = 1
     return rc, sout, serr
 
 

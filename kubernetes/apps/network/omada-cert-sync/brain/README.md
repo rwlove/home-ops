@@ -66,8 +66,9 @@ long-lived token Secret `omada-cert-reader-token`) is applied by Flux from
    Check without printing anything secret (expect `200`):
 
    ```bash
+   # header via process substitution: the token never lands on curl's argv
    curl -s -o /dev/null -w '%{http_code}\n' --cacert /etc/omada-cert-sync/ca.crt \
-     -H "Authorization: Bearer $(cat /etc/omada-cert-sync/token)" \
+     -H @<(printf 'Authorization: Bearer %s\n' "$(cat /etc/omada-cert-sync/token)") \
      https://192.168.6.1:6443/api/v1/namespaces/network/secrets/thesteamedcrab-com-tls
    ```
 
@@ -118,16 +119,33 @@ long-lived token Secret `omada-cert-reader-token`) is applied by Flux from
 
 ## Safety properties
 
+Exit codes: **0** ok or no-op, **1** needs attention (the unit shows failed),
+**2** the controller may be down.
+
 - **Never restarts Omada without a valid new cert.** Any failure — cluster
   unreachable, token expired, malformed or mismatched cert/key, a cert that
   doesn't cover both hostnames or has < 7 days left, the `/cert` mount
-  missing from the unit — logs and exits 0, leaving the current cert in place.
-- **Automatic rollback.** If the restarted controller doesn't serve the new
-  cert on both targets within 300s, the previous pair is put back and Omada
-  restarted once more; the unit exits 1. On the very first install there is
-  no previous pair, so the pre-change `eap.keystore` is restored instead and
-  `/opt/omada/cert` emptied (the image only touches the keystore when
-  `/cert` holds a pair).
+  missing from the unit — logs and leaves the current cert in place. That's
+  exit 0, **unless the installed cert is within 14 days of expiry**: then
+  doing nothing is the failure, and the unit exits 1.
+- **Automatic, verified rollback.** If the restarted controller doesn't serve
+  the new cert on both targets within 300 s (wall clock), the previous pair is
+  put back, Omada is restarted, and the script waits for the previous cert to
+  be served again (exit 1). If that also fails it logs `CRITICAL` and exits 2.
+  On the very first install there is no previous pair, so the pre-change
+  `eap.keystore` is restored instead and `/opt/omada/cert` emptied (the image
+  only touches the keystore when `/cert` holds a pair). A non-zero
+  `systemctl restart` still goes through verify and rollback, and
+  `reset-failed` runs first, so a start-limit hit can't strand it.
+- **No retry loop.** A failed install writes
+  `/var/lib/omada-cert-sync/failed.<fingerprint>`. Later runs for the same
+  cert exit 1 without restarting Omada, until you fix the cause and remove the
+  marker. A newer cert from cert-manager isn't blocked.
+- **Guest portal check.** After a successful restart the script also checks
+  that the HTTP portal `10.10.30.1:8089` accepts connections (past restarts
+  have reset Access Config), and exits 1 with a warning if not.
+- **One run at a time** (`flock` on `/run/omada-cert-sync.lock`).
+- **Token never on a command line** (curl reads the header from a 0600 file).
 - **Snapshots.** The previous state is kept in
   `/var/lib/omada-cert-sync/omada-cert-prev.*` (0700; the newest 3 are kept,
   older ones are deleted because they hold private keys).
@@ -135,11 +153,19 @@ long-lived token Secret `omada-cert-reader-token`) is applied by Flux from
   (`thesteamedcrab-com-tls`) in `network` — nothing else.
 - **Trade-off, accepted 2026-05:** the wildcard's private key sits on brain.
 
+## Monitoring
+
+Brain's node-exporter doesn't export systemd unit state, so a failed unit
+shows up only in `systemctl --failed` and the journal. The cluster-side
+backstop is the blackbox probe + `OmadaCertExpiringSoon` /
+`OmadaCertProbeFailing` alerts (home-ops `observability/exporters/blackbox-exporter`).
+
 ## Manual rollback
 
 ```bash
 systemctl disable --now omada-cert-sync.timer
 ls -td /var/lib/omada-cert-sync/omada-cert-prev.* | head -1   # newest snapshot
+ls /var/lib/omada-cert-sync/failed.* 2>/dev/null              # failure markers (rm after fixing)
 # either restore its tls.crt/tls.key into /opt/omada/cert, or go back to the
 # TP-Link self-signed cert: empty /opt/omada/cert and restore its eap.keystore
 # (from the first-install snapshot) to /opt/omada/data/keystore/, then:

@@ -41,6 +41,22 @@
 # existing allows. Rollback: revert the PR that added this file (or delete the
 # CNP); Flux removes it and the baseline allow takes effect again.
 # See docs/src/mcp_gateway_access_design.md (Decision 1b, Stage 1).
+#
+# Stage 4 gate 2 (specs 3 and 4 below): close the host / remote-node path.
+# The baseline `allow-host-probes` admits the `host` and `remote-node` entities
+# on every port, so a process on a node (or LAN traffic a node forwards to the
+# gateway LoadBalancer Service) could reach the gateway's :8080 and the broker's
+# :50051 without the edge, and send any X-Mcp-Consumer value. Deny wins over the
+# baseline allow, so these two specs shut that path without editing it.
+# - Gateway pods: deny :8080 only. Their kubelet probes use :15021 and the edge
+#   envoys (ns `network`) arrive as pod identities, so neither is affected.
+# - Broker: deny :50051 only. :8080 stays open because its readiness probe is
+#   GET /readyz on :8080 from the node (entity `host`); denying it would take the
+#   broker NotReady. A tool call never reaches a backend without passing the
+#   gateway, so leaving the broker's :8080 open does not weaken the policy.
+# Cilium runs bpf-lb-mode=dsr, so a LAN client of the LB IP keeps its own
+# (world) identity rather than arriving as remote-node; this deny therefore
+# targets node-originated traffic. Rollback: revert the PR.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -80,3 +96,30 @@ specs:
                 values:
                   - mcp-gateway
                   - mcp-gateway-controller
+  # Broker: deny the node and the other nodes on the ext_proc gRPC port. :8080
+  # stays open for the kubelet readiness probe (see header).
+  - endpointSelector:
+      matchLabels:
+        app.kubernetes.io/name: mcp-gateway
+    ingressDeny:
+      - fromEntities:
+          - host
+          - remote-node
+        toPorts:
+          - ports:
+              - port: "50051"
+                protocol: TCP
+  # Istio gateway pods: deny the node and the other nodes on :8080. Probes use
+  # :15021, which is not listed here.
+  - endpointSelector:
+      matchLabels:
+        gateway.networking.k8s.io/gateway-name: mcp-gateway
+        gateway.istio.io/managed: istio.io-gateway-controller
+    ingressDeny:
+      - fromEntities:
+          - host
+          - remote-node
+        toPorts:
+          - ports:
+              - port: "8080"
+                protocol: TCP

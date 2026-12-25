@@ -536,7 +536,8 @@ counter.
   port, so a process on a node could reach the gateway directly and send any
   consumer value. The gateway Service is also a `LoadBalancer`
   (`externalTrafficPolicy: Cluster`); LAN traffic to that IP that a node
-  SNATs arrives as remote-node too. Stage 4 gate 2 closes this.
+  SNATs arrives as remote-node too. Stage 4 gate 2 closes this (drafted
+  2026-12-23; takes effect when `cnp-ingress-deny.yaml` specs 3 and 4 merge).
 - **Requests the router does not parse.** A non-JSON or empty body reaches
   the broker with no `x-mcp-*` headers and is not matched. The broker never
   forwards a tool call itself, so this cannot reach a backend. Batch arrays
@@ -677,7 +678,7 @@ Stage 4 does not start until all of these gates hold:
 
 1. **Clean soak.** At least 7 days with no unexplained row in the daily
    query, and Check E green throughout.
-2. **Host and remote-node path closed.** Owners: network-operator and
+2. **Host and remote-node path closed.** *Status: drafted 2026-12-23 in `cnp-ingress-deny.yaml` (specs 3 and 4), merge pending.* Owners: network-operator and
    cypher, in their own PR (not part of stage 3). Add a third spec to
    `mcp-gateway/app/cnp-ingress-deny.yaml` on the Istio gateway pod selector
    (`gateway.networking.k8s.io/gateway-name: mcp-gateway`,

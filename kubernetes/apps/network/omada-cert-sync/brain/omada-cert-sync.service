@@ -1,5 +1,5 @@
 [Unit]
-Description=Sync cluster LE wildcard cert into Omada controller keystore
+Description=Sync cluster LE wildcard cert into the Omada controller (/opt/omada/cert)
 Documentation=https://github.com/rwlove/home-ops/tree/main/kubernetes/apps/network/omada-cert-sync
 After=network-online.target
 Wants=network-online.target
@@ -7,8 +7,11 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/omada-cert-sync.sh
-# Hardening: the script needs root (keystore + tpeap), but lock down the rest.
+# Hardening: the script needs root (/opt/omada + systemctl restart omada), but lock down the rest.
 ProtectSystem=full
 ProtectHome=true
 NoNewPrivileges=true
 PrivateTmp=true
+# Previous-cert snapshots (hold private keys). /root is hidden by ProtectHome.
+StateDirectory=omada-cert-sync
+StateDirectoryMode=0700

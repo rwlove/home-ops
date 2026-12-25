@@ -19,13 +19,14 @@ Every CNPG cluster in this repo writes to a paired Barman
 ObjectStore (`barmancloud.cnpg.io/ObjectStore`, named
 `garage-<app>`) whose `destinationPath` is the Garage bucket
 `s3://postgres-<app>-backup/`. Barman writes under a server
-directory matching `serverName` (also `postgres-<app>-backup`), so
-the objects live at:
+directory matching `serverName` (`postgres-<app>-backup-v18`, the PG18
+generation; older pre-PG18 generations are retired and not restore targets), so the
+objects live at:
 
-- `s3://postgres-<app>-backup/postgres-<app>-backup/base/<backup-id>/`
+- `s3://postgres-<app>-backup/postgres-<app>-backup-v18/base/<backup-id>/`
   — full base backups (weekly `ScheduledBackup`; the first is seeded
   by hand at onboarding — there is no `immediate` backup)
-- `s3://postgres-<app>-backup/postgres-<app>-backup/wals/` — WAL
+- `s3://postgres-<app>-backup/postgres-<app>-backup-v18/wals/` — WAL
   archive (continuous)
 
 Lose Garage and you lose the recovery target. See
@@ -68,7 +69,7 @@ specific timestamp without losing the cluster.
            name: barman-cloud.cloudnative-pg.io
            parameters:
              barmanObjectName: garage-<app>
-             serverName: postgres-<app>-backup
+             serverName: postgres-<app>-backup-v18
    ```
 
    On a pre-armed cluster the `externalClusters` block is already present

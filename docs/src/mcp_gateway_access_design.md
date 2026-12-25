@@ -532,12 +532,21 @@ counter.
 
 - **Header trust.** `x-mcp-consumer` is trusted because only the edge Envoy
   should reach the Istio gateway's port 8080. The `allow-host-probes`
-  baseline policy also admits the host and remote-node identities on every
-  port, so a process on a node could reach the gateway directly and send any
-  consumer value. The gateway Service is also a `LoadBalancer`
-  (`externalTrafficPolicy: Cluster`); LAN traffic to that IP that a node
-  SNATs arrives as remote-node too. Stage 4 gate 2 closes this (drafted
-  2026-12-23; takes effect when `cnp-ingress-deny.yaml` specs 3 and 4 merge).
+  baseline policy admits the host and remote-node identities on every port,
+  which let a process on a node reach the gateway directly and send any
+  consumer value. Stage 4 gate 2 closed that (#17583, merged 2026-12-25):
+  `cnp-ingress-deny.yaml` specs 3 and 4 deny `host` and `remote-node` to the
+  gateway's 8080 and the broker's 50051. LAN clients of the gateway's
+  `LoadBalancer` IP are not a path: Cilium runs `bpf-lb-mode: dsr` with
+  native routing, so they keep their `world` identity, which default-deny
+  already drops. What remains:
+  - The broker's 8080 stays open to nodes (its readiness probe). In upstream
+    v1.2.0 the broker does not forward tool calls, so a node there can list
+    the tool catalog (fail-open on an unknown virtual server) and read
+    `/status`, but cannot call a tool.
+  - The baseline `allow-monitoring-scrape` admits Prometheus on every port,
+    including the gateway's 8080. Forging a call that way needs a
+    compromised Prometheus.
 - **Requests the router does not parse.** A non-JSON or empty body reaches
   the broker with no `x-mcp-*` headers and is not matched. The broker never
   forwards a tool call itself, so this cannot reach a backend. Batch arrays
@@ -589,9 +598,9 @@ denied now, enforced, instead of waiting for the whole policy to flip.
   from `config_dump` on 2026-12-20. Istio renders enforced and dry-run DENY
   policies into the same RBAC filter, as `rules` and `shadow_rules`, so
   adding this leaves the shadow rules unchanged.
-- **Gate 2 doesn't block it.** The open host/remote-node path lets a node
-  forge `x-mcp-consumer`. It can't help a caller bypass this rule, because
-  the rule ignores the consumer. The router-set headers are overwritten for
+- **Gate 2 doesn't block it.** Before gate 2 closed it, the host/remote-node
+  path let a node forge `x-mcp-consumer`. That couldn't help a caller bypass
+  this rule, because the rule ignores the consumer. The router-set headers are overwritten for
   every caller.
 
 How it was proven before merge (2026-12-20):
@@ -678,8 +687,8 @@ Stage 4 does not start until all of these gates hold:
 
 1. **Clean soak.** At least 7 days with no unexplained row in the daily
    query, and Check E green throughout.
-2. **Host and remote-node path closed.** *Status: drafted 2026-12-23 in `cnp-ingress-deny.yaml` (specs 3 and 4), merge pending.* Owners: network-operator and
-   cypher, in their own PR (not part of stage 3). Add a third spec to
+2. **Host and remote-node path closed.** *Status: done. #17583 merged 2026-12-25 (`cnp-ingress-deny.yaml` specs 3 and 4). Verified live the same day: SYNs from `host`, `remote-node` and `kube-apiserver` (control-plane, which also carries `remote-node`) sources to the gateway's 8080 and the broker's 50051 were "Policy denied by denylist", the broker's `/readyz` still answered 200, and no probe drops.* Owners: network-operator and
+   cypher, in their own PR (not part of stage 3). Add a spec to
    `mcp-gateway/app/cnp-ingress-deny.yaml` on the Istio gateway pod selector
    (`gateway.networking.k8s.io/gateway-name: mcp-gateway`,
    `gateway.istio.io/managed: istio.io-gateway-controller`) with
@@ -835,8 +844,8 @@ both `mcp-gateway:8080` and `mcp-gateway-istio:8080` returned HTTP 200
 `X-Mcp-Virtualserver` (full catalog) and does not filter `tools/call`, that
 path skips the edge JWT and the edge header allowlist entirely.
 
-`mcp-gateway-ingress-deny` (a single CNP with two `ingressDeny` specs) removes
-it. Cilium deny beats allow, so it overrides the baseline without editing it:
+`mcp-gateway-ingress-deny` (a single CNP; its first two `ingressDeny` specs)
+removes it. Cilium deny beats allow, so it overrides the baseline without editing it:
 
 | Target | Only mcp-system source still admitted | Everything else in `mcp-system` |
 |---|---|---|
@@ -848,10 +857,12 @@ blocked the controller's poll of the broker's `:9090` every few minutes, which
 the 9-minute Hubble sample taken before merge had missed. Sample at least an
 hour of flows before tightening this policy again.
 
-Other sources are untouched because the deny matches only mcp-system
-endpoints: the edge Envoy proxies (ns `network`), Prometheus
-(`observability`) and kubelet probes (entity `host`) keep using their
-existing allow rules. Rollback is a revert of the PR; Flux removes the CNP.
+Other namespaces are untouched because these two specs match only
+mcp-system endpoints: the edge Envoy proxies (ns `network`) and Prometheus
+(`observability`) keep using their existing allow rules. Specs 3 and 4 (stage
+4 gate 2) add a `host`/`remote-node` deny on the gateway's 8080 and the
+broker's 50051 only; kubelet probes use the gateway's 15021 and the broker's
+8080, so they are unaffected. Rollback is a revert of the PR; Flux removes the CNP.
 
 This is pure authentication: it proves *who* is calling, not *what* they may
 call. No Authorino, no wasm-shim, no dedicated gateway. It removes the

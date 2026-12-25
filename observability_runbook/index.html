@@ -4361,6 +4361,16 @@ alerted on any certificate's expiry:</p>
 <td>a TLS probe has had no successful handshake for an hour, or reports nothing</td>
 <td>warning</td>
 </tr>
+<tr>
+<td><code>OmadaCertExpiringSoon</code></td>
+<td>the cert the Omada controller on brain serves (admin UI or guest portal) is under 14 days, so <code>omada-cert-sync</code> on brain has stopped copying renewals</td>
+<td>warning</td>
+</tr>
+<tr>
+<td><code>OmadaCertProbeFailing</code></td>
+<td>the Omada TLS probe has had no successful handshake for an hour, or reports nothing</td>
+<td>warning</td>
+</tr>
 </tbody>
 </table>
 <p>The gateway's served-cert warning is 14 days, not 30, because cert-manager
@@ -4386,6 +4396,16 @@ is the early warning for a failed renewal.</p>
   it (check Hubble drops from <code>blackbox-exporter</code>). The apiserver targets are
   a static list kept equal to kube-prometheus-stack's
   <code>kubeApiServer.endpoints</code>; update both when a control plane changes.</li>
+<li><strong><code>OmadaCertExpiringSoon</code>:</strong> Omada runs on brain, off-cluster, and gets its
+  cert from the <code>omada-cert-sync</code> systemd timer, which is not Flux-managed.
+  On brain, <code>systemctl status omada-cert-sync.timer omada-cert-sync.service</code>
+  and <code>journalctl -u omada-cert-sync.service</code>; then confirm cert-manager
+  renewed the wildcard. The probe (<code>tls-omada</code>) runs every 30m on purpose:
+  Omada's <code>:8043</code> connector leaks a socket per connection. It skips chain
+  verification so it reads the expiry both before and after the switch from
+  Omada's self-signed cert, which means a served-but-untrusted cert is not
+  caught. <code>OmadaCertProbeFailing</code> covers a down listener; the admin-UI wedge
+  also pages <code>OmadaControllerUnreachable</code>.</li>
 </ul>
 <h2 id="failed-jobs-and-cronjobs">Failed Jobs and CronJobs<a class="headerlink" href="#failed-jobs-and-cronjobs" title="Permanent link">&para;</a></h2>
 <p>The upstream <code>KubeJobFailed</code> (<code>kube_job_failed &gt; 0</code>) has no recency bound: it

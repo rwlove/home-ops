@@ -475,21 +475,9 @@ spec:
                     protocol: TCP
         # NOTE: most cameras live on the SECURITY VLAN and are reached via
         # the multus-attached secondary NIC (frigate-security-static).
-        # Those pulls bypass Cilium entirely.
-        #
-        # birdcam is the exception — it sits on the main LAN at
-        # 192.168.1.31, so its RTSP + HTTP pulls go via eth0 and ARE
-        # governed by Cilium. Explicit toCIDR egress required after the
-        # home-namespace default-deny rollout (PR #11592, 2026-05-18).
+        # Those pulls bypass Cilium entirely. (birdcam joined the SECURITY
+        # VLAN on 2026-12-25, so its old main-LAN toCIDR exception is gone.)
         egress:
-          - toCIDR:
-              - 192.168.1.31/32
-            toPorts:
-              - ports:
-                  - port: "554"
-                    protocol: TCP
-                  - port: "80"
-                    protocol: TCP
           # Frigate+ cloud API. Used for model submission, license verification,
           # and pulling custom-trained models (model_path `plus://<id>` in the
           # Frigate config). Three hostnames in active use:

@@ -821,11 +821,13 @@ What to do:
   On brain, `systemctl status omada-cert-sync.timer omada-cert-sync.service`
   and `journalctl -u omada-cert-sync.service`; then confirm cert-manager
   renewed the wildcard. The probe (`tls-omada`) runs every 30m on purpose:
-  Omada's `:8043` connector leaks a socket per connection. It skips chain
-  verification so it reads the expiry both before and after the switch from
-  Omada's self-signed cert, which means a served-but-untrusted cert is not
-  caught. `OmadaCertProbeFailing` covers a down listener; the admin-UI wedge
-  also pages `OmadaControllerUnreachable`.
+  Omada's `:8043` connector leaks a socket per connection. It verifies the
+  chain and the name (module `tls_omada_verify`, SNI set to the admin-UI name
+  so the guest-portal IP target verifies against the wildcard too), so a
+  served-but-untrusted cert fails the probe. `OmadaCertProbeFailing` covers
+  a down listener, a failed verification, and the probe not reporting at all
+  (after 1h30m to 2h); the admin-UI wedge also pages
+  `OmadaControllerUnreachable`.
 
 ## Failed Jobs and CronJobs
 

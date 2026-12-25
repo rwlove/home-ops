@@ -20,7 +20,7 @@ ObjectStore (`barmancloud.cnpg.io/ObjectStore`, named
 `garage-<app>`) whose `destinationPath` is the Garage bucket
 `s3://postgres-<app>-backup/`. Barman writes under a server
 directory matching `serverName` (`postgres-<app>-backup-v18`, the PG18
-generation; older pre-PG18 generations are retired and not restore targets), so the
+generation; older pre-PG18 generations were pruned on 2026-12-25 and are not restore targets), so the
 objects live at:
 
 - `s3://postgres-<app>-backup/postgres-<app>-backup-v18/base/<backup-id>/`

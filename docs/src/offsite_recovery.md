@@ -161,9 +161,13 @@ spec:
       plugin:
         name: barman-cloud.cloudnative-pg.io
         parameters:
-          serverName: postgres-immich
+          serverName: postgres-immich-backup-v18
           barmanObjectName: garage-immich
 ```
+
+`serverName` must match the directory Barman wrote under the bucket root
+(`postgres-immich-backup-v18`); the pre-PG18 `postgres-immich-backup` and
+`postgres-immich` generations are no longer restore targets.
 
 Or, for a clean new cluster name (recommended — avoids any race with a
 half-existing cluster of the same name):

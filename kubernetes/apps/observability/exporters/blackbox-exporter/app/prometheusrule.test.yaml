@@ -248,9 +248,9 @@ tests:
 
   # ---- Omada cert (Probe tls-omada, 30m cadence) ----
 
-  # Self-signed cert valid to 2028 (what Omada serves before the brain
-  # apply) on the UI, a fresh 85-day wildcard on the portal: nothing fires.
-  - name: omada healthy and self-signed certs fire nothing
+  # Long-lived cert on the UI, a fresh 85-day wildcard on the portal:
+  # nothing fires.
+  - name: omada healthy certs fire nothing
     interval: 30m
     input_series:
       - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-omada", instance="omada.example.test:8043", namespace="observability"}'
@@ -306,6 +306,89 @@ tests:
                 migration (kubernetes/apps/network/omada-cert-sync/brain/README.md). Also check
                 that cert-manager renewed the wildcard: `kubectl -n network describe certificate`.
                 If the sync works but the served cert is old, the controller was not restarted.
+
+  # Samples every 30m, 5m staleness: the instant vector is empty between
+  # scrapes, so plain absent() would be true ~25 of every 30 minutes. The rule
+  # uses absent_over_time[1h], so no pending state ever appears and nothing
+  # fires. Checked at points inside a scrape gap (+10m, +25m) and over the
+  # window where `for: 30m` would have elapsed under absent().
+  - name: omada probe samples every 30m never pend or fire
+    # 1m eval/sample grid so the rule is evaluated inside the scrape gaps.
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="probe/observability/tls-omada", instance="omada.example.test:8043", namespace="observability"}'
+        values: "1 _x29 1 _x29 1 _x29 1 _x29 1 _x29 1 _x29 1 _x29 1 _x29 1 _x29 1 _x29 1"
+      - series: 'probe_success{job="probe/observability/tls-omada", instance="10.10.30.1:8843", namespace="observability"}'
+        values: "1 _x29 1 _x29 1 _x29 1 _x29 1 _x29 1 _x29 1 _x29 1 _x29 1 _x29 1 _x29 1"
+    alert_rule_test:
+      - eval_time: 1h10m
+        alertname: OmadaCertProbeFailing
+        exp_alerts: []
+      - eval_time: 1h25m
+        alertname: OmadaCertProbeFailing
+        exp_alerts: []
+      - eval_time: 2h10m
+        alertname: OmadaCertProbeFailing
+        exp_alerts: []
+      - eval_time: 4h40m
+        alertname: OmadaCertProbeFailing
+        exp_alerts: []
+    # `for:` only fires on a continuous true expr, and a pending alert is not
+    # visible to alert_rule_test, so assert the expr itself is empty inside
+    # the scrape gaps (+10m, +25m after a sample). Plain absent() returns a
+    # series here, which is the pending state seen on 2026-12-25.
+    promql_expr_test:
+      - expr: |-
+          max_over_time(probe_success{job="probe/observability/tls-omada"}[1h]) == 0
+          or absent_over_time(probe_success{job="probe/observability/tls-omada"}[1h])
+        eval_time: 1h10m
+        exp_samples: []
+      - expr: |-
+          max_over_time(probe_success{job="probe/observability/tls-omada"}[1h]) == 0
+          or absent_over_time(probe_success{job="probe/observability/tls-omada"}[1h])
+        eval_time: 2h25m
+        exp_samples: []
+      - expr: absent(probe_success{job="probe/observability/tls-omada"})
+        eval_time: 2h25m
+        exp_samples:
+          - labels: '{job="probe/observability/tls-omada"}'
+            value: 1
+
+  # Series stop entirely (Probe deleted, or Prometheus stops scraping it):
+  # last sample at 2h (index 4), absent_over_time[1h] is true from ~3h, and
+  # `for: 30m` fires it by 3h30m. Not before 3h (still inside the window).
+  - name: omada probe series vanish fires after the window plus for
+    interval: 30m
+    input_series:
+      - series: 'probe_success{job="probe/observability/tls-omada", instance="omada.example.test:8043", namespace="observability"}'
+        values: "1 1 1 1 1"
+      - series: 'probe_success{job="probe/observability/tls-omada", instance="10.10.30.1:8843", namespace="observability"}'
+        values: "1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 2h30m
+        alertname: OmadaCertProbeFailing
+        exp_alerts: []
+      - eval_time: 3h10m
+        alertname: OmadaCertProbeFailing
+        exp_alerts: []
+      - eval_time: 4h
+        alertname: OmadaCertProbeFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: probe/observability/tls-omada
+            exp_annotations:
+              summary: Omada TLS expiry probe tls-omada is failing
+              description: |-
+                probe/observability/tls-omada
+                has had no successful TLS handshake for over an hour (or reports nothing at
+                all), so the cert Omada serves is not being watched. Either the listener is
+                down (check OmadaControllerUnreachable and the :8043 CLOSE-WAIT wedge in
+                lovenet-network-configuration containers/README.md), the name no longer
+                resolves to brain (check brain's bind), or blackbox cannot reach it: look for
+                Hubble POLICY_DENIED drops from blackbox-exporter
+                (blackbox-exporter/app/cnp-allow.yaml). The 10.10.30.1:8843 target also needs
+                brain's guest zone to keep accepting that port from the cluster.
 
   # One blackbox sample goes stale after 5m, but the 2h window keeps the alert
   # across the gaps between 30m scrapes, then clears after a renewal.

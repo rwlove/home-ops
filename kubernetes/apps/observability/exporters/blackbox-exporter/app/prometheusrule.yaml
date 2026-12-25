@@ -128,7 +128,9 @@ spec:
     #     2027-02-10) and the timer runs daily, so under 14 days means the
     #     sync has been failing for at least a week.
     #   - OmadaCertProbeFailing (warning): no successful handshake for an
-    #     hour. A down listener must not read as "nothing is expiring".
+    #     hour. A down listener must not read as "nothing is expiring". The
+    #     probe verifies the chain and name (module tls_omada_verify), so a
+    #     served-but-untrusted or mismatched cert also fails it.
     #     OmadaControllerUnreachable (omada-exporter) pages on the same wedge
     #     within 10m; this one exists because it also covers the guest-portal
     #     listener and says what stops being watched.
@@ -136,10 +138,10 @@ spec:
     # No critical tier: Omada's own TLS expiring breaks the admin UI and the
     # captive portal, not routing, and the warning repeats every 6h.
     #
-    # Until the brain apply lands Omada serves a self-signed cert valid to
-    # 2028, so nothing fires. The probe skips verification (see the
-    # tls_expiry_insecure module), so a cert that is served but untrusted is
-    # not caught here.
+    # Both listeners serve the Let's Encrypt wildcard. If omada-cert-sync
+    # stops landing and the controller falls back to a self-signed cert,
+    # verification fails and the probe fails, so OmadaCertProbeFailing fires
+    # (a self-signed cert valid for years would never trip the expiry alert).
     #
     # Unit tests: prometheusrule.test.yaml.
     - name: tls-omada-cert-expiry
@@ -169,7 +171,13 @@ spec:
         # max_over_time == 0 over 1h: with a 30m probe that is two failed
         # probes in a row. One missed handshake (a controller restart takes
         # 1-2 minutes) never fires; a dead listener does, after 1h30m to 2h.
-        # absent(): the Probe isn't scraped at all.
+        # absent_over_time over the same 1h: the Probe isn't scraped at all
+        # (no sample in an hour), which fires on the same 1h30m to 2h
+        # schedule. Not plain absent(): with a 30m scrape and 5m staleness the
+        # instant vector is empty about 25 of every 30 minutes, so absent()
+        # is true between healthy scrapes and a late scrape would fire it.
+        # Limit: absent_over_time only sees the whole job vanish. One target
+        # disappearing while the other still reports is not caught.
         - alert: OmadaCertProbeFailing
           annotations:
             summary: Omada TLS expiry probe {{ if $labels.instance }}{{ $labels.instance }}{{ else }}tls-omada{{ end }} is failing
@@ -185,7 +193,7 @@ spec:
               brain's guest zone to keep accepting that port from the cluster.
           expr: |-
             max_over_time(probe_success{job="probe/observability/tls-omada"}[1h]) == 0
-            or absent(probe_success{job="probe/observability/tls-omada"})
+            or absent_over_time(probe_success{job="probe/observability/tls-omada"}[1h])
           for: 30m
           labels:
             severity: warning

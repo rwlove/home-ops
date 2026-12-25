@@ -16,10 +16,10 @@
 #
 # Why ingressDeny: Cilium deny always wins over allow, so this overrides the
 # `allow-intra-namespace` baseline without editing it (the baseline is shared
-# platform config owned elsewhere). Cross-namespace and host/remote-node ingress
-# are NOT touched: the `fromEndpoints` below only match mcp-system pods, so the
-# edge Envoy proxies (ns `network`), Prometheus (ns `observability`) and kubelet
-# probes (entity `host`) keep working under their existing allow rules.
+# platform config owned elsewhere). Specs 1 and 2 match only mcp-system pods, so
+# cross-namespace traffic is untouched: the edge Envoy proxies (ns `network`) and
+# Prometheus (ns `observability`) keep working under their existing allow rules.
+# Specs 3 and 4 (Stage 4 gate 2, below) deny host/remote-node on two ports only.
 #
 # Each spec denies every mcp-system pod EXCEPT the legitimate client(s):
 # - broker (app.kubernetes.io/name=mcp-gateway): the Istio gateway pods
@@ -44,10 +44,13 @@
 #
 # Stage 4 gate 2 (specs 3 and 4 below): close the host / remote-node path.
 # The baseline `allow-host-probes` admits the `host` and `remote-node` entities
-# on every port, so a process on a node (or LAN traffic a node forwards to the
-# gateway LoadBalancer Service) could reach the gateway's :8080 and the broker's
-# :50051 without the edge, and send any X-Mcp-Consumer value. Deny wins over the
-# baseline allow, so these two specs shut that path without editing it.
+# on every port, so a process on a node could reach the gateway's :8080 and the
+# broker's :50051 without the edge, and send any X-Mcp-Consumer value. Deny wins
+# over the baseline allow, so these two specs shut that path without editing it.
+# The `remote-node` entity also covers control-plane nodes (identity 7,
+# kube-apiserver + remote-node). Verified live 2026-12-25 (#17583): SYNs from
+# host, remote-node and kube-apiserver sources were "Policy denied by denylist",
+# with no probe drops.
 # - Gateway pods: deny :8080 only. Their kubelet probes use :15021 and the edge
 #   envoys (ns `network`) arrive as pod identities, so neither is affected.
 # - Broker: deny :50051 only. :8080 stays open because its readiness probe is

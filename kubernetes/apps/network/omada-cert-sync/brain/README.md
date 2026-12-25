@@ -141,9 +141,18 @@ Exit codes: **0** ok or no-op, **1** needs attention (the unit shows failed),
   `/var/lib/omada-cert-sync/failed.<fingerprint>`. Later runs for the same
   cert exit 1 without restarting Omada, until you fix the cause and remove the
   marker. A newer cert from cert-manager isn't blocked.
-- **Guest portal check.** After a successful restart the script also checks
-  that the HTTP portal `10.10.30.1:8089` accepts connections (past restarts
-  have reset Access Config), and exits 1 with a warning if not.
+- **Guest portal check (narrow).** After a successful restart the script
+  also checks, for up to ~30 s, that the HTTP portal `10.10.30.1:8089`
+  accepts TCP connections (past restarts have reset Access Config), and
+  exits 1 with a warning if not. It runs only on restart runs, so the next
+  night's no-op clears the failed unit state. It also can't see a Portal URL
+  that flipped to Auto Refresh, because the port still answers. After a
+  renewal, a real-phone portal test is still the only proof.
+- **No first install onto a sick controller.** If nothing is installed yet and
+  `:8043` isn't serving, the run defers (exit 0) rather than install with no
+  baseline to roll back to.
+- **Missing `/opt/omada/cert` is an error** (exit 1): with the drop-in
+  installed, omada won't start without it.
 - **One run at a time** (`flock` on `/run/omada-cert-sync.lock`).
 - **Token never on a command line** (curl reads the header from a 0600 file).
 - **Snapshots.** The previous state is kept in
@@ -157,8 +166,9 @@ Exit codes: **0** ok or no-op, **1** needs attention (the unit shows failed),
 
 Brain's node-exporter doesn't export systemd unit state, so a failed unit
 shows up only in `systemctl --failed` and the journal. The cluster-side
-backstop is the blackbox probe + `OmadaCertExpiringSoon` /
-`OmadaCertProbeFailing` alerts (home-ops `observability/exporters/blackbox-exporter`).
+backstop is a blackbox probe plus `OmadaCertExpiringSoon` /
+`OmadaCertProbeFailing` alerts. They are **pending #17625**: until that
+merges, the journal is the only signal.
 
 ## Manual rollback
 

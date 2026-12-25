@@ -81,7 +81,8 @@ flock -n 9 || { log "another run holds $LOCK; skipping"; exit 0; }
 # --- preconditions ----------------------------------------------------
 [[ -r "$TOKEN_FILE" ]] || bail_clean "token file $TOKEN_FILE missing/unreadable"
 [[ -r "$CA_FILE"    ]] || bail_clean "CA file $CA_FILE missing/unreadable"
-[[ -d "$CERT_DIR"   ]] || bail_clean "$CERT_DIR missing (install -d -m 0700 $CERT_DIR)"
+# With the drop-in installed, a missing bind source stops omada from starting.
+[[ -d "$CERT_DIR"   ]] || { log "ERROR: $CERT_DIR missing (install -d -m 0700 $CERT_DIR)"; exit 1; }
 # The generated unit must carry the /cert mount, or the pair is never read.
 # Capture first: `systemctl cat | grep -q` SIGPIPEs under pipefail.
 unit="$(systemctl cat "$SERVICE" 2>/dev/null)" || bail_clean "cannot read $SERVICE"
@@ -135,12 +136,18 @@ if [[ -e "$marker" ]]; then
   exit 1
 fi
 
+reload_only=0
 if [[ "$new_fp" == "$cur_fp" ]]; then
   # Installed already. Only act if the controller is up but serving
   # something else (a previous restart never took). If it is down or
   # starting, leave it to Restart=always / the connector healthcheck.
   [[ -z "$srv_fp" || "$srv_fp" == "$new_fp" ]] && bail_clean "cert unchanged (${new_fp}); no action"
   log "cert installed but ${TARGETS[0]} serves ${srv_fp}; restarting to load it"
+  reload_only=1
+elif [[ -z "$cur_fp" && -z "$srv_fp" ]]; then
+  # First install onto a controller we haven't seen healthy: no baseline
+  # to verify a rollback against. Wait for a run where it is serving.
+  bail_clean "first install deferred: ${TARGETS[0]} not serving (controller down or wedged)"
 else
   log "cert changed (old=${cur_fp:-none} new=${new_fp}); installing"
 fi
@@ -183,8 +190,13 @@ restart_omada() { # never aborts the script: a failed restart still gets verifie
   systemctl restart "$SERVICE" 9>&- || log "systemctl restart $SERVICE rc=$?; verifying anyway"
 }
 
-portal_http_up() {
-  timeout 5 bash -c "exec 3<>/dev/tcp/${PORTAL_HTTP%:*}/${PORTAL_HTTP##*:}" 2>/dev/null
+portal_http_up() { # TCP connect only, retried ~30s; catches a lost/moved portal port, not a wrong Portal URL
+  local i
+  for i in 1 2 3 4 5 6; do
+    timeout 5 bash -c "exec 3<>/dev/tcp/${PORTAL_HTTP%:*}/${PORTAL_HTTP##*:}" 2>/dev/null && return 0
+    (( i < 6 )) && sleep 5
+  done
+  return 1
 }
 
 # --- install + restart -------------------------------------------------
@@ -202,8 +214,14 @@ if wait_for_fp "$new_fp"; then
 fi
 
 # --- roll back ---------------------------------------------------------
-log "FAIL: ${TARGETS[*]} not serving ${new_fp} after ${WAIT_SECS}s; rolling back"
 : > "$marker"
+if (( reload_only )); then
+  # Nothing to roll back to: the pair on disk was already this cert. The
+  # controller is likely up serving something else (e.g. a UI-uploaded cert).
+  log "ERROR: ${TARGETS[*]} still not serving installed cert ${new_fp} after restart; not rolling back (marker ${marker})"
+  exit 1
+fi
+log "FAIL: ${TARGETS[*]} not serving ${new_fp} after ${WAIT_SECS}s; rolling back"
 if [[ -f "$prev/tls.crt" && -f "$prev/tls.key" ]]; then
   install_pair "$prev/tls.crt" "$prev/tls.key"
   want="$(fp < "$prev/tls.crt")"
@@ -213,7 +231,8 @@ else
   # holds a pair). Expect whatever was served before the change.
   rm -f -- "$CERT_DIR/tls.crt" "$CERT_DIR/tls.key"
   if [[ -f "$prev/eap.keystore" ]]; then cp -p "$prev/eap.keystore" "$KEYSTORE"; fi
-  want="$srv_fp"
+  # The image never rewrites eap.cer, so it still holds the TP-Link cert.
+  want="${srv_fp:-$(fp < "${KEYSTORE%/*}/eap.cer" 2>/dev/null || true)}"
 fi
 restart_omada
 

@@ -70,8 +70,8 @@ marker (`Failed config`, `ERROR`, `error:`), up to 30 lines, because ESPHome
 prints the message above the YAML it quotes; with no marker it falls back to
 the last 8 lines. Before 2026-11-23 a compile failure stopped the run, and
 because candidates were sorted by name, one voice satellite timing out every
-night held up every device behind it. `MAX_PER_RUN` (default 3)
-caps each run; the rest defer to subsequent runs. A core image bump marks the
+night held up every device behind it. `MAX_PER_RUN` (default 5; 3 until
+2026-12-25) caps each run; the rest defer to subsequent runs. A core image bump marks the
 whole fleet out-of-date, so the cap + daily cadence drains it over several days
 — never a concurrent mass reflash of garage doors / alarm panel / voice / pool.
 

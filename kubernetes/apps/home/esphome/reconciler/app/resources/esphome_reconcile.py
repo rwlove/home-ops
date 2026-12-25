@@ -47,7 +47,7 @@ Env (all optional except where noted; defaults shown):
   CONFIG_DIR=/config  STATE_FILE=/config/.esphome-reconciler-state.json
   DASHBOARD=http://<pod IP>:6052    (fetched via exec, inside the pod; the
                                      dashboard binds eth0 only, not localhost)
-  MAX_PER_RUN=3
+  MAX_PER_RUN=5
   FORCE_DEVICES=""   (comma-sep config filenames, or "ALL" — bypass detection)
   EXCLUDE_DEVICES="" (comma-sep config filenames NEVER touched — wins over FORCE;
                       e.g. pool-controller.yaml while the pool is winterized)
@@ -81,7 +81,7 @@ STATE_FILE = os.environ.get("STATE_FILE", "/config/.esphome-reconciler-state.jso
 # refuses. `hostname -i` resolves the pod's own (dynamic) IP from /etc/hosts;
 # the curl runs through `sh -c` inside the pod, so this expands there.
 DASHBOARD = os.environ.get("DASHBOARD", "http://$(hostname -i | cut -d' ' -f1):6052")
-MAX_PER_RUN = int(os.environ.get("MAX_PER_RUN", "3"))
+MAX_PER_RUN = int(os.environ.get("MAX_PER_RUN", "5"))
 FORCE = [x.strip() for x in os.environ.get("FORCE_DEVICES", "").split(",") if x.strip()]
 EXCLUDE = [x.strip() for x in os.environ.get("EXCLUDE_DEVICES", "").split(",") if x.strip()]
 DRY_RUN = os.environ.get("DRY_RUN", "true").lower() != "false"

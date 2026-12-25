@@ -789,6 +789,8 @@ alerted on any certificate's expiry:
 | `TLSCertExpiringSoon` | a served cert is under 30 days (apiserver) or under 14 days (gateway), down to 7 days | warning |
 | `TLSCertExpiryImminent` | a served cert is under 7 days | critical |
 | `TLSCertProbeFailing` | a TLS probe has had no successful handshake for an hour, or reports nothing | warning |
+| `OmadaCertExpiringSoon` | the cert the Omada controller on brain serves (admin UI or guest portal) is under 14 days, so `omada-cert-sync` on brain has stopped copying renewals | warning |
+| `OmadaCertProbeFailing` | the Omada TLS probe has had no successful handshake for an hour, or reports nothing | warning |
 
 The gateway's served-cert warning is 14 days, not 30, because cert-manager
 renews at 1/3 of a cert's lifetime: Let's Encrypt moves to 64-day certs on
@@ -814,6 +816,16 @@ What to do:
   it (check Hubble drops from `blackbox-exporter`). The apiserver targets are
   a static list kept equal to kube-prometheus-stack's
   `kubeApiServer.endpoints`; update both when a control plane changes.
+- **`OmadaCertExpiringSoon`:** Omada runs on brain, off-cluster, and gets its
+  cert from the `omada-cert-sync` systemd timer, which is not Flux-managed.
+  On brain, `systemctl status omada-cert-sync.timer omada-cert-sync.service`
+  and `journalctl -u omada-cert-sync.service`; then confirm cert-manager
+  renewed the wildcard. The probe (`tls-omada`) runs every 30m on purpose:
+  Omada's `:8043` connector leaks a socket per connection. It skips chain
+  verification so it reads the expiry both before and after the switch from
+  Omada's self-signed cert, which means a served-but-untrusted cert is not
+  caught. `OmadaCertProbeFailing` covers a down listener; the admin-UI wedge
+  also pages `OmadaControllerUnreachable`.
 
 ## Failed Jobs and CronJobs
 

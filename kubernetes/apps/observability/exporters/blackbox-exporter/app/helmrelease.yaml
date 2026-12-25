@@ -397,6 +397,30 @@ spec:
             tls_config:
               server_name: "${SECRET_DOMAIN}"
           timeout: 5s
+        # Omada controller on brain (Probe tls-omada), expiry read only.
+        # insecure_skip_verify on purpose: the handshake must complete for
+        # blackbox to export probe_ssl_earliest_cert_expiry, and a verifying
+        # module aborts before that on any untrusted, expired or mismatched
+        # cert. Until brain's omada-cert-sync lands, Omada serves its own
+        # self-signed cert, so a verifying module would fail today and fire
+        # OmadaCertProbeFailing from day one. With verification off, the
+        # probe reads whatever cert is served now and keeps reading it
+        # through the switch to the Let's Encrypt wildcard.
+        #
+        # What this does NOT catch: a cert that is served but untrusted (the
+        # sync never landing leaves the self-signed cert, which expires in
+        # 2028 and so never alerts). Once the sync is confirmed live, switch
+        # the Probe to a verifying module (tls_gateway-style, system roots)
+        # so that case fails the probe and fires OmadaCertProbeFailing.
+        # SNI is the target hostname (blackbox default), so no server_name.
+        tls_expiry_insecure:
+          prober: tcp
+          tcp:
+            preferred_ip_protocol: "ip4"
+            tls: true
+            tls_config:
+              insecure_skip_verify: true
+          timeout: 5s
     # The cluster CA for the tls_kube_apiserver module. A directory mount
     # (no subPath) so a CA rotation propagates. automountServiceAccountToken
     # is off for this pod, so the token volume's ca.crt isn't available.

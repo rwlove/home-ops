@@ -117,3 +117,75 @@ spec:
           for: 15m
           labels:
             severity: warning
+    # Expiry of the cert Omada serves on brain (Probe tls-omada), watching
+    # that brain's omada-cert-sync timer keeps copying renewals over. Own
+    # alertnames, not extra branches of TLSCert*: those read a 1h window of a
+    # 2m probe, this one a 2h window of a 30m probe, and the description is
+    # about the sync timer, not kubeadm or an Envoy gateway.
+    #
+    #   - OmadaCertExpiringSoon (warning): under 14 days. cert-manager renews
+    #     with 30 days left (about 21 after Let's Encrypt's 64-day certs on
+    #     2027-02-10) and the timer runs daily, so under 14 days means the
+    #     sync has been failing for at least a week.
+    #   - OmadaCertProbeFailing (warning): no successful handshake for an
+    #     hour. A down listener must not read as "nothing is expiring".
+    #     OmadaControllerUnreachable (omada-exporter) pages on the same wedge
+    #     within 10m; this one exists because it also covers the guest-portal
+    #     listener and says what stops being watched.
+    #
+    # No critical tier: Omada's own TLS expiring breaks the admin UI and the
+    # captive portal, not routing, and the warning repeats every 6h.
+    #
+    # Until the brain apply lands Omada serves a self-signed cert valid to
+    # 2028, so nothing fires. The probe skips verification (see the
+    # tls_expiry_insecure module), so a cert that is served but untrusted is
+    # not caught here.
+    #
+    # Unit tests: prometheusrule.test.yaml.
+    - name: tls-omada-cert-expiry
+      rules:
+        # min_over_time over 2h: the probe runs every 30m, so Prometheus's 5m
+        # lookback would leave the instant value stale most of the time. After
+        # a fix the alert clears within the 2h window.
+        - alert: OmadaCertExpiringSoon
+          annotations:
+            summary: Omada cert on {{ $labels.instance }} expires in {{ $value | humanizeDuration }}
+            description: |-
+              The Omada controller on brain serves a certificate on {{ $labels.instance }}
+              that expires in {{ $value | humanizeDuration }}. It should have been replaced
+              at about 30 days left, so the omada-cert-sync timer on brain has been failing.
+              On brain: `systemctl status omada-cert-sync.timer omada-cert-sync.service` and
+              `journalctl -u omada-cert-sync.service`. The usual causes are a cluster-side
+              token or CA that no longer works, or a path that changed with a controller
+              migration (kubernetes/apps/network/omada-cert-sync/brain/README.md). Also check
+              that cert-manager renewed the wildcard: `kubectl -n network describe certificate`.
+              If the sync works but the served cert is old, the controller was not restarted.
+          expr: |-
+            min_over_time(probe_ssl_earliest_cert_expiry{job="probe/observability/tls-omada"}[2h]) - time()
+              < 14 * 86400
+          for: 1h
+          labels:
+            severity: warning
+        # max_over_time == 0 over 1h: with a 30m probe that is two failed
+        # probes in a row. One missed handshake (a controller restart takes
+        # 1-2 minutes) never fires; a dead listener does, after 1h30m to 2h.
+        # absent(): the Probe isn't scraped at all.
+        - alert: OmadaCertProbeFailing
+          annotations:
+            summary: Omada TLS expiry probe {{ if $labels.instance }}{{ $labels.instance }}{{ else }}tls-omada{{ end }} is failing
+            description: |-
+              {{ $labels.job }}{{ if $labels.instance }} to {{ $labels.instance }}{{ end }}
+              has had no successful TLS handshake for over an hour (or reports nothing at
+              all), so the cert Omada serves is not being watched. Either the listener is
+              down (check OmadaControllerUnreachable and the :8043 CLOSE-WAIT wedge in
+              lovenet-network-configuration containers/README.md), the name no longer
+              resolves to brain (check brain's bind), or blackbox cannot reach it: look for
+              Hubble POLICY_DENIED drops from blackbox-exporter
+              (blackbox-exporter/app/cnp-allow.yaml). The 10.10.30.1:8843 target also needs
+              brain's guest zone to keep accepting that port from the cluster.
+          expr: |-
+            max_over_time(probe_success{job="probe/observability/tls-omada"}[1h]) == 0
+            or absent(probe_success{job="probe/observability/tls-omada"})
+          for: 30m
+          labels:
+            severity: warning

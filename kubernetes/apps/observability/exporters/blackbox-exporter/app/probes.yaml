@@ -662,6 +662,47 @@ spec:
 apiVersion: monitoring.coreos.com/v1
 kind: Probe
 metadata:
+  name: tls-omada
+spec:
+  # Cert served by the Omada controller on brain (off-cluster). It serves the
+  # cluster's Let's Encrypt wildcard once brain's omada-cert-sync timer
+  # (kubernetes/apps/network/omada-cert-sync/brain) has copied each renewal
+  # over. That timer is not Flux-managed and has died silently before, so this
+  # watches what Omada actually serves. Alerts: OmadaCert* in
+  # prometheusrule.yaml.
+  #
+  # Targets:
+  #   - the admin UI by NAME, not IP: the name resolves to brain's LAN address
+  #     through brain's bind, so the probe keeps working if Omada later binds
+  #     :8043 to that address and loopback only.
+  #   - the guest-portal HTTPS listener on brain's guest-VLAN address. A
+  #     blackbox pod reaches it (checked from the nodes 2026-12-25), but the
+  #     egress policy needed an explicit rule (cnp-allow.yaml).
+  #
+  # 30m cadence, deliberately slow. Expiry moves over days, and Omada's :8043
+  # connector leaks a server-side socket per connection (CLOSE-WAIT, wedges
+  # the controller; lovenet-network-configuration containers/README.md). Every
+  # extra client feeds that, so this adds 48 handshakes a day against
+  # omada-exporter's 288. Prometheus's 5m lookback means the alerts read
+  # *_over_time windows, not the instant value.
+  #
+  # tls_expiry_insecure: reads the expiry without verifying the chain, so it
+  # works before and after the brain apply. See the module's comment for the
+  # gap that leaves.
+  interval: 30m
+  module: tls_expiry_insecure
+  prober:
+    url: blackbox-exporter.observability.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - omada.${SECRET_DOMAIN}:8043
+        - 10.10.30.1:8843
+---
+# yaml-language-server: $schema=https://k8s-schemas.home-operations.com/monitoring.coreos.com/probe_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
   name: dns-external
 spec:
   # Recursive resolution of a public name, through brain (what every LAN

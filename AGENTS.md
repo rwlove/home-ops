@@ -152,7 +152,7 @@ with Rob as the human-in-the-loop gate.
 - Main docs: `/docs/src/` (Material for MkDocs, rendered at <https://rwlove.github.io/home-ops/>)
 - Repo-wide README: `/README.md` (the home-ops landing page)
 - Component docs: README files co-located with components
-- Agent-loaded conventions: `/.agents/instructions/` (auto-imported via this CLAUDE.md)
+- Agent-loaded conventions: `/.agents/instructions/` (indexed at the end of this file; the most-used ones are also `@`-imported by `CLAUDE.md`)
 - Agent skills: `/.agents/skills/` (invoked on demand)
 - AI pipeline architecture: `docs/src/ai_architecture.md` (component map)
 

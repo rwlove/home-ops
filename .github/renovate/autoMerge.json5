@@ -10,21 +10,21 @@
   packageRules: [
     {
       // Auto-merge all container digest re-tags (same version, rebuilt
-      // content). flate can't meaningfully validate a re-tag, so
-      // minimumReleaseAge is the real safety belt — a bad rebuild gets
-      // 1 day to be caught upstream before it can land. ignoreTests
-      // stays false so a red CI for any other reason still blocks.
-      // First-party ghcr.io/rwlove/* images are excluded here — renovate has
-      // no release timestamp for them, so ANY minimumReleaseAge is
-      // unsatisfiable and (internalChecksFilter=strict) the update is withheld
-      // forever. They get their own gate-free rule at the bottom.
-      description: "Auto-merge container digests",
+      // content). NO minimumReleaseAge by decision (Rob, 2026-12-25): digest
+      // PRs open and land as soon as CI is green, with no
+      // renovate/stability-days wait. The trade-off is that flate can't
+      // meaningfully validate a re-tag, so a bad upstream rebuild is no
+      // longer held back for a day. ignoreTests stays false so a red CI for
+      // any other reason still blocks. Non-major version bumps keep their
+      // 1-day soak (rule below).
+      // First-party ghcr.io/rwlove/* images keep their own rule at the
+      // bottom (no soak, ignoreTests=true).
+      description: "Auto-merge container digests (no soak)",
       matchDatasources: ["docker"],
       matchPackageNames: ["!/^ghcr\\.io\\/rwlove\\//"],
       automerge: true,
       automergeType: "pr",
       matchUpdateTypes: ["digest"],
-      minimumReleaseAge: "1 day",
       ignoreTests: false,
     },
     {
@@ -56,9 +56,11 @@
       // are firewalled to manual review in packageRules.json5. The
       // flate CI gate (ignoreTests=false) still must pass, and
       // minimumReleaseAge gives a bad release 1 day to get yanked
-      // upstream before it can land. Digests stay on the trusted-org
-      // allowlist above — CI can't meaningfully validate a re-tag.
-      // First-party ghcr.io/rwlove/* excluded — see the digest rule above.
+      // upstream before it can land. Digests have their own rule above.
+      // First-party ghcr.io/rwlove/* excluded — renovate has no release
+      // timestamp for them, so ANY minimumReleaseAge is unsatisfiable and
+      // (internalChecksFilter=strict) the update is withheld forever. They
+      // get their own gate-free rule at the bottom.
       description: "Auto-merge all non-major container + helm updates once CI passes",
       matchDatasources: ["docker", "helm"],
       matchPackageNames: ["!/^ghcr\\.io\\/rwlove\\//"],

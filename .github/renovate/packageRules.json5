@@ -402,6 +402,25 @@
       automerge: false,
     },
     {
+      // ha-mcp 10.0.0 (upstream #3363) refuses every tool call unless the
+      // ha_mcp_tools component installed in Home Assistant is the SAME version
+      // (COMPONENT_OUTDATED). The component is a Marketplace install on HA's
+      // /config volume, not in git, so a server bump that lands alone breaks
+      // every ha_* tool until someone updates the component and restarts HA.
+      // That restart is household-facing. A human merges, then updates the
+      // component and restarts HA right away (ha_manage_hacs download ->
+      // ha_restart). Digest re-tags keep the same version string and still
+      // auto-merge.
+      description: 'ha-mcp: human-gate version bumps (server and HA component must match)',
+      matchDatasources: ['docker'],
+      matchPackageNames: ['ghcr.io/homeassistant-ai/ha-mcp'],
+      matchUpdateTypes: ['major', 'minor', 'patch'],
+      automerge: false,
+      prBodyNotes: [
+        '**Paired upgrade:** after merging, update the `ha_mcp_tools` component in the HA Marketplace to the same version and restart Home Assistant. Until then every ha_* tool returns COMPONENT_OUTDATED.',
+      ],
+    },
+    {
       // konflate 0.7.x (flate v0.8+) doesn't bound its source cache: 0.7.0
       // grew ~0.55 GiB/day with ~220 GB/day of ceph-block writes, and the
       // 0.7.2 trial still grew ~1.7 GiB/day (flate#1766, #16807). Held at

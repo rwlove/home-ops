@@ -124,16 +124,18 @@ spec:
               "model", "$1", "job", "probe/observability/ollama-resident-(.+)"
             )
         # The warm probes (ollama-chat-warm, ollama-vlm-warm, ollama-embed)
-        # reload an unloaded model within 5m. Not resident for 10m means
+        # reload an unloaded model within 5m. Not resident for 15m means
         # self-heal failed: the reload is failing (VRAM, OOM, missing model)
         # or the warm probe is broken. max_over_time across 10m of 1m
-        # samples = ten consecutive misses, immune to one scrape gap.
+        # samples = ten consecutive misses, immune to one scrape gap; the
+        # for: 5m on top keeps a slow reload that recovers by ~15m quiet
+        # (12-21 rollout and 12-25 both self-healed at 11-15m).
         - alert: OllamaWarmModelNotResident
           annotations:
-            summary: P40 warm-set model {{ $labels.model }} not loaded for 10m
+            summary: P40 warm-set model {{ $labels.model }} not loaded for 15m
             description: |
               {{ $labels.model }} has been absent from ollama /api/ps for
-              10 minutes, so self-heal by its warm probe has not worked. The
+              15 minutes, so self-heal by its warm probe has not worked. The
               next request for it pays a 25-45s cold load (HA voice,
               Frigate GenAI or paperless embeddings, depending on model).
               Why it unloaded: in Grafana Explore (Loki),

@@ -84,6 +84,21 @@ winterized `pool-controller` (which also version-drifts) must be excluded
 rather than left to fail. Offline-detection proper is the monitoring stack's
 job, so a run that *only* skips offline devices stays silent.
 
+## Compile memory
+
+`esphome-0` has a 6Gi memory limit and no CPU limit. ESP-IDF builds fan out to
+nproc+2 ninja jobs by default, which let a cold voice-satellite build reach the
+limit and OOM-kill the container (runs of 2026-12-24 and 2026-12-25; turning off
+the precompiled header on 12-25 did not help). The HelmRelease sets
+`ESPHOME_DEFAULT_COMPILE_PROCESS_LIMIT=4`, which ESPHome applies as
+`compile_process_limit` (ninja `-j`) to the dashboard's compiles and to this
+reconciler's pod-exec compiles alike. Measured on a cold voice-satellite build:
+6.0Gi uncapped (530 s) vs 3.5Gi at 4 jobs (783 s), inside `COMPILE_TIMEOUT`.
+
+If the container is killed anyway, the next exec fails to connect. `exec_pod`
+turns that into a failed command (rc=1), so the device in flight is reported as
+a compile failure and the run still sends its email instead of crashing.
+
 ## Notifications
 
 One email per run via `notify-mcp` `/send` (recipient-locked to Rob),

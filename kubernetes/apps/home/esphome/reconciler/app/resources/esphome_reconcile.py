@@ -123,12 +123,21 @@ def exec_pod(cmd, timeout=60):
     """
     sentinel = "__ESPHOME_RC__:"
     wrapped = "%s; __rc=$?; echo; echo \"%s$__rc\"" % (cmd, sentinel)
-    resp = stream(
-        _core.connect_get_namespaced_pod_exec, POD, NAMESPACE,
-        container=CONTAINER, command=["/bin/sh", "-c", wrapped],
-        stderr=True, stdin=False, stdout=True, tty=False,
-        _preload_content=False,
-    )
+    try:
+        resp = stream(
+            _core.connect_get_namespaced_pod_exec, POD, NAMESPACE,
+            container=CONTAINER, command=["/bin/sh", "-c", wrapped],
+            stderr=True, stdin=False, stdout=True, tty=False,
+            _preload_content=False,
+        )
+    except Exception as e:  # noqa: BLE001 - any connect failure is a failed exec
+        # The websocket handshake itself failed (ApiException 500 "container
+        # not found" while esphome-0's container restarts after an OOM kill,
+        # or a dropped apiserver connection). Report a failed command so the
+        # caller fails this one device and the run still sends its email,
+        # instead of dying with a traceback and no results (2026-12-25).
+        return 1, "", "[reconciler] exec connect failed: %s: %s" % (
+            type(e).__name__, e)
     out, err = [], []
     start = time.time()
     rc = None
@@ -205,7 +214,12 @@ def config_hash(fn):
 
 
 def load_state():
-    rc, out, _ = exec_pod("cat %s 2>/dev/null || echo '{}'" % STATE_FILE, timeout=30)
+    rc, out, err = exec_pod("cat %s 2>/dev/null || echo '{}'" % STATE_FILE, timeout=30)
+    # A missing file already yields '{}' with rc 0, so non-zero means the exec
+    # itself failed. Treating that as an empty state would baseline-seed every
+    # device at its current hash and silently drop pending config updates.
+    if rc != 0:
+        _die("cannot read state file (rc=%s err=%s)" % (rc, err.strip()))
     try:
         return json.loads(out) if out.strip() else {}
     except Exception:  # noqa: BLE001

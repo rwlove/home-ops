@@ -129,6 +129,51 @@ class ExecPodTest(unittest.TestCase):
         self.assertIn("[reconciler] exec failed", err)
         self.assertIn("not created or running", err)
 
+    def test_exec_connect_failure_is_a_failed_exec_not_a_crash(self):
+        # Regression: 2026-12-25 run died with a kubernetes ApiException
+        # (websocket handshake 500 'container not found ("app")') raised from
+        # stream() itself, so the run crashed and never emailed its results.
+        class ApiException(Exception):
+            pass
+
+        def boom(*a, **kw):
+            raise ApiException(
+                '(500) Reason: Handshake status 500 Internal Server Error: '
+                'container not found ("app")')
+
+        saved = (r.stream, r._core)
+        r.stream = boom
+        r._core = types.SimpleNamespace(connect_get_namespaced_pod_exec=None)
+        try:
+            rc, out, err = r.exec_pod("true")
+        finally:
+            r.stream, r._core = saved
+        self.assertEqual(rc, 1)
+        self.assertEqual(out, "")
+        self.assertIn("[reconciler] exec connect failed", err)
+        self.assertIn("ApiException", err)
+        self.assertIn('container not found ("app")', err)
+
+    def test_load_state_exec_failure_dies_instead_of_empty_state(self):
+        # An empty state would baseline-seed every device at its current hash
+        # and silently drop pending config updates; a failed exec must abort.
+        saved = r.exec_pod
+        r.exec_pod = lambda cmd, timeout=60: (1, "", "exec connect failed")
+        try:
+            with self.assertRaises(SystemExit) as cm:
+                r.load_state()
+        finally:
+            r.exec_pod = saved
+        self.assertNotEqual(cm.exception.code, 0)
+
+    def test_load_state_missing_file_is_empty_state(self):
+        saved = r.exec_pod
+        r.exec_pod = lambda cmd, timeout=60: (0, "{}\n", "")
+        try:
+            self.assertEqual(r.load_state(), {})
+        finally:
+            r.exec_pod = saved
+
     def test_no_sentinel_uses_client_returncode(self):
         rc, _, _ = self._run(_FakeResp(returncode=7))
         self.assertEqual(rc, 7)

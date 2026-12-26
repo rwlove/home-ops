@@ -3025,15 +3025,24 @@ Cluster DNS timeouts were traced to UDP loss that tracks CPU load on the hypervi
 hosting the VM nodes. All three replicas used to run in those VMs, which could lose
 20-40% of their CPU to hypervisor steal. Switch port counters were ruled out as the
 main cause.</p>
-<p>Node link saturation causes the same loss. On 2026-12-25 a downloads pod landed on a
-control-plane node and pushed its 1 GbE link to about half of line rate in each
-direction. The CoreDNS replica on that node took 866 of 1,306 DNS-proxy timeouts in
-an hour; the other two replicas took the rest. Two placement rules keep the two
-apart:</p>
+<p>Bulk Ceph writes cause the same loss on the 1 GbE nodes. On 2026-12-25 the download
+client wrote to its 3-copy <code>ceph-block</code> scratch volume at about 69 MB/s. Every write
+fans out to three OSDs, so every OSD host carried 33 to 80 MB/s, and the 1 GbE ones
+dropped packets. The CoreDNS replica on whichever 1 GbE node was busiest took about
+two thirds of the cluster's DNS-proxy timeouts: up to about 1,400 an hour, against a
+normal 150 to 250. The same OSD load on the 10 GbE node caused almost no timeouts.
+The timeouts stopped within an hour of the download finishing.</p>
+<p>Moving pods does not fix this, because the replication reaches every OSD host
+wherever the writer runs. On 2026-12-25 the download pod moved from a control-plane
+node to a worker on the hypervisor's 10 GbE link. It then downloaded faster, the
+timeouts rose, and the busiest replica became a different 1 GbE node. The fix is to
+keep that scratch I/O off Ceph.</p>
+<p>Two placement rules (#17642) still apply. They protect etcd and the replica on the
+writer's own node, not the other OSD hosts:</p>
 <ul>
 <li>Every <code>downloads</code> StatefulSet requires a node without
-  <code>node-role.kubernetes.io/control-plane</code>. That also keeps the bulk traffic off the
-  etcd members.</li>
+  <code>node-role.kubernetes.io/control-plane</code>. A writer on a control-plane node also
+  slowed etcd (<code>etcdMemberCommunicationSlow</code>), and that cleared once it moved.</li>
 <li>CoreDNS prefers (weight 100) a node with no pod labelled
   <code>app.kubernetes.io/part-of: downloads</code>. It is soft so the hard one-per-node spread
   can always be met.</li>

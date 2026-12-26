@@ -29,7 +29,7 @@ ALLOWLIST=(
   gordon-tools
   grocy-tools
   homebox-tools
-  litellm-tools           # same mcp-openapi-proxy image as tim/vikunja; 14-day flat-memory check pending (added 2026-12-12)
+  litellm-tools           # same mcp-openapi-proxy image as tim/vikunja; 14-day memory flat (65-71 MiB, 2026-12-26)
   lloyd-tools
   omada-tools             # upstream leak, accepted
   tim-tools

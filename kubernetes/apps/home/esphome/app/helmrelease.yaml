@@ -114,12 +114,24 @@ spec:
               ESPHOME__PORT: &httpPort 6052
               ESPHOME__APPLICATION_URL: &host "{{ .Release.Name }}.${SECRET_DOMAIN}"
               ESPHOME__LOG_LEVEL: info
-              # 2026.12.2 (ESP-IDF 6.1.1) compiles with a precompiled header by
-              # default, which pushed the reconciler's 03:30 compile to the 6Gi
-              # limit and OOMKilled the app container (2026-12-24; prior 14d
-              # peak ~4.8Gi). Compiles are an overnight batch, so trade speed
-              # for the known memory profile. The reconciler's pod-exec
-              # compiles inherit this env.
+              # Cap ninja's compile fan-out. The container has no CPU limit, so
+              # ESP-IDF builds default to nproc+2 parallel jobs (12 on the
+              # 10-core node), and a cold voice-satellite build (esp-tflite-micro)
+              # took the container from ~0.5Gi to the 6Gi limit inside one 30s
+              # scrape and OOMKilled it (reconciler runs 2026-12-24, 2026-12-25).
+              # ESPHome reads this as the default for `esphome:
+              # compile_process_limit` (esphome/core/config.py), and the ESP-IDF
+              # toolchain passes that to ninja as -j. Dashboard compiles and the
+              # reconciler's pod-exec compiles both inherit it. Measured
+              # 2026-12-25 (cold hass-voice-bedroom build, peak container memory
+              # incl. page cache): 6.0Gi (at the limit) uncapped in 530s vs 3.5Gi
+              # at 4 jobs in 783s. COMPILE_TIMEOUT is 1500s, so the slower build
+              # still fits.
+              ESPHOME_DEFAULT_COMPILE_PROCESS_LIMIT: "4"
+              # PCH off as well (2026.12.2 / ESP-IDF 6.1.1 default is on). It was
+              # not the OOM cause (2026-12-24 failed with it on, and the 12-25
+              # run failed with it off); kept off as extra headroom for the
+              # overnight batch.
               ESPHOME_PCH_ENABLE: "0"
               # Put the ESP-IDF toolchain (framework + tools, ~2.5G) on the
               # regenerable `/cache` PVC (50Gi) instead of `/config` (10Gi).

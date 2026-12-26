@@ -1,0 +1,297 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/job-batch-v1.json
+# NFS self-test (`mediaops nfs-selftest`, containers repo mediaops/README.md,
+# "NFS self-test"): the Phase 0 NFS checks, run on the real shares by hand.
+#
+# Every Job is created suspended, so merging runs nothing. To run one:
+#   kubectl -n media patch job <name> --type=merge -p '{"spec":{"suspend":false}}'
+# then read its log (one JSON line per test, then a summary; exit 1 means a
+# must-pass test failed). Treat the output as Restricted: it names no paths,
+# but do not paste it into a remote model.
+#
+# - ssa: IfNotPresent makes Flux create each Job once and never update it.
+#   Without it the next reconcile would put spec.suspend back to true and
+#   stop a run in progress. Once a Job is deleted (ttlSecondsAfterFinished)
+#   Flux recreates it suspended at the next reconcile, ready for another run.
+# - The handoff pair shares MEDIAOPS_SELFTEST_RUN_ID and must land on two
+#   different nodes: pod anti-affinity on the shared component label. Both
+#   are limited to the nodes on the shares' read-write client list
+#   (home-ops.io/mediaops=true: worker4 and worker5). Unsuspend the two within the handoff timeout of
+#   each other (default 5m). After a failed handoff, change the run id in
+#   both Jobs before running again.
+# - The image tag is the app's; keep them in step. v0.3.0 was the first
+#   release with the nfs-selftest subcommand.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mediaops-nfs-selftest
+  annotations:
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
+spec:
+  suspend: true
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: nfs-selftest
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1116
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: topology.kubernetes.io/zone
+                    operator: In
+                    values:
+                      - zone-beast
+                  - key: nvidia.com/gpu.present
+                    operator: DoesNotExist
+                  - key: home-ops.io/mediaops
+                    operator: In
+                    values:
+                      - "true"
+      containers:
+        - name: selftest
+          image: ghcr.io/rwlove/mediaops:v0.5.0@sha256:bff9c0e742de17af0dd0edc6edc0aaed157893392a651f73aa324f9303fec233
+          args:
+            - nfs-selftest
+          env:
+            - name: MEDIAOPS_SELFTEST_ROLE
+              value: single
+            # Each share is mounted whole at /mnt/selftest-<root>; the scratch
+            # directory is a dot-prefixed directory inside it, so the test
+            # never writes at an export root.
+            - name: MEDIAOPS_SELFTEST_DIRS
+              value: /mnt/selftest-high/.mediaops-selftest:/mnt/selftest-low/.mediaops-selftest
+            # Two mounts of one export: the high share is mounted a second
+            # time at /mnt/selftest-high-b (a second mount of the same
+            # volume, so a different mount id), and rename and link between
+            # them must return EXDEV.
+            - name: MEDIAOPS_SELFTEST_EXDEV
+              value: /mnt/selftest-high/.mediaops-selftest:/mnt/selftest-high-b/.mediaops-selftest-b
+            # On the cluster a non-NFS directory is a failure, not a skip.
+            - name: MEDIAOPS_SELFTEST_EXPECT_NFS
+              value: "1"
+            - name: HOME
+              value: /tmp
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: selftest-high
+              mountPath: /mnt/selftest-high
+            - name: selftest-high
+              mountPath: /mnt/selftest-high-b
+            - name: selftest-low
+              mountPath: /mnt/selftest-low
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: selftest-high
+          persistentVolumeClaim:
+            claimName: mediaops-selftest-high-pvc
+        - name: selftest-low
+          persistentVolumeClaim:
+            claimName: mediaops-selftest-low-pvc
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/job-batch-v1.json
+# Handoff writer: one half of the two-client handoff check (see the header of
+# the first Job above). Pair: mediaops-nfs-selftest-handoff-reader.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mediaops-nfs-selftest-handoff-writer
+  annotations:
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
+spec:
+  suspend: true
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: nfs-selftest-handoff
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1116
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: topology.kubernetes.io/zone
+                    operator: In
+                    values:
+                      - zone-beast
+                  - key: nvidia.com/gpu.present
+                    operator: DoesNotExist
+                  - key: home-ops.io/mediaops
+                    operator: In
+                    values:
+                      - "true"
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: nfs-selftest-handoff
+      containers:
+        - name: selftest
+          image: ghcr.io/rwlove/mediaops:v0.5.0@sha256:bff9c0e742de17af0dd0edc6edc0aaed157893392a651f73aa324f9303fec233
+          args:
+            - nfs-selftest
+          env:
+            - name: MEDIAOPS_SELFTEST_ROLE
+              value: handoff-writer
+            - name: MEDIAOPS_SELFTEST_RUN_ID
+              value: handoff-1
+            # The pair meets in .handoff-<id> in the first scratch directory.
+            - name: MEDIAOPS_SELFTEST_DIRS
+              value: /mnt/selftest-high/.mediaops-selftest
+            - name: MEDIAOPS_SELFTEST_EXPECT_NFS
+              value: "1"
+            - name: HOME
+              value: /tmp
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: selftest-high
+              mountPath: /mnt/selftest-high
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: selftest-high
+          persistentVolumeClaim:
+            claimName: mediaops-selftest-high-pvc
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/job-batch-v1.json
+# Handoff reader: one half of the two-client handoff check (see the header of
+# the first Job above). Pair: mediaops-nfs-selftest-handoff-writer.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mediaops-nfs-selftest-handoff-reader
+  annotations:
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
+spec:
+  suspend: true
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: nfs-selftest-handoff
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1116
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: topology.kubernetes.io/zone
+                    operator: In
+                    values:
+                      - zone-beast
+                  - key: nvidia.com/gpu.present
+                    operator: DoesNotExist
+                  - key: home-ops.io/mediaops
+                    operator: In
+                    values:
+                      - "true"
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: nfs-selftest-handoff
+      containers:
+        - name: selftest
+          image: ghcr.io/rwlove/mediaops:v0.5.0@sha256:bff9c0e742de17af0dd0edc6edc0aaed157893392a651f73aa324f9303fec233
+          args:
+            - nfs-selftest
+          env:
+            - name: MEDIAOPS_SELFTEST_ROLE
+              value: handoff-reader
+            - name: MEDIAOPS_SELFTEST_RUN_ID
+              value: handoff-1
+            # The pair meets in .handoff-<id> in the first scratch directory.
+            - name: MEDIAOPS_SELFTEST_DIRS
+              value: /mnt/selftest-high/.mediaops-selftest
+            - name: MEDIAOPS_SELFTEST_EXPECT_NFS
+              value: "1"
+            - name: HOME
+              value: /tmp
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: selftest-high
+              mountPath: /mnt/selftest-high
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: selftest-high
+          persistentVolumeClaim:
+            claimName: mediaops-selftest-high-pvc
+        - name: tmp
+          emptyDir:
+            sizeLimit: 128Mi

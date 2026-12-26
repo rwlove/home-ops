@@ -1,0 +1,89 @@
+# Read-write PV/PVC pairs for the NFS self-test Jobs (nfs-selftest-jobs.yaml)
+# and nothing else. They sit on the same exports as the high and low roots,
+# with the same mount options as nfs-pvc.yaml, so the test measures the
+# mounts the executor will use. Hosts and exports come from Secret
+# mediaops-vars; they never appear in Git.
+#
+# - Separate from mediaops-{low,high}-pvc on purpose: those are read-only
+#   in the app and only the mediaops pod may name them. Nothing but the
+#   self-test Jobs may name these.
+# - Retain and storageClassName "" as in nfs-pvc.yaml: deleting an object
+#   here never touches the export.
+# - The Jobs write only under a dot-prefixed scratch directory inside each
+#   share and remove their own run directory.
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolume-v1.json
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: mediaops-selftest-high-pv
+  labels:
+    type: nfs
+spec:
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: media
+    name: mediaops-selftest-high-pvc
+  capacity:
+    storage: 20Ti
+  accessModes:
+    - ReadWriteOnce
+  mountOptions: ["nfsvers=4.2", "hard", "noatime", "nodiratime", "lookupcache=positive", "actimeo=3", "nconnect=4"]
+  nfs:
+    server: "${MEDIAOPS_HIGH_NFS_SERVER}"
+    path: "${MEDIAOPS_HIGH_NFS_PATH}"
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolumeclaim-v1.json
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mediaops-selftest-high-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: 20Ti
+  volumeName: mediaops-selftest-high-pv
+  storageClassName: ""
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolume-v1.json
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: mediaops-selftest-low-pv
+  labels:
+    type: nfs
+spec:
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: media
+    name: mediaops-selftest-low-pvc
+  capacity:
+    storage: 20Ti
+  accessModes:
+    - ReadWriteOnce
+  mountOptions: ["nfsvers=4.2", "hard", "noatime", "nodiratime", "lookupcache=positive", "actimeo=3", "nconnect=4"]
+  nfs:
+    server: "${MEDIAOPS_LOW_NFS_SERVER}"
+    path: "${MEDIAOPS_LOW_NFS_PATH}"
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolumeclaim-v1.json
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mediaops-selftest-low-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: 20Ti
+  volumeName: mediaops-selftest-low-pv
+  storageClassName: ""

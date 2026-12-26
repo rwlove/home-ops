@@ -27,6 +27,19 @@ spec:
                 - key: kubernetes.io/arch
                   operator: In
                   values: ["amd64"]
+      # Prefer a node with no downloads pod. A downloader saturates its node's
+      # 1 GbE link and the co-located replica drops UDP replies (2026-12-25:
+      # 866 of 1306 proxy timeouts in an hour hit one replica). Soft, so the
+      # hard per-node spread on 5 bare-metal nodes can always be met.
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              namespaceSelector: {}
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/part-of: downloads
     fullnameOverride: coredns
     image:
       repository: mirror.gcr.io/coredns/coredns

@@ -31,7 +31,16 @@ spec:
               labelSelector:
                 matchLabels:
                   app.kubernetes.io/part-of: downloads
+          # Never on a control-plane node: a bulk downloader saturates the node's
+          # 1 GbE link, so the CoreDNS replica and etcd member there lose packets
+          # (2026-12-25: 2/3 of cluster DNS-proxy timeouts hit master1's CoreDNS).
           affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: node-role.kubernetes.io/control-plane
+                        operator: DoesNotExist
             podAntiAffinity:
               requiredDuringSchedulingIgnoredDuringExecution:
                 - labelSelector:

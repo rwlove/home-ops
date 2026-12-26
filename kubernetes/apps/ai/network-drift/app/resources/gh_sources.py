@@ -163,34 +163,60 @@ def compare_dhcpd_subnets(subs, nb_prefixes):
 def compare_dns_names(recs, nb_ips):
     # Only fire when the IP exists in NetBox but its dns_name is missing/stale —
     # a freshness check, not a "missing IP" check (those are covered elsewhere).
+    #
+    # Records are grouped per IP: a shared address (an ingress/gateway VIP) is
+    # legitimately the target of many A records, but NetBox holds ONE dns_name
+    # per ip-address. Comparing each record on its own raised one unclearable
+    # drift per extra hostname, all sharing the same fingerprint. An IP drifts
+    # only when its NetBox dns_name is none of the names the zone serves for it.
     drifts = []
     nb_by_ip = {}
     for p in nb_ips:
         if p.get("address"):
             nb_by_ip.setdefault(ns._bare_ip(p["address"]), p)
+    by_ip = {}
     for r in recs:
-        p = nb_by_ip.get(ns._bare_ip(r["ip"]))
+        names = by_ip.setdefault(ns._bare_ip(r["ip"]), [])
+        if r["fqdn"] not in names:
+            names.append(r["fqdn"])
+    for ip, names in by_ip.items():
+        p = nb_by_ip.get(ip)
         if p is None:
             continue
         have = (p.get("dns_name") or "").strip().lower()
         # NetBox dns_name convention = the FQDN (Rob's standing rule, 2026-10-22):
         # NetBox mirrors what live DNS actually serves, and the zone serves FQDNs.
         # r["fqdn"] is already canonical + lowercased by parse_zone_a_records(), so
-        # a record that already holds the correct FQDN does NOT drift (the old
+        # a record that already holds a correct FQDN does NOT drift (the old
         # bare-name truncation flagged — and would have shortened — those).
-        want = r["fqdn"]
-        if have != want:
+        if have in names:
+            continue
+        record = "NetBox dns_name for %s is '%s'" % (ip, have or "(empty)")
+        if len(names) == 1:
+            want = names[0]
             drifts.append(ns.Drift(
-                "netbox-dns-name-stale", "ip=%s" % r["ip"],
-                reality="DNS zone maps %s -> '%s'" % (r["ip"], r["fqdn"]),
-                record="NetBox dns_name for %s is '%s'" % (r["ip"], have or "(empty)"),
+                "netbox-dns-name-stale", "ip=%s" % ip,
+                reality="DNS zone maps %s -> '%s'" % (ip, want),
+                record=record,
                 proposal="HUMAN-ONLY: set NetBox dns_name of %s to '%s'"
-                         % (r["ip"], want),
+                         % (ip, want),
                 # SAFE auto-write target (Phase 4): PATCH dns_name on the existing
                 # NetBox ip-address (use its stored CIDR so the match is exact).
                 # Write the FQDN, matching live DNS (the mirror convention).
                 target={"kind": "ip", "address": p.get("address"),
                         "dns_name": want}))
+        else:
+            # Several names and NetBox holds none of them: which one is canonical
+            # is a human call, so there is no auto-write target.
+            shown = ", ".join("'%s'" % n for n in sorted(names)[:5])
+            if len(names) > 5:
+                shown += ", … (%d more)" % (len(names) - 5)
+            drifts.append(ns.Drift(
+                "netbox-dns-name-stale", "ip=%s" % ip,
+                reality="DNS zone maps %s -> %d names: %s" % (ip, len(names), shown),
+                record=record,
+                proposal="HUMAN-ONLY: set NetBox dns_name of %s to the canonical "
+                         "one of those names" % ip))
     return drifts
 
 

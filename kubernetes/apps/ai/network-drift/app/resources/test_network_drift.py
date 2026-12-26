@@ -1,5 +1,6 @@
-"""Unit tests for network-drift: the kube-apiserver read retry (k8s_api._get) and
-the two-strike gate on source-unreadable items (netbox_sync.main). Synthetic
+"""Unit tests for network-drift: the kube-apiserver read retry (k8s_api._get),
+the two-strike gate on source-unreadable items (netbox_sync.main) and the DNS
+dns_name freshness comparator (gh_sources.compare_dns_names). Synthetic
 fixtures only. Stdlib only, offline: no apiserver, NetBox, MCP or notify call."""
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import unittest
 import urllib.error
 from unittest import mock
 
+import gh_sources
 import k8s_api
 import netbox_sync as ns
 
@@ -154,6 +156,49 @@ class TwoStrikeGateTest(unittest.TestCase):
         self.assertEqual(self._sweep([self._real(), self._unreadable()]), 1)
         body = self.notify.call_args.args[1]
         self.assertNotIn("source-unreadable", body)
+
+
+class DnsNameFreshnessTest(unittest.TestCase):
+    """compare_dns_names groups A records per IP: NetBox holds one dns_name per
+    ip-address, so a shared VIP with many names must not raise one drift per
+    extra name."""
+
+    ZONE = "\n".join([
+        "vip\t\tA\t10.45.0.12",
+        "app-a\t\tA\t10.45.0.12",
+        "app-b\t\tA\t10.45.0.12",
+        "host1\t\tA\t10.10.20.5",
+        "host2\t\tA\t10.10.20.6",
+    ])
+
+    def _drifts(self, nb_ips):
+        recs = gh_sources.parse_zone_a_records(self.ZONE)
+        return gh_sources.compare_dns_names(recs, nb_ips)
+
+    def test_shared_ip_matching_any_served_name_is_clean(self):
+        nb = [{"address": "10.45.0.12/32", "dns_name": "app-b.thesteamedcrab.com"},
+              {"address": "10.10.20.5/24", "dns_name": "host1.thesteamedcrab.com"},
+              {"address": "10.10.20.6/24", "dns_name": "host2.thesteamedcrab.com"}]
+        self.assertEqual(self._drifts(nb), [])
+
+    def test_shared_ip_with_unserved_name_drifts_once_without_autowrite(self):
+        nb = [{"address": "10.45.0.12/32", "dns_name": "gone.thesteamedcrab.com"}]
+        drifts = self._drifts(nb)
+        self.assertEqual(len(drifts), 1)
+        d = drifts[0]
+        self.assertEqual(d.key, "ip=10.45.0.12")
+        self.assertIn("3 names", d.reality)
+        self.assertIsNone(d.target)  # canonical name is a human call
+
+    def test_single_name_stale_keeps_autowrite_target(self):
+        nb = [{"address": "10.10.20.5/24", "dns_name": "host1"}]
+        drifts = self._drifts(nb)
+        self.assertEqual(len(drifts), 1)
+        self.assertEqual(drifts[0].target, {"kind": "ip", "address": "10.10.20.5/24",
+                                            "dns_name": "host1.thesteamedcrab.com"})
+
+    def test_ip_absent_from_netbox_is_not_this_check(self):
+        self.assertEqual(self._drifts([]), [])
 
 
 if __name__ == "__main__":

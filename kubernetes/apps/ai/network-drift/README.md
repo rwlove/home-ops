@@ -22,7 +22,8 @@ A **deterministic, stdlib-only Python detector** (`resources/netbox_sync.py` +
    - **Phase 1** — Omada ↔ NetBox: VLANs, prefixes, infra devices.
    - **Phase 2** — brain **dhcpd** reservations/subnets (via github-mcp) ↔ NetBox
      ip-addresses/prefixes; **DNS** forward-zone names ↔ NetBox `dns_name`
-     (freshness); **k8s** nodes + **LoadBalancer** Service IPs + **Cilium LB
+     (freshness, grouped per IP: a shared VIP drifts only when NetBox's one
+     `dns_name` is none of the names the zone serves for it); **k8s** nodes + **LoadBalancer** Service IPs + **Cilium LB
      pools** (via a scoped read-only ServiceAccount) ↔ NetBox. All
      one-directional (reality → record) except the dns_name freshness check.
 3. Emails Rob via `notify-mcp /send` **only when NEW, actionable drift appears**

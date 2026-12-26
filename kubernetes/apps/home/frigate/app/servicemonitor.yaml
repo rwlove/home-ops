@@ -15,11 +15,27 @@ spec:
     # API port (5000 / `unsecure`), the same port the probes hit for
     # /api/version. The authenticated TLS port (8971 / `http`) is the proxy
     # front and is not needed here. Native since Frigate 0.16; this cluster
-    # runs 0.18.2. No Frigate config required to expose the endpoint.
+    # runs 0.18.4. No Frigate config required to expose the endpoint.
     - port: unsecure
       path: /api/metrics
       interval: 30s
       scrapeTimeout: 10s
+      metricRelabelings:
+        # frigate_{cpu,mem}_usage_percent type="Other" series put each
+        # process's full command line in name/process: go2rtc ffmpeg sources
+        # embed the camera's RTSP credentials, and every recording-segment
+        # move creates a new series (~2.2k/day). The type="Camera" series
+        # carry the same per-camera values without the command line.
+        - action: drop
+          sourceLabels: [__name__, type]
+          separator: ";"
+          regex: "frigate_(cpu|mem)_usage_percent;Other"
+        # Any other series whose name label still carries a URL or ffmpeg path.
+        - action: drop
+          sourceLabels: [name]
+          regex: ".*(rtsp://|/usr/lib/ffmpeg).*"
+        - action: labeldrop
+          regex: cmdline
   namespaceSelector:
     matchNames:
       - home

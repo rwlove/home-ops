@@ -53,6 +53,16 @@ spec:
               - --log-level=debug
               - --metrics-address=:7979
               - --policy=sync
+              # external-dns v0.22.0 changed the default annotation prefix to
+              # external-dns.kubernetes.io/ with NO fallback. Without this pin the
+              # bind instance ignores every external-dns.alpha.kubernetes.io/*
+              # annotation: the internal Service's /hostname (so gateway-int is
+              # never published) and the internal Gateway's /target (so routes
+              # flatten to A records on the LB IP instead of CNAMEs to
+              # gateway-int). The cloudflare instance carries the same pin
+              # (#14161); this one was missed and broke at its 2026-12-17 restart.
+              # TODO: migrate annotations to external-dns.kubernetes.io/ and drop this.
+              - --annotation-prefix=external-dns.alpha.kubernetes.io/
               - --provider=rfc2136
               - --registry=txt
               - --source=crd

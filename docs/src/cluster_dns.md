@@ -67,6 +67,23 @@ hosting the VM nodes. All three replicas used to run in those VMs, which could l
 20-40% of their CPU to hypervisor steal. Switch port counters were ruled out as the
 main cause.
 
+Node link saturation causes the same loss. On 2026-12-25 a downloads pod landed on a
+control-plane node and pushed its 1 GbE link to about half of line rate in each
+direction. The CoreDNS replica on that node took 866 of 1,306 DNS-proxy timeouts in
+an hour; the other two replicas took the rest. Two placement rules keep the two
+apart:
+
+- Every `downloads` StatefulSet requires a node without
+  `node-role.kubernetes.io/control-plane`. That also keeps the bulk traffic off the
+  etcd members.
+- CoreDNS prefers (weight 100) a node with no pod labelled
+  `app.kubernetes.io/part-of: downloads`. It is soft so the hard one-per-node spread
+  can always be met.
+
+To find the replica that is losing packets, count the cilium-agent warnings
+`Timeout waiting for response to forwarded proxied DNS lookup` by the CoreDNS pod IP
+in the message. A healthy cluster spreads them about evenly across the replicas.
+
 ## Why `ndots` is not tuned
 
 With `ndots:5`, a name with fewer than 5 dots is tried with every search

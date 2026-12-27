@@ -2491,6 +2491,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#kubernetes-events-persisted-history" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Kubernetes Events (persisted history)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#loki-ingestion-stalled" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3181,6 +3192,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#kubernetes-events-persisted-history" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Kubernetes Events (persisted history)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#loki-ingestion-stalled" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3655,14 +3677,21 @@ other routes sit above the <code>pushover</code> fallthrough:</p>
   shows it <code>firing</code>, so an alert that resolved, or resolved and went
   back to pending, never gets a stale note. The agent's reply also
   opens with <code>VERDICT: ACTIONABLE</code>, <code>VERDICT: TRANSIENT</code> or
-  <code>VERDICT: NOISE</code>. A <code>NOISE</code> reply is not emailed, and a reply with no
+  <code>VERDICT: NOISE</code> (up to two lines of preamble before it are tolerated
+  and dropped). A <code>NOISE</code> reply is not emailed, and a reply with no
   verdict line is sent unchanged (fail-open). A <code>TRANSIENT</code> reply (a
   rollout, restart or brief blip the agent expects to clear) is held for
   15 minutes (<code>TRANSIENT_WAIT_SECONDS</code>) and re-checked the same way. It
   is emailed, prefixed <code>Still firing after 15 min</code>, only if the alert is
   still firing; if more than 16 notes are already held, or the wait is
   0, it is sent at once. A held note is lost if the bridge pod restarts. This keeps all-clear and "no action needed"
-  notes out of the inbox. A third send-gate covers <strong>device-plugin
+  notes out of the inbox. <strong>Node maintenance</strong>: when the alerted pod (or,
+  for a probe alert, the pods behind its <code>&lt;svc&gt;.&lt;ns&gt;.svc</code> target) ran on a
+  node that was cordoned or rebooted in the last 2 hours, the bridge puts
+  that in the agent's prompt and prefixes the email <code>NODE MAINTENANCE</code>. A
+  cordoned node means a planned drain, so the note is held like <code>TRANSIENT</code>
+  whatever the verdict. A reboot with no cordon may be unplanned, so it is
+  sent at once. A third send-gate covers <strong>device-plugin
   resources</strong>: a Pending pod whose scheduler message says
   <code>Insufficient &lt;domain/resource&gt;</code> (or a pod failing admission with
   <code>no healthy devices</code>) is blocked on that resource's node <em>allocatable</em>,
@@ -3891,9 +3920,42 @@ labels hard).</p>
 <p>Query via the Grafana Explore view (Loki datasource) or <code>logcli</code>
 against <code>http://loki.observability.svc.cluster.local:3100</code> from inside
 the cluster.</p>
+<h3 id="kubernetes-events-persisted-history">Kubernetes Events (persisted history)<a class="headerlink" href="#kubernetes-events-persisted-history" title="Permanent link">&para;</a></h3>
+<p>The API server keeps Events for about an hour, so <code>kubectl get events</code>
+cannot answer "what happened to that pod last night". The OpenTelemetry
+Collector (<code>kubernetes/apps/observability/opentelemetry-collector/</code>) runs
+the <code>k8s_events</code> receiver on its single replica and writes <strong>Warning</strong>
+events to Loki over OTLP (<code>http://loki.observability.svc.cluster.local:3100/otlp</code>),
+so they share Loki's 30d retention. Normal events (Pulled / Created /
+Started / Scheduled churn, about 12x the Warning volume) are dropped on
+purpose.</p>
+<p>Index labels are only <code>service_name="kubernetes-events"</code> and
+<code>k8s_namespace_name</code> (cluster-scoped events such as Node have no namespace
+label). Reason, kind, object name, node, event UID and count are structured
+metadata: filter them with a pipeline stage, not a selector. The log line is
+<code>&lt;Kind&gt;/&lt;object&gt;: &lt;message&gt;</code>.</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a># Everything in a namespace, last 24h (set the Grafana range)
+</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>{service_name="kubernetes-events", k8s_namespace_name="&lt;ns&gt;"}
+</span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a>
+</span><span id="__span-14-4"><a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a># One failure class cluster-wide
+</span><span id="__span-14-5"><a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a>{service_name="kubernetes-events"} | k8s_event_reason="FailedMount"
+</span><span id="__span-14-6"><a id="__codelineno-14-6" name="__codelineno-14-6" href="#__codelineno-14-6"></a>{service_name="kubernetes-events"} | k8s_event_reason=~"OOMKilling|Evicted|BackOff"
+</span><span id="__span-14-7"><a id="__codelineno-14-7" name="__codelineno-14-7" href="#__codelineno-14-7"></a>
+</span><span id="__span-14-8"><a id="__codelineno-14-8" name="__codelineno-14-8" href="#__codelineno-14-8"></a># One object (pod name is in the line and in metadata)
+</span><span id="__span-14-9"><a id="__codelineno-14-9" name="__codelineno-14-9" href="#__codelineno-14-9"></a>{service_name="kubernetes-events"} |= "&lt;pod-name&gt;"
+</span><span id="__span-14-10"><a id="__codelineno-14-10" name="__codelineno-14-10" href="#__codelineno-14-10"></a>
+</span><span id="__span-14-11"><a id="__codelineno-14-11" name="__codelineno-14-11" href="#__codelineno-14-11"></a># Warning volume per reason, for spotting a new failure class
+</span><span id="__span-14-12"><a id="__codelineno-14-12" name="__codelineno-14-12" href="#__codelineno-14-12"></a>sum by (k8s_event_reason) (count_over_time({service_name="kubernetes-events"} | k8s_event_reason != "" [1h]))
+</span></code></pre></div>
+<p>Notes: <code>k8s.event.count</code> is the running total for a recurring event; to avoid
+volume, repeat updates for one event are throttled to one per 5 minutes
+(<code>dedup_interval</code>), so the count on the line can lag the live Event. The
+record timestamp is the event's own time, so a collector restart replays
+recent events as identical lines that Loki de-duplicates. Live, unfiltered
+watching (including Normal events) is still <code>tools/events.sh</code>.</p>
 <h3 id="loki-ingestion-stalled">Loki ingestion stalled<a class="headerlink" href="#loki-ingestion-stalled" title="Permanent link">&para;</a></h3>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>loki
-</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>logs<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>loki<span class="w"> </span>--tail<span class="o">=</span><span class="m">200</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>loki
+</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>logs<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>loki<span class="w"> </span>--tail<span class="o">=</span><span class="m">200</span>
 </span></code></pre></div>
 <p>Loki ships its own alerting rules (<code>kubernetes/apps/observability/loki/app/prometheus-rule.yaml</code>):
 <code>LokiRequestErrors</code> (&gt;10% 5xx over 5m, <code>for: 15m</code>), <code>LokiRequestPanics</code>
@@ -4245,12 +4307,12 @@ observability dependency). Two ingestion paths, both OTLP:</p>
   skip-collector shortcut for early debugging of a single
   OTel-instrumented app; loses the k8s-attribute enrichment.</li>
 </ul>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="c1"># Collector health (traces-only pipeline: otlp -&gt; memory_limiter -&gt; k8s_attributes -&gt; batch -&gt; otlp/tempo)</span>
-</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>logs<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>opentelemetry-collector<span class="w"> </span>--tail<span class="o">=</span><span class="m">100</span>
-</span><span id="__span-15-3"><a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>
-</span><span id="__span-15-4"><a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="c1"># Tempo health</span>
-</span><span id="__span-15-5"><a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>tempo
-</span><span id="__span-15-6"><a id="__codelineno-15-6" name="__codelineno-15-6" href="#__codelineno-15-6"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>logs<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>tempo<span class="w"> </span>--tail<span class="o">=</span><span class="m">200</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="c1"># Collector health (traces-only pipeline: otlp -&gt; memory_limiter -&gt; k8s_attributes -&gt; batch -&gt; otlp/tempo)</span>
+</span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>logs<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>opentelemetry-collector<span class="w"> </span>--tail<span class="o">=</span><span class="m">100</span>
+</span><span id="__span-16-3"><a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a>
+</span><span id="__span-16-4"><a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="c1"># Tempo health</span>
+</span><span id="__span-16-5"><a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>tempo
+</span><span id="__span-16-6"><a id="__codelineno-16-6" name="__codelineno-16-6" href="#__codelineno-16-6"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>logs<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>tempo<span class="w"> </span>--tail<span class="o">=</span><span class="m">200</span>
 </span></code></pre></div>
 <p>Query traces via Grafana Explore (Tempo datasource) — search by
 <code>k8s.namespace.name</code> / <code>k8s.pod.name</code> attribute, or by trace ID if
@@ -4315,8 +4377,8 @@ and sibling <code>prometheusrule-*.yaml</code> files). If a rule referencing
 <code>kube_*</code> metrics goes permanently inactive (not firing, not resolving
 — just gone), check <code>kube-state-metrics</code> is <code>Running</code>+<code>Ready</code> before
 suspecting the rule itself:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>kube-state-metrics
-</span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>prom_execute_query<span class="w"> </span><span class="s1">'up{job=~".*kube-state-metrics.*"}'</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>kube-state-metrics
+</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>prom_execute_query<span class="w"> </span><span class="s1">'up{job=~".*kube-state-metrics.*"}'</span>
 </span></code></pre></div>
 <h2 id="certificate-expiry">Certificate expiry<a class="headerlink" href="#certificate-expiry" title="Permanent link">&para;</a></h2>
 <p>Two independent views, added 2026-12-05 after a review found that nothing

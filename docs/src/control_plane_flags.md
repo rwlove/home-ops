@@ -27,13 +27,37 @@ The controller-manager and scheduler have the same layout
 
 | Component | Flag | Why |
 |---|---|---|
-| apiserver, controller-manager, scheduler | `feature-gates=ClusterTrustBundle,ClusterTrustBundleProjection,PodCertificateRequest` | APIs the kagent substrate's pod mTLS certificates use |
-| apiserver | `runtime-config=certificates.k8s.io/v1alpha1,v1beta1` | Serves those APIs |
+| apiserver | `runtime-config=certificates.k8s.io/v1beta1` | Serves the v1beta1 pod-certificate APIs that a client still watches. See [Pod-certificate gates](#pod-certificate-gates-ga-in-137) |
 | apiserver | `kubelet-certificate-authority=/etc/kubernetes/pki/ca.crt` | Verifies kubelet serving certificates on logs/exec/port-forward (see [Kubelet Tuning](kubelet_tuning.md#serving-certificates)) |
 | apiserver | `audit-policy-file`, `audit-log-path`, `audit-log-maxage`, `audit-log-maxbackup`, `audit-log-maxsize` (+ `audit-policy` / `audit-log` extraVolumes) | Audit log (see [Apiserver Audit Logging](apiserver_audit_logging.md)). The policy file must be on the node before rendering: `just cluster audit-policy-sync` |
 | apiserver, controller-manager, scheduler | `profiling=false` | Removes the `/debug/pprof` handlers from the secure ports. Nothing in the repo scrapes pprof. Declared in `init/clusterconfiguration.yaml` (security lockdown 2026-12-10); applied to all three masters 2026-12-13 |
 | controller-manager, scheduler | `bind-address=0.0.0.0` | Lets Prometheus scrape :10257 / :10259 from a pod. It also exposes both ports on every node interface; closing that is the host-firewall work in [etcd metrics and the host firewall](#etcd-metrics-and-the-host-firewall) |
 | etcd | `listen-metrics-urls=http://0.0.0.0:2381`, `heartbeat-interval=250`, `election-timeout=2500` | Metrics for the kubeEtcd ServiceMonitor; raft timers in [etcd Raft Timer Tuning](etcd_raft_timers.md) |
+
+## Pod-certificate gates (GA in 1.37)
+
+The kagent substrate's pod mTLS certificates use the ClusterTrustBundle,
+ClusterTrustBundleProjection and PodCertificateRequest APIs. On 1.36 they were
+beta and needed `feature-gates=...=true` on the apiserver, controller-manager,
+scheduler and kubelet, plus `runtime-config` for `certificates.k8s.io/v1alpha1`
+and `v1beta1`. On 1.37 all three are GA: every component reports
+`kubernetes_feature_enabled{stage=""}`, and the resources are served at
+`certificates.k8s.io/v1`.
+
+Since 2026-12-27 the gates and the `v1alpha1` runtime-config are gone from
+`init/clusterconfiguration.yaml` and from the `kubeadm-config` and
+`kubelet-config` ConfigMaps. A gate set on a GA feature does nothing, and once
+Kubernetes deletes a gate, a component that still sets it fails to start. The
+running manifests and each node's `/var/lib/kubelet/config.yaml` still carry the
+old flags until the 1.38 `kubeadm upgrade` re-renders them from the ConfigMaps.
+No component is restarted just for this, because the change makes no
+difference to behavior.
+
+`runtime-config=certificates.k8s.io/v1beta1=true` stays. A client still holds
+a v1beta1 watch on ClusterTrustBundles (`apiserver_requested_deprecated_apis`
+reports `removed_release="1.40"`), and the audit policy doesn't log reads, so it
+isn't identified yet. The likely candidate is the substrate's `podcertcontroller`.
+Drop the flag once that metric no longer lists `certificates.k8s.io`.
 
 ## etcd metrics and the host firewall
 

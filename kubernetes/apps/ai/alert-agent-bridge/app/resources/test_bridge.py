@@ -812,6 +812,165 @@ class OomExtraction(unittest.TestCase):
             self.assertEqual(bridge._workload(pod), want)
 
 
+# Regression case: the 2026-12-27 "kagent enrichment: OllamaWedged" email (13:12 EST).
+# worker7 was drained and rebooted, so ollama-0 (pinned to its P40) could not run and every
+# probe failed. The reply put VERDICT: TRANSIENT on line 2 behind a preamble, so the parse
+# failed open and skipped the hold; the probe recovered ~2 min after the send. The body
+# called it a slow model warm-up. Live values: worker7 booted 1798394853 (13:07:33 EST),
+# cordoned within the window; ollama-0 created 1798394139 (12:55:39 EST).
+OLLAMA_EXPR = 'avg_over_time(probe_success{instance=~"https?://ollama\\\\.ai\\\\.svc.*/api/embed"}[11m]) == 0'
+OLLAMA_PAYLOAD = {"alerts": [{
+    "status": "firing",
+    "labels": {"alertname": "OllamaWedged", "severity": "critical",
+               "namespace": "observability", "job": "probe/observability/ollama-embed",
+               "instance": "http://ollama.ai.svc.cluster.local:11434/api/embed"},
+    "annotations": {"summary": "ollama (P40) synthetic embed probe failing"},
+    "generatorURL": "http://prometheus.example.test/graph?" + urllib.parse.urlencode(
+        {"g0.expr": OLLAMA_EXPR, "g0.tab": "1"}),
+}]}
+OLLAMA_REPLY = (
+    "OllamaWedged triage — focusing on the listed alert.\n\n"
+    "VERDICT: TRANSIENT\n\n"
+    "The ollama-0 pod is 15 minutes old, 0 restarts, Ready 1/1. The bge-m3 model is not yet "
+    "loaded. The 15-minute age likely means the model is still warming up into VRAM."
+)
+W7 = "worker7.thesteamedcrab.com"
+
+
+class MaintProm:
+    """Instant-query fixture for _maintenance_findings: the 13:12 EST state by default."""
+
+    def __init__(self, booted=(W7,), cordoned=(W7,), still=(), nodes=(W7,),
+                 created=1798394139.0, down=False):
+        self.booted, self.cordoned, self.still = booted, cordoned, still
+        self.nodes, self.created, self.down = nodes, created, down
+        self.queries = []
+
+    def __call__(self, query):
+        self.queries.append(query)
+        if self.down:
+            return None
+        if "node_boot_time_seconds" in query:
+            return [({"instance": n + ":9100", "nodename": n}, "1798394853") for n in self.booted]
+        if "max_over_time(kube_node_spec_unschedulable" in query:
+            return [({"node": n}, "1") for n in self.cordoned]
+        if "kube_node_spec_unschedulable" in query:
+            return [({"node": n}, "1") for n in self.still]
+        if "kube_pod_info" in query:
+            return [({"node": n}, "1") for n in self.nodes]
+        if "kube_pod_created" in query:
+            return [({"pod": "ollama-0"}, str(self.created))] if self.created else []
+        return []
+
+
+def maint_handle(reply, prom, payload=None):
+    """_handle() with the still-firing recheck true and the hold recorded, not waited."""
+    FakeTimer.made = []
+    bridge._transient_pending = 0
+    sent = []
+    with mock.patch.object(bridge, "_call_agent", return_value=reply) as agent, \
+            mock.patch.object(bridge, "_prom_opt", prom), \
+            mock.patch.object(bridge, "PROM_URL", "http://prometheus.example.test"), \
+            mock.patch.object(bridge, "_still_active", return_value=True), \
+            mock.patch.object(bridge, "TRANSIENT_WAIT", 900), \
+            mock.patch.object(bridge.threading, "Timer", FakeTimer), \
+            mock.patch.object(bridge, "_notify", lambda subj, body: sent.append((subj, body))), \
+            mock.patch.object(bridge.time, "sleep"):
+        bridge._sem.acquire()  # _handle() releases it in its finally
+        bridge._handle(payload or OLLAMA_PAYLOAD)
+    return sent, agent.call_args[0][0]
+
+
+class OllamaWedgedMissReproduced(unittest.TestCase):
+    def setUp(self):
+        self.sent, self.prompt = maint_handle(OLLAMA_REPLY, MaintProm())
+
+    def test_verdict_behind_a_preamble_is_parsed_and_held(self):
+        self.assertEqual(self.sent, [])
+        self.assertEqual(len(FakeTimer.made), 1)
+
+    def test_held_note_carries_the_maintenance_evidence(self):
+        body = FakeTimer.made[0].args[2]
+        self.assertTrue(body.startswith("NODE MAINTENANCE (automated check):"))
+        self.assertIn("ai/ollama: node worker7 was cordoned (drained) and rebooted at "
+                      "12-27 13:07 EST in the last 2h; the pod was recreated at 12-27 12:55 EST",
+                      body)
+        self.assertIn("--- agent note (unverified) ---\nThe ollama-0 pod", body)
+        self.assertNotIn("VERDICT", body)
+        self.assertNotIn("focusing on the listed alert", body)
+
+    def test_evidence_reaches_the_agent_prompt(self):
+        self.assertIn("node worker7 was cordoned (drained) and rebooted", self.prompt)
+        self.assertIn("the outage is node maintenance", self.prompt)
+
+    def test_probe_target_resolves_to_the_service_pods(self):
+        self.assertEqual(bridge._maint_targets(bridge._firing(OLLAMA_PAYLOAD)),
+                         [("ai", "ollama|ollama-.*", "ai/ollama")])
+
+
+class MaintenanceHold(unittest.TestCase):
+    def test_planned_maintenance_holds_even_an_actionable_verdict(self):
+        sent, _ = maint_handle("VERDICT: ACTIONABLE\nollama is wedged, restart it.", MaintProm())
+        self.assertEqual(sent, [])
+        self.assertEqual(len(FakeTimer.made), 1)
+
+    def test_still_cordoned_is_said(self):
+        maint_handle("VERDICT: ACTIONABLE\nx", MaintProm(still=(W7,)))
+        self.assertIn("node worker7 is still cordoned", FakeTimer.made[0].args[2])
+
+    def test_reboot_without_cordon_is_sent_now_as_possibly_unplanned(self):
+        sent, _ = maint_handle("VERDICT: ACTIONABLE\nollama down.", MaintProm(cordoned=()))
+        self.assertEqual(FakeTimer.made, [])
+        self.assertIn("rebooted at 12-27 13:07 EST", sent[0][1])
+        self.assertIn("may have been unplanned", sent[0][1])
+
+    def test_no_maintenance_leaves_the_reply_alone(self):
+        sent, _ = maint_handle("VERDICT: ACTIONABLE\nollama down.",
+                               MaintProm(booted=(), cordoned=()))
+        self.assertEqual(sent[0][1], "ollama down.")
+        self.assertEqual(FakeTimer.made, [])
+
+    def test_maintenance_on_another_node_does_not_count(self):
+        sent, _ = maint_handle("VERDICT: ACTIONABLE\nollama down.",
+                               MaintProm(booted=("worker2.thesteamedcrab.com",),
+                                         cordoned=("worker2.thesteamedcrab.com",)))
+        self.assertEqual(sent[0][1], "ollama down.")
+
+    def test_noise_is_still_suppressed(self):
+        self.assertEqual(maint_handle("VERDICT: NOISE\nResolved.", MaintProm())[0], [])
+        self.assertEqual(FakeTimer.made, [])
+
+    def test_prometheus_down_fails_open(self):
+        sent, _ = maint_handle("VERDICT: ACTIONABLE\nollama down.", MaintProm(down=True))
+        self.assertEqual(sent[0][1], "ollama down.")
+
+    def test_check_exception_fails_open(self):
+        with mock.patch.object(bridge, "_maint_targets", side_effect=RuntimeError("boom")):
+            self.assertEqual(bridge._maintenance_findings(bridge._firing(OLLAMA_PAYLOAD)), [])
+
+    def test_pod_label_is_used_when_present(self):
+        payload = oom_payload("ollama-0", "main", "ai")
+        self.assertEqual(bridge._maint_targets(bridge._firing(payload)),
+                         [("ai", "ollama\\-0", "ai/ollama-0")])
+
+    def test_alert_without_a_target_makes_no_queries(self):
+        prom = MaintProm()
+        with mock.patch.object(bridge, "_prom_opt", prom), \
+                mock.patch.object(bridge, "PROM_URL", "http://prometheus.example.test"):
+            self.assertEqual(bridge._maintenance_findings(bridge._firing(LOKI_PAYLOAD)), [])
+        self.assertEqual(prom.queries, [])
+
+
+class VerdictPreamble(unittest.TestCase):
+    def test_two_preamble_lines_are_tolerated_and_dropped(self):
+        self.assertEqual(bridge._split_verdict("Triage.\nScope: one alert.\nVERDICT: NOISE\nx"),
+                         ("noise", "x"))
+
+    def test_verdict_deep_in_the_reply_does_not_count(self):
+        reply = "a\nb\nc\nVERDICT: NOISE\nx"
+        self.assertEqual(bridge._split_verdict(reply), (None, reply))
+
+
 if __name__ == "__main__":
     os.environ.setdefault("PYTHONHASHSEED", "0")
     unittest.main()

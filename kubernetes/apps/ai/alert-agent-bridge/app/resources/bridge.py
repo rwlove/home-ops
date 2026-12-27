@@ -35,6 +35,10 @@ Design points:
     fills the cgroup, a steady climb that each kill resets, an image change in the last
     7d), and a send-gate (_oom_limit_gate) prepends them to any reply that still advises
     raising the memory limit (2026-12-27: both such proposals that day were wrong).
+  * Node-maintenance check: when the alerted pod (or, for a probe alert, the pods behind
+    its <svc>.<ns>.svc target) ran on a node that was cordoned or rebooted in the last 2h,
+    the pre-gather and the email say so, and a planned drain/reboot is held like a
+    TRANSIENT verdict (2026-12-27 OllamaWedged: a worker7 reboot read as a model warm-up).
   * Problems-only send-gates. Before sending, the bridge waits, then re-checks that at
     least one alert in the group is still FIRING (_still_active): its expression still
     matches AND Prometheus still has it firing, so an alert that resolved and went back
@@ -258,17 +262,23 @@ def _still_active(alerts):
 # opens its reply with a VERDICT line. NOISE is not sent (the page already went out via
 # AlertManager), ACTIONABLE is sent with the line stripped, TRANSIENT is held and re-checked
 # (_defer_transient), and a missing or garbled line sends the reply unchanged (fail open).
-# Tolerates stray markdown around the line.
+# Tolerates stray markdown around the line, and up to VERDICT_PREAMBLE_LINES lines of
+# preamble before it: 2026-12-27 OllamaWedged opened "OllamaWedged triage — focusing on the
+# listed alert." and put VERDICT: TRANSIENT on line 2, so the parse failed open and the note
+# skipped the hold it would have been dropped by (the probe recovered ~2 min after the send).
 _VERDICT = re.compile(
-    r"\A[\s*_#>`]*VERDICT[\s*_`]*:[\s*_`]*(ACTIONABLE|TRANSIENT|NOISE)\b[^\n]*(?:\n|\Z)",
-    re.IGNORECASE)
+    r"^[ \t*_#>`]*VERDICT[\s*_`]*:[\s*_`]*(ACTIONABLE|TRANSIENT|NOISE)\b[^\n]*(?:\n|\Z)",
+    re.IGNORECASE | re.MULTILINE)
+VERDICT_PREAMBLE_LINES = 2
 
 
 def _split_verdict(text):
-    """(verdict, body). verdict is 'actionable', 'transient' or 'noise', or None when the
-    reply does not open with a VERDICT line, in which case body is the reply unchanged."""
-    m = _VERDICT.match(text or "")
-    if not m:
+    """(verdict, body). verdict is 'actionable', 'transient' or 'noise', or None when no
+    VERDICT line starts one of the reply's first few lines, in which case body is the reply
+    unchanged. The preamble before the line is dropped with it."""
+    m = _VERDICT.search(text or "")
+    if not m or sum(1 for ln in text[:m.start()].splitlines()
+                    if ln.strip()) > VERDICT_PREAMBLE_LINES:
         return None, text
     return m.group(1).lower(), text[m.end():].lstrip()
 
@@ -374,6 +384,7 @@ def _pregather(alerts):
 
     for a in _oom_targets(alerts):
         lines.extend("  " + f for f in _oom_findings(*a))
+    lines.extend("  " + f for f, _ in _maintenance_findings(alerts))
 
     if not lines:
         return ""
@@ -385,7 +396,9 @@ def _pregather(alerts):
         "working_set_peak, which excludes reclaimable page cache. usage_peak at or near the "
         "limit while working_set_peak is far below means a page-cache-driven OOM under heavy "
         "file I/O, not a contradiction: a bigger limit only holds more cache, so find the "
-        "I/O path that fills it. A healthy node "
+        "I/O path that fills it. A line saying the pod's node was cordoned or rebooted in "
+        "the last hours means the outage is node maintenance: say so, and do not blame the "
+        "workload or its history. A healthy node "
         "does NOT rule out a per-container cgroup-limit OOM. If a pod is unhealthy, pull its "
         "failing container's logs via Loki to confirm before concluding.)"
     )
@@ -537,6 +550,110 @@ def _oom_limit_gate(text, alerts):
     except Exception as e:  # noqa: BLE001 -- a gate bug must not eat the enrichment
         log("oom gate failed (%r) — enrichment passed through unchanged" % e)
         return text
+
+
+# --- Node-maintenance check ---------------------------------------------------------------
+# 2026-12-27 OllamaWedged: worker7 was drained and rebooted, so ollama-0 (pinned to its P40)
+# had nowhere to run for ~15 min and every probe failed. The enrichment called it a slow model
+# warm-up and walked through an old OOM history. One query answers it: the node the pod ran on
+# booted minutes ago and was cordoned. Probe alerts carry no pod label, so the target is also
+# recovered from a <service>.<namespace>.svc host in the probe's instance/target label.
+MAINT_WINDOW_SECONDS = 7200
+_SVC_HOST = re.compile(r"\b([a-z0-9](?:[-a-z0-9]*[a-z0-9])?)\.([a-z0-9](?:[-a-z0-9]*[a-z0-9])?)"
+                       r"\.svc\b")
+_DNS_LABEL = re.compile(r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?")
+
+
+def _maint_targets(alerts):
+    """(namespace, pod regex, display name) per alert: its pod label, else the pods named after
+    the service in a <svc>.<ns>.svc probe target (a StatefulSet/Deployment pod is <svc>-...)."""
+    out = []
+    for a in alerts[:MAX_ALERTS]:
+        lbl = a.get("labels") or {}
+        ns, pod = a.get("namespace", ""), a.get("pod", "")
+        if pod and _DNS_LABEL.fullmatch(pod) and _DNS_LABEL.fullmatch(ns):
+            t = (ns, re.escape(pod), "%s/%s" % (ns, pod))
+        else:
+            m = None
+            for k in ("instance", "target", "url", "service_url"):
+                m = _SVC_HOST.search(lbl.get(k, ""))
+                if m:
+                    break
+            if not m:
+                continue
+            svc, sns = m.group(1), m.group(2)
+            t = (sns, "%s|%s-.*" % (re.escape(svc), re.escape(svc)), "%s/%s" % (sns, svc))
+        if t not in out:
+            out.append(t)
+    return out[:MAX_PREGATHER_PODS]
+
+
+def _node_of(labels):
+    """kube node name from a node-exporter series (instance "<node>:9100")."""
+    return (labels.get("nodename") or labels.get("kubernetes_node")
+            or labels.get("instance", "").rsplit(":", 1)[0])
+
+
+def _maintenance_findings(alerts):
+    """[(line, planned)] for each alert target whose node booted or was cordoned in the last
+    MAINT_WINDOW_SECONDS. planned = the node was cordoned (a drain), not just rebooted. []
+    when nothing lines up or Prometheus can't say. FAIL OPEN: errors return []."""
+    try:
+        targets = _maint_targets(alerts)
+        if not targets:
+            return []
+        w = "%ds" % MAINT_WINDOW_SECONDS
+        booted = {}
+        for m, v in _prom('max by (instance, nodename) (node_boot_time_seconds > time() - %d)'
+                          % MAINT_WINDOW_SECONDS):
+            if _node_of(m):
+                booted[_node_of(m)] = v
+        cordoned = {m.get("node") for m, _ in _prom(
+            'max by (node) (max_over_time(kube_node_spec_unschedulable[%s])) == 1' % w)}
+        still = {m.get("node") for m, _ in _prom(
+            'max by (node) (kube_node_spec_unschedulable) == 1')}
+        if not booted and not cordoned:
+            return []
+        out = []
+        for ns, rx, who in targets:
+            sel = 'namespace="%s",pod=~"%s"' % (ns, _promql_str(rx))
+            nodes = sorted({m.get("node", "") for m, _ in _prom(
+                'max by (node) (max_over_time(kube_pod_info{%s,node!=""}[%s]))' % (sel, w))}
+                - {""})
+            hit = [n for n in nodes if n in booted or n in cordoned]
+            if not hit:
+                continue
+            created = sorted(float(v) for _, v in _prom(
+                'max by (pod, uid) (kube_pod_created{%s} > time() - %d)'
+                % (sel, MAINT_WINDOW_SECONDS)))
+            for n in hit:
+                did = []
+                if n in cordoned:
+                    did.append("is still cordoned" if n in still else "was cordoned (drained)")
+                if n in booted:
+                    did.append("rebooted at %s" % _fmt_et(booted[n]))
+                line = "%s: node %s %s in the last %dh" % (
+                    who, _short(n), " and ".join(did), MAINT_WINDOW_SECONDS // 3600)
+                if created:
+                    line += "; the pod was recreated at %s" % _fmt_et(created[-1])
+                planned = n in cordoned
+                line += (". This lines up with node maintenance (drain/reboot), not a fault in "
+                         "the workload." if planned else
+                         ". No cordon was seen, so the reboot may have been unplanned: check "
+                         "the node.")
+                out.append((line, planned))
+        return out
+    except Exception as e:  # noqa: BLE001 -- best-effort evidence
+        log("maintenance check failed: %r" % e)
+        return []
+
+
+def _maintenance_note(text, findings):
+    """Prepend the maintenance evidence to the agent's note (kept verbatim)."""
+    if not findings:
+        return text
+    head = ["NODE MAINTENANCE (automated check):"] + ["- " + f for f, _ in findings]
+    return "\n".join(head) + "\n\n--- agent note (unverified) ---\n" + text
 
 
 # --- Extended-resource (device-plugin) evidence + completeness gate ----------------------
@@ -1078,14 +1195,25 @@ def _handle(payload):
         # Extended-resource completeness gate (see _ext_resource_gate) and OOM limit-bump
         # gate (see _oom_limit_gate). Both fail open.
         gated = _oom_limit_gate(_ext_resource_gate(body), alerts)
+        flagged = gated != body
         # Verdict gate (see _split_verdict). If the extended-resource gate flagged the
         # reply, the agent missed a real problem, so that outranks a NOISE verdict.
-        if verdict == "noise" and gated == body:
+        if verdict == "noise" and not flagged:
             log("agent judged [%s] noise — enrichment suppressed (AlertManager paged "
                 "independently)" % names)
             return
+        # Node-maintenance check (see _maintenance_findings). It adds context, not a missed
+        # problem, so it never overrides the gates above. A planned drain/reboot is held like
+        # TRANSIENT whatever the verdict: it usually clears once the pod is rescheduled, and
+        # the hold still sends it if the alert outlasts the wait.
+        maint = _maintenance_findings(alerts)
+        gated = _maintenance_note(gated, maint)
+        planned = any(p for _, p in maint)
+        if planned and verdict != "transient":
+            log("[%s] lines up with node maintenance — holding as transient" % names)
         # Transient hold (see _defer_transient). Same precedence: a flagged reply is sent now.
-        if verdict == "transient" and gated == body and _defer_transient(alerts, names, gated):
+        if ((verdict == "transient" or planned) and not flagged
+                and _defer_transient(alerts, names, gated)):
             return
         _notify("kagent enrichment: %s" % names, gated)
         log("enrichment sent for [%s]" % names)

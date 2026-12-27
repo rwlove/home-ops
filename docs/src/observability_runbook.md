@@ -230,14 +230,21 @@ other routes sit above the `pushover` fallthrough:
   shows it `firing`, so an alert that resolved, or resolved and went
   back to pending, never gets a stale note. The agent's reply also
   opens with `VERDICT: ACTIONABLE`, `VERDICT: TRANSIENT` or
-  `VERDICT: NOISE`. A `NOISE` reply is not emailed, and a reply with no
+  `VERDICT: NOISE` (up to two lines of preamble before it are tolerated
+  and dropped). A `NOISE` reply is not emailed, and a reply with no
   verdict line is sent unchanged (fail-open). A `TRANSIENT` reply (a
   rollout, restart or brief blip the agent expects to clear) is held for
   15 minutes (`TRANSIENT_WAIT_SECONDS`) and re-checked the same way. It
   is emailed, prefixed `Still firing after 15 min`, only if the alert is
   still firing; if more than 16 notes are already held, or the wait is
   0, it is sent at once. A held note is lost if the bridge pod restarts. This keeps all-clear and "no action needed"
-  notes out of the inbox. A third send-gate covers **device-plugin
+  notes out of the inbox. **Node maintenance**: when the alerted pod (or,
+  for a probe alert, the pods behind its `<svc>.<ns>.svc` target) ran on a
+  node that was cordoned or rebooted in the last 2 hours, the bridge puts
+  that in the agent's prompt and prefixes the email `NODE MAINTENANCE`. A
+  cordoned node means a planned drain, so the note is held like `TRANSIENT`
+  whatever the verdict. A reboot with no cordon may be unplanned, so it is
+  sent at once. A third send-gate covers **device-plugin
   resources**: a Pending pod whose scheduler message says
   `Insufficient <domain/resource>` (or a pod failing admission with
   `no healthy devices`) is blocked on that resource's node *allocatable*,

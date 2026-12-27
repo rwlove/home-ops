@@ -94,7 +94,7 @@ Ceph dashboard (visual OSD tree, pool graphs, PG state) is reachable at
 `ceph df` is the source of truth for pool-level usage. Before approving
 any change that grows `ceph-block` footprint (new large PVC, volume
 expansion), confirm free capacity in the target pool is comfortably
-above the request — this is an 8-OSD cluster with no automatic
+above the request — this is a 9-OSD cluster with no automatic
 node-add path, so headroom doesn't self-correct.
 
 ### If Ceph looks unhealthy
@@ -106,6 +106,38 @@ specific ghost-PG failure mode this cluster has hit more than once
 (mount stuck `ContainerCreating`, `rbd unmap` returns `EBUSY` with no
 holders). For OSD loss, mon quorum loss, or full-cluster loss, that's
 DR territory — go to [`rook_ceph_dr.md`](rook_ceph_dr.md).
+
+### Ceph image upgrades — no cordoned OSD hosts
+
+The CephCluster lists its storage nodes explicitly (`useAllNodes: false`),
+and Rook drops any **unschedulable (cordoned)** node from that list on each
+reconcile. A Ceph image bump merged while an OSD host is cordoned upgrades
+every other daemon, marks the CephCluster `Ready` at the new version, and
+silently leaves that host's OSD on the old image. The operator logs only a
+warning:
+
+```text
+op-osd: not updating OSD <n> on node "<host>". node no longer exists in the storage spec.
+```
+
+RGW then stays on the old image too: the object-store controller waits for
+the lowest OSD version to reach the target (`waiting for ceph upgrade to
+finish`). Uncordoning the node afterwards does **not** trigger a new
+reconcile. Hit on 2026-12-27 (20.2.4 → 20.2.5, osd.0 on a host cordoned for
+a mon failover).
+
+- **Before merging:** `kubectl get nodes` shows no OSD host
+  `SchedulingDisabled`. Uncordon it first, or plan the nudge below.
+- **Done means `ceph versions` shows one version for every daemon type.**
+  CephCluster `Ready` at the new version is not enough.
+- **If a host was skipped:** uncordon it, then restart the operator, which is
+  stateless and has no spec change, so there's no GitOps drift:
+
+  ```sh
+  kubectl -n rook-ceph delete pod -l app=rook-ceph-operator
+  ```
+
+  The skipped OSD then restarts on the new image, followed by RGW.
 
 ## Longhorn
 

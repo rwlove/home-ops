@@ -178,6 +178,11 @@ The per-node critical path dropped from ~40 min to ~7–10 min once these were i
   aborted run leaves the node cordoned with its OSD `Pending` → ceph stuck at
   N-1/N → the next `ceph_gate` hangs. **Uncordon** the node so the OSD
   reschedules.
+- **Cordoned OSD host skipped by a Ceph upgrade** (2026-12-27, not a k8s run).
+  Rook drops cordoned nodes from its storage node list, so a Ceph image bump
+  leaves that host's OSD on the old version. Never let a Ceph image bump overlap
+  a node left cordoned. See
+  [Ceph image upgrades](storage_operations.md#ceph-image-upgrades--no-cordoned-osd-hosts).
 - **Stalled replica rebuild.** A replica rebuilding from a source that was on an
   evicted node freezes (progress static, 0 MB/s). **Delete the stuck replica**
   so it re-rebuilds from a healthy source. (Clearing by delete avoids this.)

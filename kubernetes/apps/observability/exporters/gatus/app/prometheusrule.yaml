@@ -1,0 +1,113 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: gatus-rules
+spec:
+  groups:
+    # Watches the domain REGISTRATION, which every public route depends on:
+    # external-dns and cloudflared records, the Cloudflare zone, and the
+    # DNS-01 challenges behind the gateway certificate. TLS cert expiry is
+    # covered separately (tls-cert-expiry in blackbox-exporter, cert-manager).
+    #
+    #   - DomainRegistrationExpiringSoon (warning): 14 to 45 days left.
+    #   - DomainRegistrationExpiryImminent (critical): under 14 days left.
+    #   - DomainExpiryLookupFailing (warning): the registry lookup has
+    #     failed (or the domain has lapsed) for 12h.
+    #   - DomainExpiryMetricAbsent (warning): Gatus has reported nothing for
+    #     6h. A silent prober must not read as "nothing is expiring". A prober
+    #     that is down is also caught by TargetDown.
+    #
+    # Gatus (config/endpoint/endpoint.go, metrics/metrics.go, v5.38.0) does NOT
+    # clear the gauge when a lookup fails. On a failed lookup it records an
+    # error and sets success=0; the expiry gauge is only written when the value
+    # is non-zero, so it keeps its last value (stale), and some failure paths
+    # publish a huge negative number. The endpoint's condition is
+    # `[DOMAIN_EXPIRATION] > 0s`, so endpoint_success is 1 only for a good
+    # lookup of a live registration. The two expiry alerts therefore require
+    # endpoint_success == 1 and a positive value: a failed lookup is never paged
+    # as "expires in N days" or "expires today"; DomainExpiryLookupFailing
+    # catches it instead.
+    #
+    # The two expiry alerts cover disjoint ranges, so a domain pages once, and
+    # they are separate alertnames on purpose: the Alertmanager inhibit rule
+    # matches alertname+namespace only, so a shared name would let one
+    # severity mute the other.
+    #
+    # Expiry moves one day at a time, so `for: 1h` costs nothing and keeps a
+    # single bad lookup from firing. Registrars renew early (auto-renew starts
+    # 30 to 60 days out), so the 45-day warning is a real "auto-renew did not
+    # happen" signal, not noise.
+    #
+    # Unit tests: prometheusrule.test.yaml.
+    - name: domain-registration-expiry
+      rules:
+        - alert: DomainRegistrationExpiringSoon
+          annotations:
+            summary: Domain registration expires in {{ $value | humanize }} days
+            description: |-
+              The domain registration has {{ $value | humanize }} days left.
+              external-dns, cloudflared, the Cloudflare zone and the gateway
+              certificate renewals all depend on it. Check auto-renew and the
+              payment method at the registrar, then renew manually if needed.
+              Gatus caches a good lookup for 3 to 10 days, so the value can lag
+              a renewal by that long.
+          expr: |-
+            (
+              gatus_results_domain_expiration_seconds{group="domain-registration"} / 86400 < 45
+              and
+              gatus_results_domain_expiration_seconds{group="domain-registration"} / 86400 >= 14
+            )
+            and on (key)
+            gatus_results_endpoint_success{group="domain-registration"} == 1
+          for: 1h
+          labels:
+            severity: warning
+
+        - alert: DomainRegistrationExpiryImminent
+          annotations:
+            summary: Domain registration expires in {{ $value | humanize }} days
+            description: |-
+              The domain registration has {{ $value | humanize }} days left.
+              Every public route, DNS record and certificate renewal stops
+              working when it lapses. Renew it at the registrar now.
+          expr: |-
+            (
+              gatus_results_domain_expiration_seconds{group="domain-registration"} / 86400 < 14
+              and
+              gatus_results_domain_expiration_seconds{group="domain-registration"} > 0
+            )
+            and on (key)
+            gatus_results_endpoint_success{group="domain-registration"} == 1
+          for: 1h
+          labels:
+            severity: critical
+
+        - alert: DomainExpiryLookupFailing
+          annotations:
+            summary: Domain registry lookup has failed for 12h
+            description: |-
+              Gatus cannot read the domain's expiry date (RDAP, then WHOIS), or
+              the registration has already lapsed. Until it recovers, the expiry
+              alerts are blind. Check the Gatus logs
+              (`kubectl -n observability logs deploy/gatus`), egress to TCP 43
+              and 443 (CiliumNetworkPolicy gatus-allow), and the registrar for
+              the real expiry date.
+          expr: gatus_results_endpoint_success{group="domain-registration"} == 0
+          for: 12h
+          labels:
+            severity: warning
+
+        - alert: DomainExpiryMetricAbsent
+          annotations:
+            summary: No domain expiry metrics for 6h
+            description: |-
+              Prometheus has no `gatus_results_domain_expiration_seconds`
+              series. The Gatus target is gone, scraping fails, or no lookup has
+              ever succeeded (`kubectl -n observability get cm gatus-config`).
+              The domain registration expiry alerts are blind until it returns.
+          expr: absent(gatus_results_domain_expiration_seconds{group="domain-registration"})
+          for: 6h
+          labels:
+            severity: warning

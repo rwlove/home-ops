@@ -25,6 +25,7 @@ For named recurring failure modes with a documented root cause see
 | `kube-state-metrics` | Cluster object-state metrics (pods, deployments, PVCs, …) | `kubernetes/apps/observability/kube-state-metrics/` |
 | `silence-operator` | GitOps-managed Alertmanager silences | `kubernetes/apps/observability/silence-operator/` |
 | `blackbox-exporter` | ICMP / TCP / HTTP / custom-module probes | `kubernetes/apps/observability/exporters/blackbox-exporter/` |
+| `gatus` | Headless domain registration expiry prober (RDAP, WHOIS fallback); no UI | `kubernetes/apps/observability/exporters/gatus/` |
 | KEDA | Scales opted-in apps to 0 while their NFS server is down (see [zeroscaler.md](zeroscaler.md)) | `kubernetes/apps/observability/keda/` |
 
 Retention and durability, for reference when triaging "why is this data
@@ -898,6 +899,42 @@ What to do:
   a down listener, a failed verification, and the probe not reporting at all
   (after 1h30m to 2h); the admin-UI wedge also pages
   `OmadaControllerUnreachable`.
+
+### Domain registration expiry
+
+Cert expiry is not the only thing that takes every public route down: the
+domain registration that external-dns, cloudflared, the Cloudflare zone and
+the gateway cert's DNS-01 challenges depend on can lapse too.
+[Gatus](https://github.com/TwiN/gatus) (`exporters/gatus/`) runs here as a
+headless prober only: one endpoint with the `[DOMAIN_EXPIRATION]` condition
+(RDAP, falling back to WHOIS; egress TCP 43 and 443 to `world`), checked
+hourly, in-memory storage, no UI route and no alerting providers. Prometheus
+reads `gatus_results_domain_expiration_seconds` and
+`gatus_results_endpoint_success` from `/metrics`. The endpoint is
+`app/resources/config.yaml`, which uses `${SECRET_DOMAIN}` so the name stays
+out of Git. It must be the registrable domain: Gatus sends the URL's hostname
+to RDAP/WHOIS unchanged, so a subdomain finds no registration.
+
+The endpoint's condition is `[DOMAIN_EXPIRATION] > 0s`, so
+`endpoint_success` is 1 only for a good lookup of a live registration. A failed
+lookup does not clear the expiry gauge: Gatus leaves it at its last value (and
+some failure paths publish a huge negative number), while `endpoint_success`
+drops to 0. The two expiry alerts therefore also require `endpoint_success == 1`,
+so a lookup failure is never paged as "expires in N days"; it surfaces as
+`DomainExpiryLookupFailing` instead.
+
+| Alert | Fires when | Severity |
+|---|---|---|
+| `DomainRegistrationExpiringSoon` | 14 to 45 days left, for 1h | warning |
+| `DomainRegistrationExpiryImminent` | under 14 days left, for 1h | critical |
+| `DomainExpiryLookupFailing` | the lookup has failed (or the domain lapsed) for 12h | warning |
+| `DomainExpiryMetricAbsent` | no `gatus_results_domain_expiration_seconds` series for 6h | warning |
+
+What to do: for the expiry alerts, check auto-renew and the payment method at
+the registrar and renew by hand if needed (Gatus caches a good lookup for 3 to
+10 days, so the value can lag a renewal). For `DomainExpiryLookupFailing`, read
+the Gatus logs and check egress drops, then confirm the real expiry date at the
+registrar. Unit tests: `exporters/gatus/app/prometheusrule.test.yaml`.
 
 ## Failed Jobs and CronJobs
 

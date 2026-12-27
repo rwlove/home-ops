@@ -1,0 +1,126 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fluxcd-community/flux2-schemas/main/helmrelease-helm-v2.json
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: &app gatus
+spec:
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+
+  interval: 30m
+  values:
+    controllers:
+      gatus:
+        annotations:
+          reloader.stakater.com/auto: "true"
+
+        pod:
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+
+        containers:
+          app:
+            image:
+              # Gatus (TwiN/gatus, Apache-2.0, actively released) used only as
+              # a headless domain-registration-expiry prober: one endpoint with
+              # the [DOMAIN_EXPIRATION] condition (RDAP, WHOIS fallback), no UI
+              # route and no alerting providers. See app/resources/config.yaml.
+              repository: ghcr.io/twin/gatus
+              tag: v5.38.0@sha256:085ed63da963728965d00a3c78aa6167e3bf135218485b893201758e079e8415
+
+            env:
+              GATUS_CONFIG_PATH: /config/config.yaml
+
+            probes:
+              liveness: &probe
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /health
+                    port: &port 8080
+                  initialDelaySeconds: 5
+                  periodSeconds: 30
+                  timeoutSeconds: 5
+                  failureThreshold: 3
+              readiness: *probe
+              startup:
+                enabled: false
+
+            # Measured under podman: ~10Mi RSS and ~0.2% CPU idle.
+            resources:
+              requests:
+                cpu: 10m
+                memory: 32Mi
+              limits:
+                memory: 128Mi
+
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+              seccompProfile:
+                type: RuntimeDefault
+
+    service:
+      app:
+        controller: gatus
+        ports:
+          http:
+            port: *port
+
+    persistence:
+      config:
+        type: configMap
+        name: gatus-config
+        advancedMounts:
+          gatus:
+            app:
+              - path: /config/config.yaml
+                subPath: config.yaml
+                readOnly: true
+
+    networkpolicies:
+      allow:
+        type: cilium
+        forceRename: gatus-allow
+        endpointSelector:
+          matchLabels:
+            app.kubernetes.io/name: gatus
+        enableDefaultDeny:
+          egress: false
+          ingress: false
+        # Ingress: the baseline allow-monitoring-scrape policy already lets
+        # Prometheus reach /metrics, so no ingress rule is needed.
+        egress:
+          # RDAP (HTTPS), WHOIS (TCP 43) and the probe's own HTTPS request.
+          # The registry/registrar hosts depend on the TLD and are discovered
+          # through IANA at lookup time, so an FQDN list would break
+          # silently; `world` on two ports is the narrowest stable rule. The
+          # pod holds no credentials and makes no other outbound calls.
+          - toEntities:
+              - world
+            toPorts:
+              - ports:
+                  - port: "43"
+                    protocol: TCP
+                  - port: "443"
+                    protocol: TCP
+
+    serviceMonitor:
+      app:
+        serviceName: *app
+        endpoints:
+          - port: http
+            scheme: http
+            path: /metrics
+            # Expiry moves one day at a time and the probe runs hourly, so a
+            # slow scrape loses nothing.
+            interval: 5m
+            scrapeTimeout: 30s

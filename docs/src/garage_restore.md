@@ -205,10 +205,13 @@ Both of the last two fail the run, and `GarageReplicaStale` fires after
 13h without a success. `GarageReplicaNeverSucceeded` covers a CronJob that
 never worked.
 
-The replica PV mounts with `sync`. beast runs a RAID check every Sunday from
-01:00, and it takes about a day. During the check, NFS COMMITs are slow. With
-async writes, unstable pages piled up in the job's memory cgroup until rclone
-was OOMKilled on every run (2026-12-27). If the job OOMs again, check
+Runs skip beast's weekly RAID check. The check starts every Sunday at 01:00 ET
+and takes about 28-31h. While it runs, NFS COMMITs are slow: with async writes,
+unstable pages fill the job's memory cgroup until rclone is OOMKilled, and a
+`sync` mount drops to under 1 MiB/s (both seen 2026-12-27). Runs from Sunday
+04:30 UTC through Monday 11:00 UTC exit with `SKIPPED`, so the Monday 07:30 ET
+run is the first after the check. Set `SKIP_RAID_CHECK_WINDOW=false` on the
+CronJob to force a run inside the window. If the job OOMs outside it, check
 `/proc/mdstat` on beast before raising its memory limit.
 
 ### One-time setup (done 2026-12-20)

@@ -6,7 +6,9 @@ metadata:
   name: garage-replica
 spec:
   # Every 6h, offset from the 00:00 CNPG ScheduledBackups so the night's base
-  # backups are complete before the 01:30 run copies them. On demand:
+  # backups are complete before the 01:30 run copies them. Runs from Sunday 01:30
+  # through Monday 01:30 ET exit early while beast's weekly RAID check runs (see
+  # SKIP_RAID_CHECK_WINDOW). On demand:
   # kubectl -n storage create job --from=cronjob/garage-replica <name>
   schedule: "30 1,7,13,19 * * *"
   timeZone: America/New_York
@@ -66,6 +68,10 @@ spec:
                   value: /config/rclone.conf
                 - name: RETAIN_DAYS
                   value: "14"
+                # Skip runs during beast's weekly RAID check (see replicate.sh,
+                # in_check_window). Set "false" to force a run inside it.
+                - name: SKIP_RAID_CHECK_WINDOW
+                  value: "true"
                 # Garage holds ~187k objects, mostly KB-sized Barman WAL files,
                 # so the copy is bound by per-file latency on beast's RAID6
                 # (create + rename + sync over NFS), not bandwidth. Parallel

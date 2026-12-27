@@ -17,17 +17,15 @@ spec:
   nfs:
     server: "${NFS_HOST_2}"
     path: /mnt/mass_storage/kubernetes/garage-replica
-  # sync: each WRITE is stable on beast before write() returns, so page cache
-  # never holds unstable NFS pages waiting on a COMMIT. Without it, beast's
-  # weekly RAID check (Sunday 01:00) slowed COMMITs until those unreclaimable
-  # pages filled the job's 2Gi memcg and the kernel OOMKilled rclone in
-  # nfs_write_begin, on every run until the check finished (2026-12-27).
+  # Async on purpose. A sync mount (tried 2026-12-27, #17684) stopped the OOMs
+  # during beast's weekly RAID check, but each small stable write became a RAID6
+  # partial-stripe write: 0.2-0.9 MiB/s against ~44 MiB/s async. The job skips
+  # the check window instead (SKIP_RAID_CHECK_WINDOW in cronjob.yaml).
   mountOptions:
     - nfsvers=4.2
     - nconnect=8
     - hard
     - noatime
-    - sync
 
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolumeclaim-v1.json

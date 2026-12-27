@@ -1161,6 +1161,78 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#static-pod-resource-requests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Static-pod resource requests
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Static-pod resource requests">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#sizing-14-days-to-2026-12-27-per-node-worst-case-of-the-three-masters" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sizing (14 days to 2026-12-27, per-node worst case of the three masters)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#capacity-master1-and-master2-are-already-full" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Capacity: master1 and master2 are already full
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-it-takes-effect-not-on-merge" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When it takes effect: not on merge
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#companion-change-in-the-private-ansible-repo" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Companion change in the private ansible repo
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#apply-sequence-outside-an-upgrade" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Apply sequence outside an upgrade
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#etcd-metrics-and-the-host-firewall" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2985,6 +3057,78 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#static-pod-resource-requests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Static-pod resource requests
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Static-pod resource requests">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#sizing-14-days-to-2026-12-27-per-node-worst-case-of-the-three-masters" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sizing (14 days to 2026-12-27, per-node worst case of the three masters)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#capacity-master1-and-master2-are-already-full" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Capacity: master1 and master2 are already full
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-it-takes-effect-not-on-merge" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When it takes effect: not on merge
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#companion-change-in-the-private-ansible-repo" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Companion change in the private ansible repo
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#apply-sequence-outside-an-upgrade" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Apply sequence outside an upgrade
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#etcd-metrics-and-the-host-firewall" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3208,6 +3352,208 @@ a v1beta1 watch on ClusterTrustBundles (<code>apiserver_requested_deprecated_api
 reports <code>removed_release="1.40"</code>), and the audit policy doesn't log reads, so it
 isn't identified yet. The likely candidate is the substrate's <code>podcertcontroller</code>.
 Drop the flag once that metric no longer lists <code>certificates.k8s.io</code>.</p>
+<h2 id="static-pod-resource-requests">Static-pod resource requests<a class="headerlink" href="#static-pod-resource-requests" title="Permanent link">&para;</a></h2>
+<p>The masters also run workloads, and kubeadm's defaults give the four static
+pods CPU requests only (etcd also 100Mi). With no memory request the scheduler
+counts the apiserver, etcd and controller-manager as free, so workloads can be
+packed onto a master until the control plane is the thing the kubelet has to
+squeeze. The requests below fix that. They are <strong>requests only</strong>: no limits on
+any of the four. An apiserver or etcd OOM-kill is worse than node memory
+pressure, and the usage data does not justify a limit on the controller-manager
+or scheduler either (a limit set near p95 would only add a kill threshold).</p>
+<p>They live in kubeadm patches, not in <code>ClusterConfiguration</code> (kubeadm has no
+resources field there): <code>init/patches/control-plane/&lt;component&gt;+strategic.yaml</code>.</p>
+<h3 id="sizing-14-days-to-2026-12-27-per-node-worst-case-of-the-three-masters">Sizing (14 days to 2026-12-27, per-node worst case of the three masters)<a class="headerlink" href="#sizing-14-days-to-2026-12-27-per-node-worst-case-of-the-three-masters" title="Permanent link">&para;</a></h3>
+<p>Source: <code>container_memory_working_set_bytes</code> and
+<code>rate(container_cpu_usage_seconds_total[5m])</code> for the static-pod containers.
+The window includes the 2026-12-27 v1.37 upgrade and etcd restarts.</p>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>kubeadm default (cpu / mem)</th>
+<th>p95 mem</th>
+<th>max mem</th>
+<th>p95 cpu</th>
+<th>max cpu</th>
+<th>New request (cpu / mem)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>kube-apiserver</td>
+<td>250m / none</td>
+<td>5.28Gi (master1)</td>
+<td>5.69Gi (master3)</td>
+<td>1.75 (master1; master2 0.67)</td>
+<td>2.23</td>
+<td>1750m / 5.5Gi</td>
+</tr>
+<tr>
+<td>etcd</td>
+<td>100m / 100Mi</td>
+<td>1.48Gi (master2)</td>
+<td>1.63Gi (master3)</td>
+<td>0.34 (master3; master1 0.25)</td>
+<td>0.41</td>
+<td>350m / 1.5Gi</td>
+</tr>
+<tr>
+<td>kube-controller-manager</td>
+<td>200m / none</td>
+<td>0.93Gi (master2)</td>
+<td>0.95Gi (master2)</td>
+<td>0.17 (master3)</td>
+<td>0.17</td>
+<td>200m / 1Gi</td>
+</tr>
+<tr>
+<td>kube-scheduler</td>
+<td>100m / none</td>
+<td>0.19Gi (master2)</td>
+<td>0.20Gi (master2)</td>
+<td>0.02 (master3)</td>
+<td>0.02</td>
+<td>100m / 256Mi</td>
+</tr>
+</tbody>
+</table>
+<p>Memory is p95 working set rounded up; CPU is p95 usage rounded up, never below
+kubeadm's existing request. One value per component, applied on all three
+masters (the worst node sets it). The apiserver working set sits above its
+<code>GOMEMLIMIT=4GiB</code> because working set includes file cache (the audit log), so
+it is the number the kubelet's eviction accounting sees, not the Go heap.</p>
+<p>Total added per master: <strong>+1750m CPU and +8.2Gi memory</strong> (8348Mi: the
+control plane goes from 0.1Gi to 8.3Gi requested).</p>
+<h3 id="capacity-master1-and-master2-are-already-full">Capacity: master1 and master2 are already full<a class="headerlink" href="#capacity-master1-and-master2-are-already-full" title="Permanent link">&para;</a></h3>
+<p>Memory requested versus allocatable on 2026-12-27 (Prometheus
+<code>kube_pod_container_resource_requests</code>; <code>kubectl describe node</code> agrees for
+master2):</p>
+<table>
+<thead>
+<tr>
+<th>Master</th>
+<th>Requested now</th>
+<th>Allocatable</th>
+<th>Requested after</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>master1</td>
+<td>26.1GB</td>
+<td>30.4GB</td>
+<td>34.9GB (115%)</td>
+</tr>
+<tr>
+<td>master2</td>
+<td>30.4GB (99%)</td>
+<td>30.4GB</td>
+<td>39.2GB (129%)</td>
+</tr>
+<tr>
+<td>master3</td>
+<td>2.7GB</td>
+<td>13.3GB</td>
+<td>11.5GB (86%)</td>
+</tr>
+</tbody>
+</table>
+<p>CPU stays well inside allocatable on all three (master1 6.75 of 7.8 cores is
+the tightest). The memory table is the reason <strong>these patches must be applied
+to a drained node</strong>. The static pods are <code>system-node-critical</code>, and when the
+kubelet admits a critical pod that does not fit it preempts (evicts) other
+pods to make room. Restarting the apiserver on master2 with its new 5.5Gi
+request while the node is at 99% would evict roughly 8Gi of whatever the kubelet
+picks (Ceph OSD, mon, Jellyfin and the like), with no drain, no Longhorn
+eviction and no PDB check beyond best effort. Cordon and drain first, as the
+upgrade runbooks already do, then restart the pod, then uncordon.</p>
+<p>After the change the scheduler sees about 8.2Gi less room on each master.
+Workloads pinned to a node (Ceph OSDs, Longhorn instance managers, DaemonSets)
+still schedule; only floating workloads end up elsewhere. That is the intent.</p>
+<h3 id="when-it-takes-effect-not-on-merge">When it takes effect: not on merge<a class="headerlink" href="#when-it-takes-effect-not-on-merge" title="Permanent link">&para;</a></h3>
+<p>Merging this changes files in git and restarts nothing. A static pod changes
+only when kubeadm re-renders its manifest <strong>with the patches directory</strong>.
+Patch files are on a node only after <code>just cluster control-plane-patches-sync</code>
+(or any <code>kubelet-resync</code>, which runs the same sync), which copies them to
+<code>/etc/kubernetes/patches</code> and touches no running pod.</p>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Applies the patches?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kubeadm upgrade node</code> on master2/master3 (<code>--config</code> <code>init/upgradeconfiguration.yaml</code>; the ansible role passes the same)</td>
+<td>Yes (<code>node.patches</code>), when kubeadm re-renders the manifests for a new Kubernetes version. apiserver, controller-manager, scheduler only: <strong>etcd is skipped</strong> (<code>etcdUpgrade: false</code>)</td>
+</tr>
+<tr>
+<td><code>kubeadm upgrade apply</code> on master1 (ansible <code>k8s_node_upgrade</code> today passes <strong>no</strong> <code>--config</code>/<code>--patches</code>)</td>
+<td><strong>No.</strong> Without a patches directory the re-render drops the requests on master1. Needs the companion ansible change below</td>
+</tr>
+<tr>
+<td><code>kubeadm init phase control-plane &lt;component&gt; --config /tmp/cc.yaml --patches /etc/kubernetes/patches</code></td>
+<td>Yes, immediately (restarts that component). The manual path for a rollout outside an upgrade</td>
+</tr>
+<tr>
+<td><code>kubeadm init phase etcd local --config /tmp/cc.yaml --patches /etc/kubernetes/patches</code></td>
+<td>Yes (restarts that etcd member). The only path for etcd besides a join or rebuild</td>
+</tr>
+<tr>
+<td><code>kubeadm init</code> / <code>kubeadm join</code> (<code>just cluster create</code>)</td>
+<td>Yes: <code>InitConfiguration.patches</code> and the join config both declare the directory</td>
+</tr>
+</tbody>
+</table>
+<p>So after merge: no node changes until an operator runs one of the rows above.
+The next Kubernetes upgrade will pick up masters 2 and 3 by itself, master1
+only once the ansible change lands, and etcd never without the manual step.</p>
+<h3 id="companion-change-in-the-private-ansible-repo">Companion change in the private ansible repo<a class="headerlink" href="#companion-change-in-the-private-ansible-repo" title="Permanent link">&para;</a></h3>
+<p>Not part of this PR. In <code>roles/k8s_node_upgrade/tasks/packages.yaml</code>, the
+<code>kubeadm upgrade apply</code> task gains the patches directory (the role already has
+<code>ku_patches_dir</code>):</p>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="w">        </span><span class="nt">argv</span><span class="p">:</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">kubeadm</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">upgrade</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">apply</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"v{{</span><span class="nv"> </span><span class="s">ku_target</span><span class="nv"> </span><span class="s">}}"</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--yes</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"--ignore-preflight-errors={{</span><span class="nv"> </span><span class="s">ku_kubeadm_ignore_preflight</span><span class="nv"> </span><span class="s">}}"</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--skip-phases=addon</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"--patches={{</span><span class="nv"> </span><span class="s">ku_patches_dir</span><span class="nv"> </span><span class="s">}}"</span>
+</span></code></pre></div>
+<p>and the role's "kubelet reserved-memory stanza" assertion could be extended
+with a check that the rendered <code>kube-apiserver.yaml</code> carries a memory request.
+The role must also have run the patch sync (<code>just cluster
+control-plane-patches-sync</code>) before the upgrade: today only the laptop scripts
+write <code>/etc/kubernetes/patches</code>. The <code>init/upgradeconfiguration.yaml</code> here also
+carries <code>apply.patches</code> so the <code>--config</code> form works too.</p>
+<h3 id="apply-sequence-outside-an-upgrade">Apply sequence outside an upgrade<a class="headerlink" href="#apply-sequence-outside-an-upgrade" title="Permanent link">&para;</a></h3>
+<p>Per master, one at a time, <strong>the VIP holder last</strong> (see
+<a href="#rolling-a-change-out">Rolling a change out</a>). The SPOF to name: three etcd
+members, quorum two. Never restart a second etcd while one is unhealthy.</p>
+<ol>
+<li><code>just cluster control-plane-patches-sync</code> (restarts nothing).</li>
+<li>Cordon and drain the master (<code>--ignore-daemonsets --delete-emptydir-data</code>),
+   with the usual pre-flight (Ceph <code>HEALTH_OK</code>, Longhorn eviction, CNPG
+   primaries off the node). Required, see the capacity table.</li>
+<li>Render the apiserver, controller-manager and scheduler as in
+   <a href="#2-render-and-compare-on-each-master">step 2</a>, now with <code>--patches</code>.
+   The render diff must be exactly the new <code>resources.requests</code>. Then apply and
+   wait for <code>/readyz</code> as in step 3 of the rollout.</li>
+<li>etcd last, on the same node: back up the manifest, render with
+   <code>kubeadm init phase etcd local ... --patches</code>, wait for the member to rejoin
+   (<code>etcdctl endpoint health --cluster</code>, <a href="../debugging/#etcd">Debugging</a>) before
+   the next node. <strong>master1's etcd disk is the known canary</strong>
+   (<code>etcdMemberCommunicationSlow</code>, <a href="../master1_etcd_disk_swap/">master1 etcd disk</a>):
+   a request does not change its IO, but watch the alert through the restart and
+   do not silence it.</li>
+<li>Uncordon.</li>
+</ol>
+<p>Rollback: restore the per-master manifest copy (see <a href="#rollback">Rollback</a>) and
+delete the patch files from <code>/etc/kubernetes/patches</code>.</p>
 <h2 id="etcd-metrics-and-the-host-firewall">etcd metrics and the host firewall<a class="headerlink" href="#etcd-metrics-and-the-host-firewall" title="Permanent link">&para;</a></h2>
 <p><code>:2381</code> serves etcd metrics over plain HTTP on every interface. The only
 scraper is the <code>kubeEtcd</code> ServiceMonitor in kube-prometheus-stack
@@ -3310,21 +3656,21 @@ in the same order; the controller-manager and scheduler manifests restore the
 same way.</p>
 <h2 id="rolling-a-change-out">Rolling a change out<a class="headerlink" href="#rolling-a-change-out" title="Permanent link">&para;</a></h2>
 <h3 id="1-patch-the-configmap">1. Patch the ConfigMap<a class="headerlink" href="#1-patch-the-configmap" title="Permanent link">&para;</a></h3>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>get<span class="w"> </span>cm<span class="w"> </span>kubeadm-config<span class="w"> </span>-o<span class="w"> </span>yaml<span class="w"> </span>&gt;<span class="w"> </span>~/kubeadm-config.pre.yaml<span class="w">   </span><span class="c1"># rollback</span>
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>edit<span class="w"> </span>cm<span class="w"> </span>kubeadm-config<span class="w">    </span><span class="c1"># apiServer.extraArgs</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>get<span class="w"> </span>cm<span class="w"> </span>kubeadm-config<span class="w"> </span>-o<span class="w"> </span>yaml<span class="w"> </span>&gt;<span class="w"> </span>~/kubeadm-config.pre.yaml<span class="w">   </span><span class="c1"># rollback</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>edit<span class="w"> </span>cm<span class="w"> </span>kubeadm-config<span class="w">    </span><span class="c1"># apiServer.extraArgs</span>
 </span></code></pre></div>
 <p>Edit the text. Do not round-trip it through <code>yq</code>: <code>yq</code> re-indents every
 list in the document, which buries the real change in noise.</p>
 <h3 id="2-render-and-compare-on-each-master">2. Render and compare on each master<a class="headerlink" href="#2-render-and-compare-on-each-master" title="Permanent link">&para;</a></h3>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>get<span class="w"> </span>cm<span class="w"> </span>kubeadm-config<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.ClusterConfiguration}'</span><span class="w"> </span>&gt;<span class="w"> </span>/tmp/cc.yaml<span class="w">   </span><span class="c1"># copy to the node</span>
-</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="c1"># on the node:</span>
-</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="nv">KUBEADM_INIT_DRYRUN_DIR</span><span class="o">=</span>/tmp/apiserver-dryrun<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">  </span>kubeadm<span class="w"> </span>init<span class="w"> </span>phase<span class="w"> </span>control-plane<span class="w"> </span>apiserver<span class="w"> </span>--config<span class="w"> </span>/tmp/cc.yaml<span class="w"> </span>--dry-run
-</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>diff<span class="w"> </span>&lt;<span class="o">(</span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'^    - --'</span><span class="w"> </span>/etc/kubernetes/manifests/kube-apiserver.yaml<span class="w"> </span><span class="p">|</span><span class="w"> </span>sort<span class="o">)</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">     </span>&lt;<span class="o">(</span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'^    - --'</span><span class="w"> </span>/tmp/apiserver-dryrun/kube-apiserver.yaml<span class="w"> </span><span class="p">|</span><span class="w"> </span>sort<span class="o">)</span>
-</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>diff<span class="w"> </span>&lt;<span class="o">(</span>grep<span class="w"> </span>-vE<span class="w"> </span><span class="s1">'^    - --'</span><span class="w"> </span>/etc/kubernetes/manifests/kube-apiserver.yaml<span class="o">)</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="w">     </span>&lt;<span class="o">(</span>grep<span class="w"> </span>-vE<span class="w"> </span><span class="s1">'^    - --'</span><span class="w"> </span>/tmp/apiserver-dryrun/kube-apiserver.yaml<span class="o">)</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>get<span class="w"> </span>cm<span class="w"> </span>kubeadm-config<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.ClusterConfiguration}'</span><span class="w"> </span>&gt;<span class="w"> </span>/tmp/cc.yaml<span class="w">   </span><span class="c1"># copy to the node</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="c1"># on the node:</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="nv">KUBEADM_INIT_DRYRUN_DIR</span><span class="o">=</span>/tmp/apiserver-dryrun<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">  </span>kubeadm<span class="w"> </span>init<span class="w"> </span>phase<span class="w"> </span>control-plane<span class="w"> </span>apiserver<span class="w"> </span>--config<span class="w"> </span>/tmp/cc.yaml<span class="w"> </span>--dry-run
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>diff<span class="w"> </span>&lt;<span class="o">(</span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'^    - --'</span><span class="w"> </span>/etc/kubernetes/manifests/kube-apiserver.yaml<span class="w"> </span><span class="p">|</span><span class="w"> </span>sort<span class="o">)</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="w">     </span>&lt;<span class="o">(</span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'^    - --'</span><span class="w"> </span>/tmp/apiserver-dryrun/kube-apiserver.yaml<span class="w"> </span><span class="p">|</span><span class="w"> </span>sort<span class="o">)</span>
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>diff<span class="w"> </span>&lt;<span class="o">(</span>grep<span class="w"> </span>-vE<span class="w"> </span><span class="s1">'^    - --'</span><span class="w"> </span>/etc/kubernetes/manifests/kube-apiserver.yaml<span class="o">)</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="w">     </span>&lt;<span class="o">(</span>grep<span class="w"> </span>-vE<span class="w"> </span><span class="s1">'^    - --'</span><span class="w"> </span>/tmp/apiserver-dryrun/kube-apiserver.yaml<span class="o">)</span>
 </span></code></pre></div>
 <p>The dry-run writes the manifest into <code>KUBEADM_INIT_DRYRUN_DIR</code>, not to
 stdout. Compare the <strong>sorted</strong> flag lists: kubeadm sorts flags, so a
@@ -3368,7 +3714,7 @@ the apiserver from it. Use the same order as the apply: the non-holders
 first, then move the VIP off its holder (delete that master's kube-vip pod)
 before restoring the holder. A restore restarts the apiserver for ~45s,
 just like an apply.</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>cp<span class="w"> </span>-p<span class="w"> </span>/root/kube-apiserver.yaml.pre-&lt;change&gt;<span class="w"> </span>/etc/kubernetes/manifests/kube-apiserver.yaml
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>cp<span class="w"> </span>-p<span class="w"> </span>/root/kube-apiserver.yaml.pre-&lt;change&gt;<span class="w"> </span>/etc/kubernetes/manifests/kube-apiserver.yaml
 </span></code></pre></div>
 <p>Then restore the ConfigMap from <code>~/kubeadm-config.pre.yaml</code> (strip
 <code>resourceVersion</code>/<code>uid</code>/<code>creationTimestamp</code> first), or the next

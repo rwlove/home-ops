@@ -47,6 +47,10 @@ spec:
           # Both PostgREST sidecars: 160Mi (was 96Mi). v16.x working set climbs
           # over days after a restart and reaches ~90Mi of RSS (30d peak 89.8Mi),
           # which kept ContainerMemoryNearLimit firing. 160Mi is ~1.8x that peak.
+          # GHCRTS=-N2: v18 builds with -A16m, a 16Mi GC nursery per capability,
+          # and -N gives one capability per host core (8 on our nodes), so the
+          # nursery alone grew to 128Mi and OOMKilled both sidecars every 4-5h.
+          # Two capabilities match PGRST_DB_POOL and keep the nursery at 32Mi.
           postgrest-mk:
             image:
               repository: ghcr.io/postgrest/postgrest
@@ -54,6 +58,7 @@ spec:
             env:
               PGRST_DB_SCHEMAS: api
               PGRST_DB_ANON_ROLE: health_ro
+              GHCRTS: "-N2"
               PGRST_SERVER_PORT: "3001"
               PGRST_DB_POOL: "2"
               PGRST_LOG_LEVEL: warn
@@ -81,6 +86,7 @@ spec:
             env:
               PGRST_DB_SCHEMAS: api
               PGRST_DB_ANON_ROLE: health_ro
+              GHCRTS: "-N2"
               PGRST_SERVER_PORT: "3002"
               PGRST_DB_POOL: "2"
               PGRST_LOG_LEVEL: warn

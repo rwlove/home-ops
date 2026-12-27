@@ -31,10 +31,12 @@ apiVersion: kubeadm.k8s.io/v1beta4
 apiServer:
   # Live source is the kube-system/kubeadm-config ConfigMap; change both and
   # roll per docs/src/control_plane_flags.md.
-  # - feature-gates + runtime-config: the PodCertificateRequest and
-  #   ClusterTrustBundle APIs the kagent substrate's pod mTLS certificates use.
-  #   Until 2026-12-05 these existed only as hand edits in the live
-  #   manifests, so a kubeadm re-render would have dropped them.
+  # - runtime-config: serves certificates.k8s.io/v1beta1 for the kagent
+  #   substrate's pod mTLS certificates. ClusterTrustBundle,
+  #   ClusterTrustBundleProjection and PodCertificateRequest are GA in 1.37
+  #   (served at v1, no feature gate), but a client still watches
+  #   ClusterTrustBundles at v1beta1, which is removed in 1.40. Drop this
+  #   once nothing requests v1beta1 (apiserver_requested_deprecated_apis).
   # - kubelet-certificate-authority: verify kubelet serving certificates
   #   (cluster-CA-signed via serverTLSBootstrap, see kubelet_tuning.md) on
   #   logs/exec/port-forward instead of trusting any certificate.
@@ -55,8 +57,6 @@ apiServer:
     value: /var/log/kubernetes/audit.log
   - name: audit-policy-file
     value: /etc/kubernetes/audit-policy.yaml
-  - name: feature-gates
-    value: ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true
   - name: kubelet-certificate-authority
     value: /etc/kubernetes/pki/ca.crt
   # profiling=false (here and on the controller-manager and scheduler): drops
@@ -65,7 +65,7 @@ apiServer:
   - name: profiling
     value: "false"
   - name: runtime-config
-    value: certificates.k8s.io/v1alpha1=true,certificates.k8s.io/v1beta1=true
+    value: certificates.k8s.io/v1beta1=true
   # Cap the kube-apiserver Go heap so its working set stops growing to ~2x the
   # live heap before GC. Without this the apiserver balloons to 5-6Gi on the
   # memory-tight control-plane VMs (master3 9.6Gi; master2 was a 12Gi VM until it
@@ -93,10 +93,6 @@ clusterName: kubernetes
 controlPlaneEndpoint: 192.168.6.1:6443
 controllerManager:
   extraArgs:
-  # Same kagent pod-certificate gates as apiServer (was a hand edit until
-  # 2026-12-05; see docs/src/control_plane_flags.md).
-  - name: feature-gates
-    value: ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true
   - name: bind-address
     value: 0.0.0.0
   - name: profiling
@@ -185,10 +181,6 @@ proxy:
   disabled: true
 scheduler:
   extraArgs:
-  # Same kagent pod-certificate gates as apiServer (was a hand edit until
-  # 2026-12-05; see docs/src/control_plane_flags.md).
-  - name: feature-gates
-    value: ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true
   - name: bind-address
     value: 0.0.0.0
   - name: profiling
@@ -214,10 +206,6 @@ evictionHard:
   memory.available: 500Mi
   nodefs.available: 10%
   nodefs.inodesFree: 5%
-featureGates:
-  ClusterTrustBundle: true
-  ClusterTrustBundleProjection: true
-  PodCertificateRequest: true
 # Disk-pressure backstop plus age-based GC for dangling image digests. See
 # failure_mode_runbooks.md ("imageMaximumGCAge").
 imageGCHighThresholdPercent: 72

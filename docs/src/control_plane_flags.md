@@ -27,7 +27,6 @@ The controller-manager and scheduler have the same layout
 
 | Component | Flag | Why |
 |---|---|---|
-| apiserver | `runtime-config=certificates.k8s.io/v1beta1` | Serves the v1beta1 pod-certificate APIs that a client still watches. See [Pod-certificate gates](#pod-certificate-gates-ga-in-137) |
 | apiserver | `kubelet-certificate-authority=/etc/kubernetes/pki/ca.crt` | Verifies kubelet serving certificates on logs/exec/port-forward (see [Kubelet Tuning](kubelet_tuning.md#serving-certificates)) |
 | apiserver | `audit-policy-file`, `audit-log-path`, `audit-log-maxage`, `audit-log-maxbackup`, `audit-log-maxsize` (+ `audit-policy` / `audit-log` extraVolumes) | Audit log (see [Apiserver Audit Logging](apiserver_audit_logging.md)). The policy file must be on the node before rendering: `just cluster audit-policy-sync` |
 | apiserver, controller-manager, scheduler | `profiling=false` | Removes the `/debug/pprof` handlers from the secure ports. Nothing in the repo scrapes pprof. Declared in `init/clusterconfiguration.yaml` (security lockdown 2026-12-10); applied to all three masters 2026-12-13 |
@@ -44,20 +43,43 @@ and `v1beta1`. On 1.37 all three are GA: every component reports
 `kubernetes_feature_enabled{stage=""}`, and the resources are served at
 `certificates.k8s.io/v1`.
 
-Since 2026-12-27 the gates and the `v1alpha1` runtime-config are gone from
+Since 2026-12-27 the gates and the whole `runtime-config` flag are gone from
 `init/clusterconfiguration.yaml` and from the `kubeadm-config` and
 `kubelet-config` ConfigMaps. A gate set on a GA feature does nothing, and once
 Kubernetes deletes a gate, a component that still sets it fails to start. The
 running manifests and each node's `/var/lib/kubelet/config.yaml` still carry the
 old flags until the 1.38 `kubeadm upgrade` re-renders them from the ConfigMaps.
 No component is restarted just for this, because the change makes no
-difference to behavior.
+difference to behavior until then. After the re-render the apiserver no longer
+serves `certificates.k8s.io/v1beta1`, which 1.40 removes anyway.
 
-`runtime-config=certificates.k8s.io/v1beta1=true` stays. A client still holds
-a v1beta1 watch on ClusterTrustBundles (`apiserver_requested_deprecated_apis`
-reports `removed_release="1.40"`), and the audit policy doesn't log reads, so it
-isn't identified yet. The likely candidate is the substrate's `podcertcontroller`.
-Drop the flag once that metric no longer lists `certificates.k8s.io`.
+### Substrate components pick the API version at startup
+
+The substrate (v1.1.0) checks discovery once, when each process starts, and
+uses `certificates.k8s.io/v1` when it is served, falling back to `v1beta1`.
+A process that started while the cluster was on 1.36 keeps using `v1beta1`
+until it restarts. After the 1.37 upgrade the deployments had restarted, but
+the `atelet` pod on spark (a DaemonSet pod, which a drain skips) had not, and
+held a v1beta1 ClusterTrustBundle watch. Deleting that pod moved it to v1.
+
+Check before relying on v1beta1 being gone, for example after a substrate
+rollback or a node that missed a restart:
+
+```promql
+sum by (instance, resource, verb) (
+  increase(apiserver_request_total{group="certificates.k8s.io", version!="v1"}[10m])
+)
+sum by (instance) (
+  apiserver_longrunning_requests{group="certificates.k8s.io", version!="v1"}
+)
+```
+
+Both should be empty or 0. Don't use `apiserver_requested_deprecated_apis` for
+this: it stays at 1 for the life of the apiserver process once any client has
+made a deprecated request. The client logs it too, as
+`v1beta1 ClusterTrustBundle is deprecated` in Loki. The substrate's
+`kubectl ate install` preflight still hardcodes v1beta1
+(kagent-dev/substrate#218); the Flux HelmRelease doesn't run it.
 
 ## Static-pod resource requests
 

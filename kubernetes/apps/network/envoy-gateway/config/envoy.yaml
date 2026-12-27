@@ -35,6 +35,49 @@ spec:
   shutdown:
     drainTimeout: 180s
   telemetry:
+    # Explicit JSON access log, one stable field set for both gateways (they
+    # share this EnvoyProxy). Envoy Gateway's default is also JSON, but it
+    # logs the original path WITH its query string (tokens can ride there),
+    # has no client address that survives cloudflared (only x-forwarded-for),
+    # and its keys are an upstream-defined grab bag. Applied to the listeners
+    # over xDS: no proxy pod restart.
+    accessLog:
+      settings:
+        - format:
+            type: JSON
+            json:
+              start_time: "%START_TIME%"
+              authority: "%REQ(:AUTHORITY)%"
+              method: "%REQ(:METHOD)%"
+              # PATH(NQ:ORIG_OR_PATH): the pre-rewrite path (x-envoy-original-path
+              # if a filter rewrote it, else :path) with the query string
+              # stripped, so a token in ?query= never reaches Loki.
+              path: "%PATH(NQ:ORIG_OR_PATH)%"
+              protocol: "%PROTOCOL%"
+              response_code: "%RESPONSE_CODE%"
+              response_flags: "%RESPONSE_FLAGS%"
+              response_code_details: "%RESPONSE_CODE_DETAILS%"
+              upstream_transport_failure_reason: "%UPSTREAM_TRANSPORT_FAILURE_REASON%"
+              bytes_received: "%BYTES_RECEIVED%"
+              bytes_sent: "%BYTES_SENT%"
+              duration_ms: "%DURATION%"
+              upstream_host: "%UPSTREAM_HOST%"
+              route_name: "%ROUTE_NAME%"
+              # Both gateways' proxies carry app="envoy" in Loki, so the
+              # Gateway is told apart here (the listener name includes it).
+              listener: "%LISTENER_NAME%"
+              request_id: "%REQ(X-REQUEST-ID)%"
+              user_agent: "%REQ(USER-AGENT)%"
+              # client_ip: the real client behind cloudflared (CF-Connecting-IP),
+              # else the TCP peer. The header is client-supplied on the LAN
+              # (internal gateway), so it is a log field only, never an
+              # authorization input; peer_ip is the unforgeable TCP peer.
+              client_ip: '%COALESCE({"operators":[{"command":"REQ","param":"CF-CONNECTING-IP"},{"command":"DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT"}]})%'
+              peer_ip: "%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%"
+          sinks:
+            - type: File
+              file:
+                path: /dev/stdout
     metrics:
       prometheus:
         compression:

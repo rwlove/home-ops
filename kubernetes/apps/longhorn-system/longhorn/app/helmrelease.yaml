@@ -56,6 +56,16 @@ spec:
       defaultReplicaCount: 2
       kubernetesClusterAutoscalerEnabled: true
 
+      # When a node goes NotReady/unreachable, Longhorn force-deletes the
+      # terminating StatefulSet AND Deployment pods that hold Longhorn
+      # volumes on it, so the volume detaches and reattaches on a healthy
+      # node. With the default (do-nothing) a StatefulSet pod stays
+      # Terminating forever and its RWO volume stays attached to the dead
+      # node until a human force-deletes the pod. Hot setting (no restart,
+      # no remount); acts only during a real node-down event, on pods that
+      # Kubernetes has already marked for deletion. Opt out: set it back to
+      # do-nothing (docs/src/storage_operations.md).
+      nodeDownPodDeletionPolicy: delete-both-statefulset-and-deployment-pod
       replicaAutoBalance: best-effort
       storageMinimalAvailablePercentage: 10
     global:

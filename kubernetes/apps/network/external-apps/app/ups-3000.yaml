@@ -16,6 +16,15 @@ spec:
         port: 443
   tls:
     insecureSkipVerify: true
+    # This card generated a P-384 certificate (the UPS-1500 card's is P-256).
+    # Envoy offers only X25519 and P-256 upstream by default, and BoringSSL
+    # rejects a server certificate on a curve it did not offer with
+    # BAD_ECC_CERT even when verification is skipped, so the route returned
+    # 503 UF. Offer P-384 as well.
+    ecdhCurves:
+      - X25519
+      - P-256
+      - P-384
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
 #

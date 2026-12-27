@@ -26,6 +26,7 @@ on:
       - main
     paths:
       - "kubernetes/**"
+      - "init/clusterconfiguration.yaml"
 
 # PRs share one group per PR number, so a new push cancels the stale run.
 # Pushes to main are grouped by commit SHA, so a later merge never cancels an
@@ -57,6 +58,7 @@ jobs:
           include_deleted_files: true
           patterns: |-
             kubernetes/**/*
+            init/clusterconfiguration.yaml
             .github/flate-supply.yaml
             .github/workflows/flate.yaml
 
@@ -101,6 +103,24 @@ jobs:
           # Chart refs are digest-pinned and change rarely, so the cache hits
           # on nearly every run; requests not made can't be rate-limited.
           cache: true
+
+      # Render at the cluster's Kubernetes version, not flate's built-in
+      # default (which moves with each flate release). Charts branch on
+      # .Capabilities.KubeVersion -- e.g. app-template >= 5.5.0 only renders
+      # stopSignal, probe protocol/mode and volume defaultUser on >= 1.38 -- so a
+      # default ahead of the cluster would show fields CI renders but the live
+      # helm-controller drops. Read from the kubeadm config so a minor upgrade
+      # moves CI with it, no separate bump to forget.
+      - name: Resolve cluster Kubernetes version
+        run: |
+          f="init/clusterconfiguration.yaml"
+          v=$(sed -nE 's/^kubernetesVersion:[[:space:]]*v?([0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*$/\1/p' "$f")
+          if [ -z "$v" ] || [ "$(printf '%s\n' "$v" | wc -l)" -ne 1 ]; then
+            echo "::error file=init/clusterconfiguration.yaml::expected exactly one 'kubernetesVersion: vX.Y.Z' line, got '${v}'"
+            exit 1
+          fi
+          echo "FLATE_KUBE_VERSION=${v}" >> "${GITHUB_ENV}"
+          echo "flate renders at Kubernetes ${v} (from $f)"
 
       # Cluster-only Secrets flate can't read from Git are stubbed from the
       # committed .github/flate-supply.yaml (see its header).
@@ -209,6 +229,26 @@ jobs:
           # tripping 429s. This job renders twice (PR tree + default-branch
           # baseline), so it fetches roughly double and benefits more.
           cache: true
+
+      # Render at the cluster's Kubernetes version, not flate's built-in
+      # default (which moves with each flate release). Charts branch on
+      # .Capabilities.KubeVersion -- e.g. app-template >= 5.5.0 only renders
+      # stopSignal, probe protocol/mode and volume defaultUser on >= 1.38 -- so a
+      # default ahead of the cluster would show fields CI renders but the live
+      # helm-controller drops. Read from the kubeadm config so a minor upgrade
+      # moves CI with it. Both trees render at the PR's version, so an upgrade
+      # PR shows no Capabilities-driven diff; render that by hand at both
+      # versions (docs/src/cluster_upgrade.md, "Phase 3 prep").
+      - name: Resolve cluster Kubernetes version
+        run: |
+          f="pull/init/clusterconfiguration.yaml"
+          v=$(sed -nE 's/^kubernetesVersion:[[:space:]]*v?([0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*$/\1/p' "$f")
+          if [ -z "$v" ] || [ "$(printf '%s\n' "$v" | wc -l)" -ne 1 ]; then
+            echo "::error file=init/clusterconfiguration.yaml::expected exactly one 'kubernetesVersion: vX.Y.Z' line, got '${v}'"
+            exit 1
+          fi
+          echo "FLATE_KUBE_VERSION=${v}" >> "${GITHUB_ENV}"
+          echo "flate renders at Kubernetes ${v} (from $f)"
 
       # Cluster-only Secrets flate can't read from Git are stubbed from the
       # committed .github/flate-supply.yaml (see its header).

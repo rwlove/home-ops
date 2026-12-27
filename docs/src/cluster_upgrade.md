@@ -652,6 +652,24 @@ scp root@master1:/var/lib/etcd/snapshot-prephase3-*.db ~/cluster-backups/etcd-pr
 ssh root@master1 'dnf install -y kubeadm-1.35.4 && kubeadm upgrade plan v1.35.4'
 ```
 
+**CI render version.** The flate CI workflow renders every HelmRelease at
+`kubernetesVersion` from `init/clusterconfiguration.yaml`, so bumping that
+line in the upgrade PR moves CI to the new minor. flate's PR diff renders
+both trees at the PR's version, so it can't show chart output that changes
+with `.Capabilities.KubeVersion` (app-template ≥ 5.5.0 gates several fields
+on ≥ 1.38). Before the upgrade PR merges, render by hand at both versions and
+compare:
+
+```sh
+for v in <old> <new>; do
+  flate build hr --path kubernetes/flux --supply .github/flate-supply.yaml \
+    --kube-version "$v" --no-progress | yq ea -o=json -I=0 '[.]|.[]' | sort > "/tmp/hr-$v"
+done
+diff /tmp/hr-<old> /tmp/hr-<new>
+```
+
+Expect no difference unless a values file sets a version-gated field.
+
 ### First control plane (master1): `kubeadm upgrade apply`
 
 ```sh

@@ -83,6 +83,57 @@ data:
         return 1
       fi
 
+    # LPR plate numbers (lpr.known_plates, also per camera) are personal data
+    # and this repo is public. Like model.path, Frigate reads known_plates as a
+    # plain str (no {FRIGATE_*} substitution), so the real plates stay in the
+    # live PVC config and only the committed snapshot is scrubbed: every value
+    # under known_plates becomes REDACTED, the friendly-name keys stay.
+    # check_plates then refuses the commit if any value survived (an unusual
+    # layout such as a multi-line flow list), so a new format fails closed.
+    scrub_plates() {
+      awk '
+        function indent(s) { match(s, /^[ ]*/); return RLENGTH }
+        {
+          if (inkp) {
+            if ($0 ~ /^[ ]*$/) { print; next }
+            if (indent($0) <= kpi) { inkp = 0 }
+            else {
+              line = $0
+              if (line ~ /^[ ]*#/)              { sub(/#.*/, "# REDACTED", line) }
+              else if (line ~ /^[ ]*- /)        { sub(/- .*/, "- REDACTED", line) }
+              else if (line ~ /^[ ]*[^:#]+:[ ]*[^ #]/) { sub(/:[ ]*[^ #].*/, ": REDACTED", line) }
+              print line; next
+            }
+          }
+          if ($0 ~ /^[ ]*known_plates:/) {
+            kpi = indent($0); inkp = 1
+            line = $0
+            if (line ~ /^[ ]*known_plates:[ ]*[^ #]/) { sub(/known_plates:.*/, "known_plates: REDACTED", line); inkp = 0 }
+            print line; next
+          }
+          print
+        }
+      '
+    }
+    check_plates() {
+      awk '
+        function indent(s) { match(s, /^[ ]*/); return RLENGTH }
+        {
+          if (inkp) {
+            if ($0 ~ /^[ ]*$/) next
+            if (indent($0) <= kpi) { inkp = 0 }
+            else if ($0 !~ /^[ ]*(- REDACTED|# REDACTED|[^:#]+:|[^:#]+: REDACTED)[ ]*$/) { print "known_plates value left at line " NR; bad = 1; next }
+            else next
+          }
+          if ($0 ~ /^[ ]*known_plates:/) {
+            kpi = indent($0); inkp = 1
+            if ($0 ~ /^[ ]*known_plates:[ ]*[^ #]/ && $0 !~ /known_plates: REDACTED[ ]*$/) { print "known_plates value left at line " NR; bad = 1 }
+          }
+        }
+        END { exit bad }
+      ' "$1"
+    }
+
       export HOME=/tmp/git-home
       mkdir -p "$HOME/.ssh"
       cp /ssh/id_ed25519 "$HOME/.ssh/id_ed25519"
@@ -126,7 +177,9 @@ data:
           echo "# quoted-strings / comment-spacing don't apply."
           echo "# model.path Frigate+ id is REDACTED; real value in 1Password"
           echo "# (Kubernetes/frigate/frigate_plus_custom_model)."
-          sed -E 's#(plus://)[a-f0-9]{8,}#\1REDACTED#g' "$CONFIG_FILE"
+          echo "# lpr known_plates values are REDACTED; the real plates are in the"
+          echo "# live config only (source of truth: LubeLogger)."
+          sed -E 's#(plus://)[a-f0-9]{8,}#\1REDACTED#g' "$CONFIG_FILE" | scrub_plates
         } > "$DEST"
       }
 
@@ -140,6 +193,10 @@ data:
       max_tries=5
       while :; do
         render_snapshot
+        if ! check_plates "$DEST" >&2; then
+          echo "ERROR: known_plates values survived the scrub (line numbers above); refusing to commit." >&2
+          return 1
+        fi
         if git diff --quiet; then
           echo "No diff; nothing to commit."
           return 0

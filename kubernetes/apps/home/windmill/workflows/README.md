@@ -52,9 +52,9 @@ with "Deno is not installed on this worker". Keep new scripts on Bun:
 `restricted-name-audit` builds its pattern from `DATACLASS_APP_NAMES` with the
 same parser as pr-mcp and `tools/lint-data-classification.py`, and returns
 the loaded entry count in each run's result. Edit the list in 1Password,
-never here (see `.agents/instructions/data-classification.md`). The worker
-env is read at pod start, so a list change reaches the audit on the next
-worker restart.
+never here (see `.agents/instructions/data-classification.md`). A list change
+rolls the workers through Reloader (see "Failure coverage and script
+state" below).
 
 ## External egress
 
@@ -66,6 +66,26 @@ Otherwise the job fails with a connect timeout, and
 `windmill-failure-watcher` emails about it. In-cluster services
 (smtp-relay, paperless, lightrag, kagent) have their own rules in that
 file.
+
+## Failure coverage and script state
+
+- **`windmill-failure-watcher` only sees busy scripts.** It looks back
+  60 minutes and needs at least 3 runs of a script in that window
+  (`LOOKBACK_MIN`, `MIN_INVOCATIONS`). A daily or weekly script can never
+  qualify. Those are covered by the **schedule watchdog**
+  (`../app/schedule-watchdog-cronjob.yaml`), which alerts when a scheduled
+  script has had no *successful* run within its window (for example 8 days
+  for `restricted-name-audit`).
+- **`getState`/`setState` are keyed per trigger.** A scheduled run keeps
+  its state under the schedule
+  (`<script>/schedule-<schedule path>`), while a manual or webhook run uses
+  the script path's own state. A manual run of a cursor-based watcher
+  (`restricted-name-audit`) therefore starts from its own, possibly stale,
+  cursor rather than the schedule's. To test against a recent window, pass
+  `since_override` with `dry_run: true`.
+- After a secret the workers read changes, the worker Deployments roll
+  automatically (Reloader annotation on `windmill-workflows-secret`); the
+  env is otherwise read only at pod start.
 
 ## Notifications
 

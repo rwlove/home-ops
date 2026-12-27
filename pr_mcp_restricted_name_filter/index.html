@@ -2977,12 +2977,16 @@ line is not blocked (manifests are exempt from the narrative scrub by
 convention). A hit returns <code>{"ok": false, "error": "blocked: &lt;field&gt; (line N)
 ..."}</code> and makes no GitHub call. The error never echoes the matched text.</p>
 <h2 id="where-the-list-comes-from">Where the list comes from<a class="headerlink" href="#where-the-list-comes-from" title="Permanent link">&para;</a></h2>
-<p>The same list as the CI scrub and the Windmill audit (<code>RESTRICTED_APP_NAMES</code> /
-<code>~/.config/home-ops/data-classification-names</code>), same format: <code>|</code>- or
-newline-separated plain words, <code>#</code> comments, and <code>re:</code>-prefixed regexes for
-library-path shapes. It is delivered by the <code>pr-mcp-restricted-names</code>
-ExternalSecret into the env var <code>DATACLASS_APP_NAMES</code> (the name
-<code>tools/lint-data-classification.py</code> already uses). It is never in Git or the image.</p>
+<p>One list for every consumer: the 1Password item <code>data-classification</code>, field
+<code>restricted_app_names</code>. Format: <code>|</code>- or newline-separated plain words, <code>#</code>
+comments, and <code>re:</code>-prefixed regexes for library-path shapes; pr-mcp,
+<code>tools/lint-data-classification.py</code> and the Windmill audit share the parser.
+It is delivered by the <code>pr-mcp-restricted-names</code> ExternalSecret into the env
+var <code>DATACLASS_APP_NAMES</code>. The Windmill audit reads the same item through the
+<code>windmill-workflows</code> ExternalSecret. The CI secret and the local file are
+copies that <code>just k8s dataclass-sync</code> pushes, and <code>--check</code> compares entry
+counts across all of them (including this pod's
+<code>prmcp_restricted_filter_entries</code>). It is never in Git or the image.</p>
 <h2 id="fail-safe-behavior">Fail-safe behavior<a class="headerlink" href="#fail-safe-behavior" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>List absent</strong> (Secret not created, or old image): filter OFF, clean writes

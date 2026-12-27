@@ -1150,6 +1150,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#pod-certificate-gates-ga-in-137" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pod-certificate gates (GA in 1.37)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#etcd-metrics-and-the-host-firewall" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2963,6 +2974,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#pod-certificate-gates-ga-in-137" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Pod-certificate gates (GA in 1.37)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#etcd-metrics-and-the-host-firewall" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3134,14 +3156,9 @@ ConfigMap, mirror it in <code>init/clusterconfiguration.yaml</code>, then render
 </thead>
 <tbody>
 <tr>
-<td>apiserver, controller-manager, scheduler</td>
-<td><code>feature-gates=ClusterTrustBundle,ClusterTrustBundleProjection,PodCertificateRequest</code></td>
-<td>APIs the kagent substrate's pod mTLS certificates use</td>
-</tr>
-<tr>
 <td>apiserver</td>
-<td><code>runtime-config=certificates.k8s.io/v1alpha1,v1beta1</code></td>
-<td>Serves those APIs</td>
+<td><code>runtime-config=certificates.k8s.io/v1beta1</code></td>
+<td>Serves the v1beta1 pod-certificate APIs that a client still watches. See <a href="#pod-certificate-gates-ga-in-137">Pod-certificate gates</a></td>
 </tr>
 <tr>
 <td>apiserver</td>
@@ -3170,6 +3187,27 @@ ConfigMap, mirror it in <code>init/clusterconfiguration.yaml</code>, then render
 </tr>
 </tbody>
 </table>
+<h2 id="pod-certificate-gates-ga-in-137">Pod-certificate gates (GA in 1.37)<a class="headerlink" href="#pod-certificate-gates-ga-in-137" title="Permanent link">&para;</a></h2>
+<p>The kagent substrate's pod mTLS certificates use the ClusterTrustBundle,
+ClusterTrustBundleProjection and PodCertificateRequest APIs. On 1.36 they were
+beta and needed <code>feature-gates=...=true</code> on the apiserver, controller-manager,
+scheduler and kubelet, plus <code>runtime-config</code> for <code>certificates.k8s.io/v1alpha1</code>
+and <code>v1beta1</code>. On 1.37 all three are GA: every component reports
+<code>kubernetes_feature_enabled{stage=""}</code>, and the resources are served at
+<code>certificates.k8s.io/v1</code>.</p>
+<p>Since 2026-12-27 the gates and the <code>v1alpha1</code> runtime-config are gone from
+<code>init/clusterconfiguration.yaml</code> and from the <code>kubeadm-config</code> and
+<code>kubelet-config</code> ConfigMaps. A gate set on a GA feature does nothing, and once
+Kubernetes deletes a gate, a component that still sets it fails to start. The
+running manifests and each node's <code>/var/lib/kubelet/config.yaml</code> still carry the
+old flags until the 1.38 <code>kubeadm upgrade</code> re-renders them from the ConfigMaps.
+No component is restarted just for this, because the change makes no
+difference to behavior.</p>
+<p><code>runtime-config=certificates.k8s.io/v1beta1=true</code> stays. A client still holds
+a v1beta1 watch on ClusterTrustBundles (<code>apiserver_requested_deprecated_apis</code>
+reports <code>removed_release="1.40"</code>), and the audit policy doesn't log reads, so it
+isn't identified yet. The likely candidate is the substrate's <code>podcertcontroller</code>.
+Drop the flag once that metric no longer lists <code>certificates.k8s.io</code>.</p>
 <h2 id="etcd-metrics-and-the-host-firewall">etcd metrics and the host firewall<a class="headerlink" href="#etcd-metrics-and-the-host-firewall" title="Permanent link">&para;</a></h2>
 <p><code>:2381</code> serves etcd metrics over plain HTTP on every interface. The only
 scraper is the <code>kubeEtcd</code> ServiceMonitor in kube-prometheus-stack

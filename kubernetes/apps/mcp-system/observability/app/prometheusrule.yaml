@@ -333,3 +333,56 @@ spec:
               deliberate broker pod recreate also trips this once
               (one burst, then flat); silence it first, per
               docs/src/mcp_observability.md.
+
+        # --- Call-time tool authz (Istio AuthorizationPolicy on the
+        # mcp-gateway Istio Gateway; enforced since stage 4, 2026-12-27).
+        # Design: docs/src/mcp_gateway_access_design.md. Pin one job:
+        # the gateway PodMonitor and istio-system/envoy-stats scrape the
+        # same pods, so an unpinned sum doubles.
+        #
+        # Detached: a pod is running tool calls through ext_proc but its
+        # RBAC filter has counted nothing for 30 minutes, so the policy
+        # is not attached there and every consumer can call every tool.
+        # The `unless` also fires when the rbac series is absent.
+        - alert: MCPGatewayAuthzPolicyDetached
+          expr: |
+            sum by (pod) (increase(envoy_http_ext_proc_streams_started{namespace="mcp-system", job="mcp-system/mcp-gateway-istio"}[30m])) > 0
+            unless
+            sum by (pod) (increase(envoy_http_rbac{namespace="mcp-system", job="mcp-system/mcp-gateway-istio"}[30m])) > 0
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "MCP gateway pod {{ $labels.pod }} is not enforcing tool authz"
+            description: >-
+              {{ $labels.pod }} has handled MCP traffic for 30+ minutes
+              with no RBAC decisions recorded, so the tool-authz
+              AuthorizationPolicy is not attached on that pod and calls
+              outside a consumer's virtual server are not refused. Check
+              `kubectl -n mcp-system get authorizationpolicy`, the
+              filter order in the pod's config_dump (ext_proc before
+              rbac), and the latest mcp-conformance Check E/F result.
+        #
+        # Denies: real 403s beyond the conformance probe's own. The
+        # probe's Check E controls and Check F enforced-deny calls are
+        # 6 denies a run at 4 runs an hour, ~24/h summed over pods
+        # (measured 2026-12-27; before stage 4 the Check E half was
+        # shadow-only). Threshold 1.5x that, sustained 2 hours, so a
+        # one-off denied call never pages; read the rows in Tempo.
+        - alert: MCPGatewayAuthzDenies
+          expr: |
+            sum(increase(envoy_http_rbac{namespace="mcp-system", job="mcp-system/mcp-gateway-istio", authz_enforce_result="denied"}[1h])) > 36
+          for: 2h
+          labels:
+            severity: warning
+          annotations:
+            summary: "MCP gateway is refusing tool calls beyond the conformance probe"
+            description: >-
+              The gateway's tool-authz policy has refused more than 36
+              calls an hour for 2+ hours; the conformance probe accounts
+              for ~24. A consumer is calling tools outside its virtual
+              server, often because the virtual server is missing a tool
+              it needs. Find the rows with the Tempo query in
+              docs/src/mcp_gateway_access_design.md ("Reading denies"),
+              then add the tool to the virtual server and regenerate, or
+              find out why the call was made.

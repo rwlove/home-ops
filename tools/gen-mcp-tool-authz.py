@@ -93,8 +93,8 @@ from pathlib import Path
 
 import yaml
 
-# Stage 3 ships the policy in Istio dry-run (shadow) mode; stage 4 flips this.
-DRY_RUN = True
+# Stage 3 shipped the policy in Istio dry-run (shadow) mode; stage 4 (2026-12-27) enforces it.
+DRY_RUN = False
 
 OUTPUT = Path("kubernetes/apps/mcp-system/mcp-gateway/app/authorizationpolicy-tool-authz.yaml")
 ENFORCED_OUTPUT = Path("kubernetes/apps/mcp-system/mcp-gateway/app/authorizationpolicy-tool-authz-enforced.yaml")

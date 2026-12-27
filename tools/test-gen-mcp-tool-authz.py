@@ -124,7 +124,7 @@ class GenTest(unittest.TestCase):
         self.assertEqual(sorted(pol), ["mcp-tool-authz-one", "mcp-tool-authz-two",
                                        "mcp-tool-authz-unknown-consumer"])
         for p in pol.values():
-            self.assertEqual(p["metadata"]["annotations"], {"istio.io/dry-run": "true"})
+            self.assertNotIn("annotations", p["metadata"])  # stage 4: enforced, not dry-run
             self.assertEqual(p["spec"]["action"], "DENY")
             self.assertEqual(p["spec"]["targetRefs"][0]["name"], "mcp-gateway")
         unknown = self.when(pol["mcp-tool-authz-unknown-consumer"]["spec"]["rules"][0])
@@ -290,7 +290,7 @@ class GenTest(unittest.TestCase):
         keep = []
         self.run_gen(base_tree(), keep=keep)
         text = (keep[0] / OUT).read_text()
-        self.assertIn('istio.io/dry-run: "true"', text)
+        self.assertNotIn("istio.io/dry-run", text)
         self.assertNotIn("'", text.split("---", 1)[1])
 
 
@@ -328,12 +328,12 @@ class EnforcedDenyTest(GenTest):
         # longest prefix wins here too: beta_rw_drop belongs to betarw-tools, not beta-tools
         self.assertEqual(pairs, [("mcp-system/alpha-tools", "write"), ("mcp-system/betarw-tools", "drop")])
 
-    def test_dry_run_policies_are_unchanged_by_the_enforced_list(self):
+    def test_consumer_policies_are_unchanged_by_the_enforced_list(self):
         _, plain = self.run_gen(enforced_tree())
         _, with_deny = self.run_gen(enforced_tree(), deny_list=deny("alpha_write"))
         for name, p in plain.items():
             self.assertEqual(with_deny[name], p)
-            self.assertEqual(p["metadata"]["annotations"], {"istio.io/dry-run": "true"})
+            self.assertNotIn("annotations", p["metadata"])
 
     def test_tool_in_a_virtual_server_fails(self):
         res, _ = self.run_gen(enforced_tree(), deny_list=deny("alpha_read"))

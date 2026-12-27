@@ -30,6 +30,11 @@ Design points:
     a send-gate (_ext_resource_gate) flags any reply that cites such a failure without
     checking allocatable, prepending the live per-node values. Same fail-open,
     deterministic-backstop pattern as the *_verify.py gates in local-cron.
+  * OOM limit-bump backstop: for OOM/memory alerts the pre-gather adds the numbers that
+    show a bigger limit would not help (process RSS far below the limit while page cache
+    fills the cgroup, a steady climb that each kill resets, an image change in the last
+    7d), and a send-gate (_oom_limit_gate) prepends them to any reply that still advises
+    raising the memory limit (2026-12-27: both such proposals that day were wrong).
   * Problems-only send-gates. Before sending, the bridge waits, then re-checks that at
     least one alert in the group is still FIRING (_still_active): its expression still
     matches AND Prometheus still has it firing, so an alert that resolved and went back
@@ -367,6 +372,9 @@ def _pregather(alerts):
         if parts:
             lines.append("  node %s: %s" % (node.split(".")[0], ", ".join(parts)))
 
+    for a in _oom_targets(alerts):
+        lines.extend("  " + f for f in _oom_findings(*a))
+
     if not lines:
         return ""
     return (
@@ -376,10 +384,156 @@ def _pregather(alerts):
         "is the pod's mem_usage_peak (cgroup-enforced) vs its limit above — NOT "
         "working_set_peak, which excludes reclaimable page cache. usage_peak at or near the "
         "limit while working_set_peak is far below means a page-cache-driven OOM under heavy "
-        "file I/O (a headroom gap, not an RSS leak), not a contradiction. A healthy node "
+        "file I/O, not a contradiction: a bigger limit only holds more cache, so find the "
+        "I/O path that fills it. A healthy node "
         "does NOT rule out a per-container cgroup-limit OOM. If a pod is unhealthy, pull its "
         "failing container's logs via Loki to confirm before concluding.)"
     )
+
+
+# --- OOM limit-bump gate ------------------------------------------------------------------
+# 2026-12-27: two OOM enrichments proposed "raise the memory limit ~50%" and both were
+# wrong. The health PostgREST sidecars climbed ~30Mi/h from start to their 160Mi limit
+# after an image bump (v18 sizes its GC nursery per host core), so 256Mi only delays the
+# next kill. The garage-replica job's cgroup filled with NFS page cache while rclone's own
+# RSS was ~175Mi of 2Gi, so a bigger limit only holds more cache. Each case is one or two
+# Prometheus numbers the model did not weigh. The pre-gather puts them in the prompt, and
+# a send-gate flags a reply that still advises a limit bump against them.
+_OOM_ALERT = re.compile(r"(?i)oom|memory")
+# Within one sentence: a dot ends it unless a word character follows (resources.limits.memory).
+_SAME_SENTENCE = r"(?:[^.\n]|\.(?=\w))"
+_BUMP_VERB = r"\b(?:bump\w*|rais\w*|increas\w*|doubl\w*|grow\w*)\b"
+_LIMIT_BUMP = re.compile(
+    r"(?i)" + _BUMP_VERB + _SAME_SENTENCE + r"{0,80}?(?:"
+    r"\b(?:memory|mem)\b" + _SAME_SENTENCE + r"{0,40}?\b(?:limits?|ceiling|requests?)\b"
+    r"|\blimits\.memory\b)"
+    r"|\blimits\.memory\b" + _SAME_SENTENCE + r"{0,60}?\bto\s+~?\d+\s*[MG]i"
+    r"|\b\d+\s*Mi\s*(?:->|→|to)\s*~?\d+\s*[MG]i\b")
+CACHE_RSS_RATIO = 0.5      # rss_peak below this share of the limit...
+CACHE_USAGE_RATIO = 0.9    # ...while cgroup usage reached this share: cache filled it
+CLIMB_MIB_PER_H = 5.0      # working-set slope that counts as a steady climb
+CLIMB_MIN_RESTARTS = 2     # ...and was killed at least this often in 24h
+
+
+def _workload(pod):
+    """Owner-name prefix of a pod: deployment, statefulset, job/cronjob, daemonset."""
+    base = re.sub(r"-[a-z0-9]{5}$", "", pod)
+    return re.sub(r"-(?:[a-z0-9]{8,10}|\d+)$", "", base) or pod
+
+
+def _oom_targets(alerts):
+    """(namespace, pod, container) for each memory/OOM alert that names a container."""
+    out = []
+    for a in alerts[:MAX_ALERTS]:
+        if not _OOM_ALERT.search(a.get("alertname", "") + " " + a.get("text", "")):
+            continue
+        t = (a.get("namespace", ""), a.get("pod", ""), a.get("container", ""))
+        if all(re.fullmatch(r"[a-z0-9][a-z0-9.-]*", v) for v in t) and t not in out:
+            out.append(t)
+    return out[:MAX_PREGATHER_PODS]
+
+
+def _mib(v):
+    return float(v) / 1048576
+
+
+def _image_short(image):
+    return image.split("@")[0].rsplit("/", 1)[-1]
+
+
+def _fmt_et(ts):
+    dt = datetime.datetime.fromtimestamp(float(ts), _ET)
+    return dt.strftime("%m-%d %H:%M ") + (dt.tzname() or "local")
+
+
+def _oom_findings(ns, pod, container):
+    """Evidence lines showing that a bigger memory limit would not fix this OOM. Empty
+    when the numbers look like plain undersizing, or Prometheus can't say."""
+    csel = 'namespace="%s",pod="%s",container="%s"' % (ns, pod, container)
+    wsel = 'namespace="%s",pod=~"%s-.*",container="%s"' % (ns, _workload(pod), container)
+    lim = _first(_prom('max(kube_pod_container_resource_limits{%s,resource="memory"})' % csel))
+    if lim is None or float(lim) <= 0:
+        return []
+    lim = _mib(lim)
+    who = "%s/%s %s" % (ns, pod, container)
+    out = []
+    rss = _first(_prom('max(max_over_time(container_memory_rss{%s}[6h]))' % csel))
+    usage = _first(_prom('max(max_over_time(container_memory_usage_bytes{%s}[6h]))' % csel))
+    if rss is not None and usage is not None:
+        rss, usage = _mib(rss), _mib(usage)
+        if rss < CACHE_RSS_RATIO * lim and usage >= CACHE_USAGE_RATIO * lim:
+            out.append(
+                "%s: process RSS peaked at %dMi (%d%% of the %dMi limit) while cgroup usage "
+                "reached %dMi. Page cache (dirty or writeback file pages) filled the cgroup, "
+                "so a bigger limit holds more cache. Look at the write path (a slow NFS or "
+                "disk target) instead." % (who, round(rss), round(100 * rss / lim),
+                                            round(lim), round(usage)))
+    # Median 30m slope over 6h, then the median across container instances (each restart
+    # is a new cAdvisor series). A plain deriv over a window that spans a kill reads the
+    # sawtooth as a slope of hundreds of Mi/h (2026-12-27 health: 495 vs a true ~30).
+    slope = _first(_prom('quantile(0.5, quantile_over_time(0.5, deriv('
+                         'container_memory_working_set_bytes{%s}[30m])[6h:5m]))' % csel))
+    kills = _first(_prom('sum(increase(kube_pod_container_status_restarts_total{%s}[24h]))'
+                         % wsel))
+    if slope is not None and kills is not None:
+        per_h = _mib(slope) * 3600
+        # lim / per_h >= 1h: a climb that takes hours to reach the limit is growth; one
+        # that hits it within minutes of start is startup demand, where more limit helps.
+        if (per_h >= CLIMB_MIB_PER_H and lim / per_h >= 1
+                and float(kills) >= CLIMB_MIN_RESTARTS):
+            out.append(
+                "%s: working set climbs a steady ~%dMi/h and was restarted %d times in 24h. "
+                "Each kill resets the climb, so a 50%% bigger limit (%dMi) only moves the "
+                "next kill to ~%.0fh after start. Find what grows." % (
+                    who, round(per_h), round(float(kills)), round(lim * 1.5),
+                    lim * 1.5 / per_h))
+    # The alerted pod may already be replaced, so "current" is whatever image the workload
+    # runs now, and "old" is any other image it ran in the last 7d.
+    # image_spec, not image: with digest-pinned tags kube-state-metrics reports image as
+    # repo@sha256 only, and the tag lives in image_spec.
+    seen = {m.get("image_spec", "") for m, _ in _prom(
+        'max by (image_spec) (max_over_time(kube_pod_container_info{%s}[7d]))' % wsel)} - {""}
+    live = {m.get("image_spec", "") for m, _ in _prom(
+        'max by (image_spec) (kube_pod_container_info{%s})' % wsel)} - {""}
+    old = sorted(seen - live)
+    if old and len(live) == 1:
+        last = _first(_prom('max(max_over_time(timestamp(kube_pod_container_info'
+                            '{%s,image_spec="%s"})[7d:10m]))' % (wsel, _promql_str(old[-1]))))
+        when = ", last seen %s" % _fmt_et(last) if last is not None else ""
+        out.append(
+            "%s: image changed in the last 7d (%s -> %s%s). Check whether the OOMs started "
+            "with it before resizing." % (who, ", ".join(_image_short(i) for i in old),
+                                          _image_short(next(iter(live))), when))
+    return out
+
+
+def _advises_limit_bump(text):
+    """True when the text recommends raising a memory limit (not when it says not to)."""
+    for m in _LIMIT_BUMP.finditer(text or ""):
+        if not _NEGATION.search(text[max(0, m.start() - 40):m.start()]):
+            return True
+    return False
+
+
+def _oom_limit_gate(text, alerts):
+    """Send-gate: a reply to an OOM/memory alert that advises raising the memory limit while
+    the evidence says the limit is not the problem (page cache filled the cgroup, a steady
+    climb that each kill resets, or a recent image change) gets that evidence prepended. The
+    agent's own text is kept verbatim. FAIL OPEN: any error returns the text unchanged."""
+    try:
+        if not _advises_limit_bump(text):
+            return text
+        findings = [f for t in _oom_targets(alerts) for f in _oom_findings(*t)]
+        if not findings:
+            log("oom gate: limit-bump advice, no contrary evidence")
+            return text
+        log("oom gate: flagged limit-bump advice (%d findings)" % len(findings))
+        head = ["LIMIT BUMP UNLIKELY TO FIX (automated check): the note below advises a "
+                "bigger memory limit, but:"] + ["- " + f for f in findings]
+        return "\n".join(head) + "\n\n--- agent note (unverified) ---\n" + text
+    except Exception as e:  # noqa: BLE001 -- a gate bug must not eat the enrichment
+        log("oom gate failed (%r) — enrichment passed through unchanged" % e)
+        return text
 
 
 # --- Extended-resource (device-plugin) evidence + completeness gate ----------------------
@@ -695,8 +849,10 @@ def _agent_prompt(alerts):
         "identity or those numbers. An OOMKill is a per-container cgroup-limit event: compare "
         "mem_usage_peak vs limit, NOT working_set and NOT node memory. If mem_usage_peak sits "
         "at the limit while working_set_peak is far below, that is a page-cache-driven OOM "
-        "under heavy file I/O (a headroom gap, not a leak) — do not treat it as a "
-        "contradiction to explain away. For a Pending pod whose FailedScheduling message "
+        "under heavy file I/O — do not treat it as a contradiction to explain away, and do "
+        "not answer it with a bigger limit. Before proposing a bigger memory limit, read "
+        "any OOM finding lines in the evidence (RSS far below the limit, a steady climb, "
+        "an image change). For a Pending pod whose FailedScheduling message "
         "says `Insufficient <vendor.tld/resource>` (any resource name containing a '/', e.g. "
         "gpu.intel.com/i915 or nvidia.com/gpu, NOT cpu or memory), or a pod failing "
         "UnexpectedAdmissionError with 'no healthy devices': the taint and node-affinity "
@@ -916,8 +1072,9 @@ def _handle(payload):
         if _still_active(alerts) is False:
             log("no alert in [%s] still firing at send time — enrichment suppressed" % names)
             return
-        # Extended-resource completeness gate (see _ext_resource_gate). Fails open.
-        gated = _ext_resource_gate(body)
+        # Extended-resource completeness gate (see _ext_resource_gate) and OOM limit-bump
+        # gate (see _oom_limit_gate). Both fail open.
+        gated = _oom_limit_gate(_ext_resource_gate(body), alerts)
         # Verdict gate (see _split_verdict). If the extended-resource gate flagged the
         # reply, the agent missed a real problem, so that outranks a NOISE verdict.
         if verdict == "noise" and gated == body:

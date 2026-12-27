@@ -17,11 +17,17 @@ spec:
   nfs:
     server: "${NFS_HOST_2}"
     path: /mnt/mass_storage/kubernetes/garage-replica
+  # sync: each WRITE is stable on beast before write() returns, so page cache
+  # never holds unstable NFS pages waiting on a COMMIT. Without it, beast's
+  # weekly RAID check (Sunday 01:00) slowed COMMITs until those unreclaimable
+  # pages filled the job's 2Gi memcg and the kernel OOMKilled rclone in
+  # nfs_write_begin, on every run until the check finished (2026-12-27).
   mountOptions:
     - nfsvers=4.2
     - nconnect=8
     - hard
     - noatime
+    - sync
 
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolumeclaim-v1.json

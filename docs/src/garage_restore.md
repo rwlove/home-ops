@@ -205,6 +205,12 @@ Both of the last two fail the run, and `GarageReplicaStale` fires after
 13h without a success. `GarageReplicaNeverSucceeded` covers a CronJob that
 never worked.
 
+The replica PV mounts with `sync`. beast runs a RAID check every Sunday from
+01:00, and it takes about a day. During the check, NFS COMMITs are slow. With
+async writes, unstable pages piled up in the job's memory cgroup until rclone
+was OOMKilled on every run (2026-12-27). If the job OOMs again, check
+`/proc/mdstat` on beast before raising its memory limit.
+
 ### One-time setup (done 2026-12-20)
 
 1. On beast: `mkdir -p /mnt/mass_storage/kubernetes/garage-replica`, owned

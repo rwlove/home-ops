@@ -719,3 +719,27 @@ spec:
       static:
         - brain:53
         - 10.43.0.10:53
+---
+# yaml-language-server: $schema=https://k8s-schemas.home-operations.com/monitoring.coreos.com/probe_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: internet
+spec:
+  # WAN reachability, from the cluster, to two independent public resolvers
+  # (Cloudflare and Quad9) by TCP connect to :53. Two operators so that one
+  # provider's outage is not read as "the internet is down". IP literals, so
+  # a broken resolver cannot fake a WAN outage. Drives InternetUnavailable
+  # (prometheusrule-internet.yaml), which inhibits the Flux source-fetch and
+  # image-pull alerts a WAN outage fans out into. Egress to these two
+  # addresses on 53/TCP is allowed in cnp-allow.yaml; a target added here
+  # needs the same rule there or its probe fails silently.
+  interval: 30s
+  module: tcp_connect
+  prober:
+    url: blackbox-exporter.observability.svc.cluster.local:9115
+  targets:
+    staticConfig:
+      static:
+        - 1.1.1.1:53
+        - 9.9.9.9:53

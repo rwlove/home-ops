@@ -264,6 +264,24 @@ The one severity-aware behavior is an `inhibitRule`: a firing
 config — it exists to stop a critical+warning pair on the same
 condition from double-paging, not to hide unrelated warnings.
 
+Two more `inhibitRule`s key off `InternetUnavailable` (both public-resolver
+probes in `blackbox-exporter` failing for 2m). While it fires they suppress
+only the WAN-outage fan-out: `FluxReconciliationFailure` for the source kinds
+(`GitRepository`, `OCIRepository`, `HelmRepository`), and the image-pull alerts
+`KubeContainerWaiting` and `KubePodStuckPending`. Nothing else is muted, and
+`InternetUnavailable` itself still notifies. If those alerts are missing during
+an outage, check `InternetUnavailable` first; if it is firing and the link is
+actually up, the `internet` Probe is failing (look for Hubble drops from
+`blackbox-exporter` to `1.1.1.1` and `9.9.9.9` on 53/TCP). Inhibited alerts
+return when it clears, if their condition still holds.
+
+The Flux notification `Alert` (`kubernetes/components/alerts/alertmanager`)
+drops events matching its `exclusionList`: transient source-fetch network
+errors (DNS lookup, dial timeout, 5xx, TLS handshake timeout, i/o timeout,
+network unreachable). A persistent failure still alerts from the Flux metrics
+(`FluxReconciliationFailure`, `FluxHelmReleaseStalled`), so a pattern there
+never hides a stuck object, only the first-retry event.
+
 ```sh
 # Current Alertmanager routing state
 kubectl -n observability port-forward svc/kube-prometheus-stack-alertmanager 9093:9093

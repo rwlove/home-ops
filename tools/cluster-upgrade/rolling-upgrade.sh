@@ -56,7 +56,7 @@
 set -uo pipefail
 : "${SECRET_DOMAIN:?export SECRET_DOMAIN=your.cluster.domain}"
 D="$SECRET_DOMAIN"
-KVER="${KVER:-1.36.8}"
+KVER="${KVER:-1.37.4}"
 VER="v$KVER"
 KHOST="${KHOST:-master1}"   # healthy master used as kubectl proxy (never the target)
 ETCDHOST="${ETCDHOST:-master1}"

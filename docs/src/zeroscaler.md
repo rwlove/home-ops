@@ -37,12 +37,14 @@ paging signal and is unchanged.
 
 A plain HPA can only reach 0 with the `HPAScaleToZero` feature gate. It is
 Alpha (default off) through Kubernetes 1.36 and Beta (default on) from 1.37.
-This cluster runs 1.36 with only the pod-certificate gates set on the
-control plane, so using an HPA would mean changing kube-apiserver and
-kube-controller-manager flags on all three control-plane nodes (see
+When this was written the cluster ran 1.36 with only the pod-certificate gates
+set on the control plane, so an HPA would have meant changing kube-apiserver
+and kube-controller-manager flags on all three control-plane nodes (see
 [control_plane_flags.md](control_plane_flags.md)). KEDA does the 0 <-> 1 step
-itself and needs no gate. Once the cluster is on 1.37 an HPA-based version
-becomes possible; KEDA stays the simpler choice until then.
+itself and needs no gate. The cluster has run 1.37 since 2026-12-27, and the
+kube-apiserver reports `kubernetes_feature_enabled{name="HPAScaleToZero"} == 1`
+with no flag set, so an HPA-based version is now possible. KEDA stays the
+simpler choice: it is already in place and needs no change.
 
 ### Safety properties
 

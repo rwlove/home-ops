@@ -367,11 +367,33 @@ Companion settings, unchanged (live values at time of writing):
 | `auto-delete-pod-when-volume-detached-unexpectedly` | `true` | Restarts a pod whose volume detached while the node is healthy; complementary, not overlapping. |
 | `replica-replenishment-wait-interval` | `600` | After 10 min with a replica missing, Longhorn rebuilds it elsewhere. Pod recovery (about 5 min) comes first and runs on the surviving replicas (2 replicas default, 3 for irreplaceable volumes). |
 
-**Residual risk.** If a node is only network-partitioned (kubelet
-unreachable but the host still running), the old container may keep
-running for a while after its pod object is force-deleted. Longhorn
-allows a single engine per volume, so the replacement attaches and the
-old engine loses the replicas; the old pod cannot write alongside it.
+**Residual risk: a partition can lose writes.** The setting cannot tell a
+dead node from a network-partitioned one (kubelet unreachable, host still
+running). On a partition the old container keeps running after its pod
+object is force-deleted, and it keeps writing through the replica on its
+own node (`defaultDataLocality: best-effort` makes a local replica the
+normal case). The replacement pod starts on the other replicas. When the
+partition heals, Longhorn keeps the new side, and writes the old pod
+acknowledged during the partition are lost. Upstream tracks this as
+[longhorn/longhorn#11271](https://github.com/longhorn/longhorn/issues/11271).
+With `do-nothing` the same partition is an outage with no data loss; with
+this setting it is a recovery that can drop the partition-window writes.
+On a node that is really dead, the setting is a pure win.
+
+The force-delete removes the **whole pod**, not just its Longhorn volume.
+Pods that also mount other storage:
+
+- **Ceph RBD (RWO):** ceph-csi refuses to map an image that still has a
+  watcher, so the replacement should hang in `ContainerCreating` until the
+  old node is fenced, rather than write alongside it (not exercised here).
+- **NFS:** no guard. On a partition, the old and new pods both write to the
+  same export until the old node is fenced.
+- **hostPath:** the replacement lands on another node and does not see the
+  old node's data.
+
+Pods with several Longhorn volumes recover more slowly: Longhorn deletes
+one VolumeAttachment per pass
+([longhorn/longhorn#14858](https://github.com/longhorn/longhorn/issues/14858)).
 
 **Check the setting and apply state:**
 
@@ -380,12 +402,13 @@ kubectl -n longhorn-system get settings.longhorn.io node-down-pod-deletion-polic
   -o jsonpath='{.value}{"  applied="}{.status.applied}{"\n"}'
 ```
 
-**Opt out.** Remove `nodeDownPodDeletionPolicy` from the HelmRelease (or
-set it to `do-nothing`, `delete-statefulset-pod` or
-`delete-deployment-pod`) and merge. Flux updates the ConfigMap and
-longhorn-manager syncs the Setting CR. If the value was ever edited by
-hand in the Longhorn UI, the ConfigMap no longer overrides it; reset it
-in the UI as well.
+**Opt out.** Set `nodeDownPodDeletionPolicy: do-nothing` in the HelmRelease
+(or `delete-deployment-pod`, which keeps StatefulSets fenced) and merge.
+Flux updates the ConfigMap and longhorn-manager syncs the Setting CR.
+**Do not just delete the key:** longhorn-manager skips settings absent from
+the ConfigMap, so the live Setting would stay at the old value. The
+ConfigMap wins over the UI: longhorn-manager re-applies the ConfigMap value
+whenever the live value differs, so a UI edit does not stick.
 
 ### Capacity
 

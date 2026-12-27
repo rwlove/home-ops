@@ -17,10 +17,33 @@
 # so shell syntax here is not rewritten. Defaults come from the CronJob's env.
 set -eu
 
-: "$DEST" "$ETCD_SRC" "$RETAIN_DAYS" "$MAX_DELETE" "$BWLIMIT" "$TRANSFERS"
+: "$DEST" "$ETCD_SRC" "$RETAIN_DAYS" "$MAX_DELETE" "$BWLIMIT" "$TRANSFERS" "$SKIP_RAID_CHECK_WINDOW"
 
 STAMP=$(date -u +%Y-%m-%d)
 fail=0
+
+# in_check_window DOW MIN: true inside beast's weekly RAID check (raid-check.timer,
+# Sunday 01:00 ET, about 28-31h for the 9-disk RAID6). During the check, NFS COMMITs
+# on beast slow down, so async writes pile up unstable pages until the cgroup OOMs,
+# and sync writes crawl (0.2-0.9 MiB/s) past the deadline (2026-12-27). Runs inside it
+# are skipped. The window is in UTC (the image has no tzdata) and covers both EST and
+# EDT: Sunday 04:30 UTC to Monday 11:00 UTC, so the Monday 01:30 ET run is skipped
+# and the 07:30 ET run is not. DOW is ISO (1=Mon .. 7=Sun); MIN is minutes after
+# 00:00 UTC.
+in_check_window() {
+  [ "$1" -eq 7 ] && [ "$2" -ge 270 ] && return 0
+  [ "$1" -eq 1 ] && [ "$2" -lt 660 ] && return 0
+  return 1
+}
+
+if [ "$SKIP_RAID_CHECK_WINDOW" = true ]; then
+  h=$(date -u +%H)
+  m=$(date -u +%M)
+  if in_check_window "$(date -u +%u)" $((${h#0} * 60 + ${m#0})); then
+    echo "SKIPPED: inside beast's weekly RAID check window (Sun 04:30 - Mon 11:00 UTC)"
+    exit 0
+  fi
+fi
 
 [ -w "$DEST" ] || { echo "FATAL: $DEST is not writable (check ownership of the export directory on beast)" >&2; exit 1; }
 

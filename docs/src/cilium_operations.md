@@ -245,8 +245,34 @@ The label stays until removed: `CiliumBreakglassNamespaceActive` (warning)
 fires after 2h, from the label allowlist on kube-state-metrics. Check for
 leftovers any time with `kubectl get ns -l home-ops.io/breakglass=true`.
 
-After a Cilium upgrade, check the lever still works by labelling a throwaway
-namespace and confirming a denied flow now passes.
+**Timing, measured 2026-12-27 on Cilium 1.20.6** (a throwaway namespace with
+the `default-deny` and `baseline` components, as a real namespace has):
+
+- Labelling opened ingress and egress about 8 s later. The components' empty
+  `ingressDeny` / `egressDeny` rules do not block it.
+- Unlabelling closed ingress in about 9 s and egress in about 25 s. Wait 30 s
+  and re-test before trusting that the namespace is closed again.
+- Unlabelling also cuts connections opened while the label was on: a
+  long-lived TCP stream stopped at the same moment new connections were
+  refused. Expect clients to reconnect, and to fail if the real fix has not
+  landed yet.
+- The `kube_namespace_labels` series appears within one scrape, so
+  `CiliumBreakglassNamespaceActive` goes pending at once and clears on
+  unlabel.
+
+After a Cilium upgrade, check the lever still works:
+
+1. Create two throwaway namespaces. Render the `default-deny` and `baseline`
+   components into one of them; leave the other with no policy. Run a small
+   HTTP server pod and a client pod in each.
+2. Before labelling: cross-namespace traffic in either direction and egress to
+   `world` must be refused, while intra-namespace traffic and DNS must work.
+   Probe `world` on TCP 443 (for example a public resolver IP). TCP 80 to those
+   addresses is blocked upstream of Cilium even from a namespace with no
+   policy, so it proves nothing.
+3. Label the policed namespace, confirm all three refused flows now pass,
+   unlabel it, wait 30 s, and confirm they are refused again.
+4. Delete both namespaces.
 
 ## BGP peering and LoadBalancer IPs
 

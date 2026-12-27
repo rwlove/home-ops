@@ -321,13 +321,15 @@ identity and IP, destination port, `traffic_direction`, `drop_reason_desc` and
 
 ```logql
 # Every policy drop in a namespace, parsed (either side)
-{app="cilium-agent"} |= "drop_reason_desc" | json
+{app="cilium-agent"} |= "flow_count" | json msg="message" | line_format `{{.msg}}`
+  | json | __error__=""
   | flow_source_namespace="<ns>" or flow_destination_namespace="<ns>"
 
 # Who was denied talking to what: counts by pair and port, last 1h
 sum by (src, dst, port, dir) (
   count_over_time(
-    {app="cilium-agent"} |= "drop_reason_desc" | json
+    {app="cilium-agent"} |= "flow_count" | json msg="message" | line_format `{{.msg}}`
+    | json | __error__=""
     | label_format src=`{{.flow_source_namespace}}/{{.flow_source_pod_name}}`,
         dst=`{{.flow_destination_namespace}}/{{.flow_destination_pod_name}}`,
         port=`{{.flow_l4_TCP_destination_port}}{{.flow_l4_UDP_destination_port}}`,
@@ -342,8 +344,15 @@ Notes:
 - A peer outside the cluster has no pod name; read `flow_IP_destination`.
 - Rolling-restart ICMP noise appears here too; add
   `| flow_l4_ICMPv4_type=""` to drop it.
-- The agent's own log lines share the stream; `|= "drop_reason_desc"` keeps
-  only exported flows.
+- Vector stores each agent line inside a JSON envelope, with the original line
+  in `message`. The first `json` stage extracts it and the second parses the
+  flow. `|= "flow_count"` keeps only exported flows: the aggregation adds a
+  `flow.aggregate.*_flow_count` field. `drop_reason_desc` does not work as the
+  filter, because the agent's startup flag echo (`--hubble-export-allowlist`)
+  also contains it. `__error__=""` drops anything that still isn't JSON.
+- Counts are aggregated records (one per flow key per 30s), not packets. The
+  per-record flow count is in `flow_aggregate_ingress_flow_count` and
+  `flow_aggregate_egress_flow_count`.
 - Changing the export settings rewrites `cilium-config` and rolls the agent
   DaemonSet (the datapath persists across the restart).
 

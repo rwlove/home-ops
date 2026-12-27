@@ -19,7 +19,7 @@
 #
 # PREREQUISITES (operator, before running — see README.md):
 #   - export SECRET_DOMAIN=<your cluster domain>   (required)
-#   - export KVER=<target patch, e.g. 1.36.4>      (default 1.36.4)
+#   - export KVER=<target patch, e.g. 1.36.8>      (default 1.36.8)
 #   - Off-cluster etcd snapshot taken.
 #   - k8s + cri-o <minor> repos staged on all CentOS nodes; deb repo reachable
 #     on containerd nodes. Packages pre-downloaded (predownload.sh).
@@ -56,7 +56,7 @@
 set -uo pipefail
 : "${SECRET_DOMAIN:?export SECRET_DOMAIN=your.cluster.domain}"
 D="$SECRET_DOMAIN"
-KVER="${KVER:-1.36.4}"
+KVER="${KVER:-1.36.8}"
 VER="v$KVER"
 KHOST="${KHOST:-master1}"   # healthy master used as kubectl proxy (never the target)
 ETCDHOST="${ETCDHOST:-master1}"

@@ -15,7 +15,7 @@ it before running anything here.
 
 ```sh
 export SECRET_DOMAIN=your.cluster.domain
-export KVER=1.36.4
+export KVER=1.36.8
 
 # 0. Preflight (manual, see runbook): etcd snapshot, stage repos, suspend
 #    descheduler, kubeadm upgrade plan.

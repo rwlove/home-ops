@@ -41,9 +41,10 @@ When this was written the cluster ran 1.36 with only the pod-certificate gates
 set on the control plane, so an HPA would have meant changing kube-apiserver
 and kube-controller-manager flags on all three control-plane nodes (see
 [control_plane_flags.md](control_plane_flags.md)). KEDA does the 0 <-> 1 step
-itself and needs no gate. The cluster has run 1.37 since 2026-12-27; check
-`kubernetes_feature_enabled{name="HPAScaleToZero"}` before relying on the HPA
-path. KEDA stays the simpler choice either way.
+itself and needs no gate. The cluster has run 1.37 since 2026-12-27, and the
+kube-apiserver reports `kubernetes_feature_enabled{name="HPAScaleToZero"} == 1`
+with no flag set, so an HPA-based version is now possible. KEDA stays the
+simpler choice: it is already in place and needs no change.
 
 ### Safety properties
 

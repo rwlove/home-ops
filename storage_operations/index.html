@@ -1464,6 +1464,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#when-a-node-dies--node-down-pod-deletion-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When a node dies — node-down-pod-deletion-policy
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#capacity_1" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3235,6 +3246,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#when-a-node-dies--node-down-pod-deletion-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When a node dies — node-down-pod-deletion-policy
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#capacity_1" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3691,9 +3713,102 @@ the workload to 0, wait for
 <code>kubectl -n longhorn-system get volumes.longhorn.io &lt;vol&gt; -o jsonpath='{.status.state}'</code>
 to read <code>detached</code>, then scale it back. Once the old instance manager hosts
 nothing, Longhorn removes it within seconds.</p>
+<h3 id="when-a-node-dies--node-down-pod-deletion-policy">When a node dies — <code>node-down-pod-deletion-policy</code><a class="headerlink" href="#when-a-node-dies--node-down-pod-deletion-policy" title="Permanent link">&para;</a></h3>
+<p>Set in <code>kubernetes/apps/longhorn-system/longhorn/app/helmrelease.yaml</code>
+(<code>defaultSettings.nodeDownPodDeletionPolicy:
+delete-both-statefulset-and-deployment-pod</code>). The Longhorn default is
+<code>do-nothing</code>.</p>
+<p><strong>What happens when a node goes down.</strong> Kubernetes taints the node
+(<code>not-ready</code> / <code>unreachable</code>) and, after the default 300 s toleration,
+marks its pods for deletion. A pod on a dead node can never finish
+terminating, because its kubelet is gone. Before this setting a
+StatefulSet pod stayed <code>Terminating</code> forever (a Deployment's replacement
+sat in <code>ContainerCreating</code>), and the RWO Longhorn volume stayed attached
+to the dead node (<code>Multi-Attach</code> / stuck attach), so the app was down
+until a human ran <code>kubectl delete pod --force</code>. Now Longhorn force-deletes
+those already-terminating StatefulSet and Deployment pods itself. The
+volume detaches and reattaches on a healthy node, and the app comes back
+roughly 5 to 6 minutes after the node dies, without intervention.</p>
+<p><strong>What it does not do.</strong></p>
+<ul>
+<li>It changes nothing on a healthy node. It acts only on pods that
+  Kubernetes has already marked for deletion on a node whose Ready
+  condition is false or unknown. A planned drain on a healthy node is
+  unaffected (that path is <code>node-drain-policy</code>, below).</li>
+<li>It is a hot setting: applying it restarts no pod and touches no mount.</li>
+<li>RWX volumes (the Home Assistant ones) are served by a Longhorn
+  <code>share-manager</code> pod that Longhorn recovers itself; the policy only
+  affects the consuming workload pods.</li>
+<li>CNPG clusters are not involved: their PGData is on <code>ceph-block</code>, not
+  Longhorn.</li>
+</ul>
+<p>Companion settings, unchanged (live values at time of writing):</p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Value</th>
+<th>Interaction</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>node-drain-policy</code></td>
+<td><code>block-if-contains-last-replica</code></td>
+<td>Governs planned drains only; this policy governs unplanned node loss.</td>
+</tr>
+<tr>
+<td><code>auto-delete-pod-when-volume-detached-unexpectedly</code></td>
+<td><code>true</code></td>
+<td>Restarts a pod whose volume detached while the node is healthy; complementary, not overlapping.</td>
+</tr>
+<tr>
+<td><code>replica-replenishment-wait-interval</code></td>
+<td><code>600</code></td>
+<td>After 10 min with a replica missing, Longhorn rebuilds it elsewhere. Pod recovery (about 5 min) comes first and runs on the surviving replicas (2 replicas default, 3 for irreplaceable volumes).</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Residual risk: a partition can lose writes.</strong> The setting cannot tell a
+dead node from a network-partitioned one (kubelet unreachable, host still
+running). On a partition the old container keeps running after its pod
+object is force-deleted, and it keeps writing through the replica on its
+own node (<code>defaultDataLocality: best-effort</code> makes a local replica the
+normal case). The replacement pod starts on the other replicas. When the
+partition heals, Longhorn keeps the new side, and writes the old pod
+acknowledged during the partition are lost. Upstream tracks this as
+<a href="https://github.com/longhorn/longhorn/issues/11271">longhorn/longhorn#11271</a>.
+With <code>do-nothing</code> the same partition is an outage with no data loss; with
+this setting it is a recovery that can drop the partition-window writes.
+On a node that is really dead, the setting is a pure win.</p>
+<p>The force-delete removes the <strong>whole pod</strong>, not just its Longhorn volume.
+Pods that also mount other storage:</p>
+<ul>
+<li><strong>Ceph RBD (RWO):</strong> ceph-csi refuses to map an image that still has a
+  watcher, so the replacement should hang in <code>ContainerCreating</code> until the
+  old node is fenced, rather than write alongside it (not exercised here).</li>
+<li><strong>NFS:</strong> no guard. On a partition, the old and new pods both write to the
+  same export until the old node is fenced.</li>
+<li><strong>hostPath:</strong> the replacement lands on another node and does not see the
+  old node's data.</li>
+</ul>
+<p>Pods with several Longhorn volumes recover more slowly: Longhorn deletes
+one VolumeAttachment per pass
+(<a href="https://github.com/longhorn/longhorn/issues/14858">longhorn/longhorn#14858</a>).</p>
+<p><strong>Check the setting and apply state:</strong></p>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>settings.longhorn.io<span class="w"> </span>node-down-pod-deletion-policy<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.value}{"  applied="}{.status.applied}{"\n"}'</span>
+</span></code></pre></div>
+<p><strong>Opt out.</strong> Set <code>nodeDownPodDeletionPolicy: do-nothing</code> in the HelmRelease
+(or <code>delete-deployment-pod</code>, which keeps StatefulSets fenced) and merge.
+Flux updates the ConfigMap and longhorn-manager syncs the Setting CR.
+<strong>Do not just delete the key:</strong> longhorn-manager skips settings absent from
+the ConfigMap, so the live Setting would stay at the old value. The
+ConfigMap wins over the UI: longhorn-manager re-applies the ConfigMap value
+whenever the live value differs, so a UI edit does not stick.</p>
 <h3 id="capacity_1">Capacity<a class="headerlink" href="#capacity_1" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>nodes.longhorn.io<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>-o<span class="w"> </span>yaml<span class="w"> </span><span class="p">|</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="w">  </span>yq<span class="w"> </span><span class="s1">'.items[] | .metadata.name + ": " + (.status.diskStatus | to_entries[] | .value.storageAvailable | tostring)'</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>nodes.longhorn.io<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>-o<span class="w"> </span>yaml<span class="w"> </span><span class="p">|</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="w">  </span>yq<span class="w"> </span><span class="s1">'.items[] | .metadata.name + ": " + (.status.diskStatus | to_entries[] | .value.storageAvailable | tostring)'</span>
 </span></code></pre></div>
 <p>Or use the Longhorn UI (<code>longhorn.${SECRET_DOMAIN}</code>) → Node page, which
 renders per-node/per-disk usage directly.
@@ -3720,20 +3835,20 @@ Deployment <code>garage</code> (one replica, <code>Recreate</code>). Exposed at
 health checks below are simple accordingly; there's no multi-node
 quorum to reason about.</p>
 <h3 id="health-and-layout-checks">Health and layout checks<a class="headerlink" href="#health-and-layout-checks" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="c1"># Pod health</span>
-</span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>garage
-</span><span id="__span-16-3"><a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a>
-</span><span id="__span-16-4"><a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="c1"># Garage's own status — node health, layout, capacity as Garage sees it</span>
-</span><span id="__span-16-5"><a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>status
-</span><span id="__span-16-6"><a id="__codelineno-16-6" name="__codelineno-16-6" href="#__codelineno-16-6"></a>
-</span><span id="__span-16-7"><a id="__codelineno-16-7" name="__codelineno-16-7" href="#__codelineno-16-7"></a><span class="c1"># Bucket listing</span>
-</span><span id="__span-16-8"><a id="__codelineno-16-8" name="__codelineno-16-8" href="#__codelineno-16-8"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>bucket<span class="w"> </span>list
-</span><span id="__span-16-9"><a id="__codelineno-16-9" name="__codelineno-16-9" href="#__codelineno-16-9"></a>
-</span><span id="__span-16-10"><a id="__codelineno-16-10" name="__codelineno-16-10" href="#__codelineno-16-10"></a><span class="c1"># Per-bucket size/object count</span>
-</span><span id="__span-16-11"><a id="__codelineno-16-11" name="__codelineno-16-11" href="#__codelineno-16-11"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>bucket<span class="w"> </span>info<span class="w"> </span>&lt;bucket-name&gt;
-</span><span id="__span-16-12"><a id="__codelineno-16-12" name="__codelineno-16-12" href="#__codelineno-16-12"></a>
-</span><span id="__span-16-13"><a id="__codelineno-16-13" name="__codelineno-16-13" href="#__codelineno-16-13"></a><span class="c1"># Cluster layout (node roles, assigned capacity)</span>
-</span><span id="__span-16-14"><a id="__codelineno-16-14" name="__codelineno-16-14" href="#__codelineno-16-14"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>layout<span class="w"> </span>show
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="c1"># Pod health</span>
+</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>garage
+</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a>
+</span><span id="__span-17-4"><a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a><span class="c1"># Garage's own status — node health, layout, capacity as Garage sees it</span>
+</span><span id="__span-17-5"><a id="__codelineno-17-5" name="__codelineno-17-5" href="#__codelineno-17-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>status
+</span><span id="__span-17-6"><a id="__codelineno-17-6" name="__codelineno-17-6" href="#__codelineno-17-6"></a>
+</span><span id="__span-17-7"><a id="__codelineno-17-7" name="__codelineno-17-7" href="#__codelineno-17-7"></a><span class="c1"># Bucket listing</span>
+</span><span id="__span-17-8"><a id="__codelineno-17-8" name="__codelineno-17-8" href="#__codelineno-17-8"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>bucket<span class="w"> </span>list
+</span><span id="__span-17-9"><a id="__codelineno-17-9" name="__codelineno-17-9" href="#__codelineno-17-9"></a>
+</span><span id="__span-17-10"><a id="__codelineno-17-10" name="__codelineno-17-10" href="#__codelineno-17-10"></a><span class="c1"># Per-bucket size/object count</span>
+</span><span id="__span-17-11"><a id="__codelineno-17-11" name="__codelineno-17-11" href="#__codelineno-17-11"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>bucket<span class="w"> </span>info<span class="w"> </span>&lt;bucket-name&gt;
+</span><span id="__span-17-12"><a id="__codelineno-17-12" name="__codelineno-17-12" href="#__codelineno-17-12"></a>
+</span><span id="__span-17-13"><a id="__codelineno-17-13" name="__codelineno-17-13" href="#__codelineno-17-13"></a><span class="c1"># Cluster layout (node roles, assigned capacity)</span>
+</span><span id="__span-17-14"><a id="__codelineno-17-14" name="__codelineno-17-14" href="#__codelineno-17-14"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>layout<span class="w"> </span>show
 </span></code></pre></div>
 <p>Prometheus scrapes Garage's own metrics from the admin port (3903,
 <code>/metrics</code>) every minute through a ServiceMonitor in the HelmRelease. The
@@ -3753,11 +3868,11 @@ underlying NFS filesystem capacity</strong> on brain
 (<code>/mnt/mass_storage</code>, RAID6). Garage can report headroom against its
 configured layout capacity while the underlying brain filesystem is
 actually tight, or vice versa. Check both before approving growth:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="c1"># Garage's view</span>
-</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>layout<span class="w"> </span>show
-</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a>
-</span><span id="__span-17-4"><a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a><span class="c1"># The actual filesystem underneath</span>
-</span><span id="__span-17-5"><a id="__codelineno-17-5" name="__codelineno-17-5" href="#__codelineno-17-5"></a>ssh<span class="w"> </span>brain<span class="w"> </span><span class="s1">'df -h /mnt/mass_storage'</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="c1"># Garage's view</span>
+</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>layout<span class="w"> </span>show
+</span><span id="__span-18-3"><a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a>
+</span><span id="__span-18-4"><a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a><span class="c1"># The actual filesystem underneath</span>
+</span><span id="__span-18-5"><a id="__codelineno-18-5" name="__codelineno-18-5" href="#__codelineno-18-5"></a>ssh<span class="w"> </span>brain<span class="w"> </span><span class="s1">'df -h /mnt/mass_storage'</span>
 </span></code></pre></div>
 <h3 id="known-consumers">Known consumers<a class="headerlink" href="#known-consumers" title="Permanent link">&para;</a></h3>
 <p>Per the CiliumNetworkPolicy in
@@ -3769,7 +3884,7 @@ CronJob). External S3 traffic comes in via the internal Envoy gateway
 at <code>s3.${SECRET_DOMAIN}</code>.</p>
 <h2 id="pvc-troubleshooting">PVC troubleshooting<a class="headerlink" href="#pvc-troubleshooting" title="Permanent link">&para;</a></h2>
 <h3 id="pending-pvc">Pending PVC<a class="headerlink" href="#pending-pvc" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>&lt;ns&gt;<span class="w"> </span>describe<span class="w"> </span>pvc<span class="w"> </span>&lt;pvc-name&gt;
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>&lt;ns&gt;<span class="w"> </span>describe<span class="w"> </span>pvc<span class="w"> </span>&lt;pvc-name&gt;
 </span></code></pre></div>
 <p>Check the events at the bottom. Common causes:</p>
 <ul>
@@ -3791,7 +3906,7 @@ at <code>s3.${SECRET_DOMAIN}</code>.</p>
   <code>spec.claimRef</code>.</li>
 </ul>
 <h3 id="pod-stuck-mounting-a-pvc">Pod stuck mounting a PVC<a class="headerlink" href="#pod-stuck-mounting-a-pvc" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>&lt;ns&gt;<span class="w"> </span>describe<span class="w"> </span>pod<span class="w"> </span>&lt;pod&gt;<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-A5<span class="w"> </span>-E<span class="w"> </span><span class="s1">'FailedMount|FailedAttachVolume'</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-20-1"><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>&lt;ns&gt;<span class="w"> </span>describe<span class="w"> </span>pod<span class="w"> </span>&lt;pod&gt;<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-A5<span class="w"> </span>-E<span class="w"> </span><span class="s1">'FailedMount|FailedAttachVolume'</span>
 </span></code></pre></div>
 <ul>
 <li><strong>Multi-attach error</strong> (<code>Volume is already exclusively attached to

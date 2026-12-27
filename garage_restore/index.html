@@ -3349,6 +3349,11 @@ key it copies every bucket, and the etcd snapshot directory, to
 <p>Both of the last two fail the run, and <code>GarageReplicaStale</code> fires after
 13h without a success. <code>GarageReplicaNeverSucceeded</code> covers a CronJob that
 never worked.</p>
+<p>The replica PV mounts with <code>sync</code>. beast runs a RAID check every Sunday from
+01:00, and it takes about a day. During the check, NFS COMMITs are slow. With
+async writes, unstable pages piled up in the job's memory cgroup until rclone
+was OOMKilled on every run (2026-12-27). If the job OOMs again, check
+<code>/proc/mdstat</code> on beast before raising its memory limit.</p>
 <h3 id="one-time-setup-done-2026-12-20">One-time setup (done 2026-12-20)<a class="headerlink" href="#one-time-setup-done-2026-12-20" title="Permanent link">&para;</a></h3>
 <ol>
 <li>On beast: <code>mkdir -p /mnt/mass_storage/kubernetes/garage-replica</code>, owned

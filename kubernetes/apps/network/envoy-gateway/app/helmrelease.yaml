@@ -36,6 +36,18 @@ spec:
               type: GatewayNamespace
           type: Kubernetes
     deployment:
+      # The controller reads its ConfigMap (extensionApis.*) only at startup,
+      # and the chart carries no checksum annotation, so a values change alone
+      # leaves the old pod running with the old config. Reloader restarts it
+      # on a ConfigMap change from now on...
+      annotations:
+        reloader.stakater.com/auto: "true"
+      pod:
+        annotations:
+          # ...but Helm applies the ConfigMap before the Deployment gains the
+          # annotation above, so this one change needs a pod-template change
+          # to restart the controller with enableBackend. Harmless to keep.
+          home-ops.io/extension-apis: "backend"
       priorityClassName: system-cluster-critical
       envoyGateway:
         resources:

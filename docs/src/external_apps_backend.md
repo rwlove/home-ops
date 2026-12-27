@@ -42,6 +42,13 @@ any HTTPRoute can target an arbitrary FQDN or IP the proxy can reach. That is
 accepted here because only Flux writes routes. Do not allow a namespace where
 users create their own HTTPRoutes without revisiting it.
 
+The controller reads `extensionApis` only at startup and the chart has no
+checksum annotation, so a values change does not restart it. The HelmRelease
+therefore carries the Reloader annotation on the controller Deployment, plus a
+pod-template annotation that forced the one restart needed to turn Backend on.
+Check `kubectl -n network get pods -l control-plane=envoy-gateway` shows a fresh
+pod after any change to these values.
+
 ## Network path
 
 The proxy resolves the FQDN through CoreDNS, which forwards the internal zone to

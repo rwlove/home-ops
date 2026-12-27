@@ -1,0 +1,56 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumclusterwidenetworkpolicy_v2.json
+# Emergency lever: admits ALL ingress and egress for a namespace labelled
+# home-ops.io/breakglass=true. It is applied by `kubectl label namespace` (no
+# Git, no Flux), removed the same way, and is deliberately out of GitOps.
+#
+# Namespace label only, never a pod label: anything that can create a pod
+# (Flux, every operator that templates pods) could set a pod label and escape
+# network policy, while namespace patch rights are held by far fewer subjects.
+# Pods cannot fake the namespace label: Cilium strips pod labels under the
+# io.cilium.k8s prefix. Runbook: docs/src/cilium_operations.md
+# ("Breakglass"). Needs Robert's OK before use.
+#
+# Selects NOTHING until something is labelled. Purely additive: enableDefaultDeny
+# is false on both directions, so it never puts a workload into default deny,
+# and these allows union with the workload's own policy. Explicit deny rules
+# (ingressDeny/egressDeny) still win over these allows. The
+# CiliumBreakglassNamespaceActive alert (kube-prometheus-stack) fires if the label is left on for more than 2h.
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: breakglass
+specs:
+  - description: Breakglass for namespaces labelled home-ops.io/breakglass=true.
+    endpointSelector:
+      matchExpressions:
+        - key: k8s:io.cilium.k8s.namespace.labels.home-ops.io/breakglass
+          operator: In
+          values: ["true"]
+    enableDefaultDeny:
+      ingress: false
+      egress: false
+    ingress:
+      - fromEntities: &recovery-entities
+          - world
+          - cluster
+          - host
+          - remote-node
+          - kube-apiserver
+    egress:
+      - toEntities: *recovery-entities
+      # DNS with the same L7 rule as the namespace baseline (allow-dns), so the
+      # FQDN cache keeps filling while the workload is open.
+      - toEndpoints:
+          - matchLabels:
+              io.kubernetes.pod.namespace: kube-system
+              k8s-app: kube-dns
+        toPorts:
+          - ports:
+              - port: "53"
+                protocol: UDP
+              - port: "53"
+                protocol: TCP
+            rules:
+              dns:
+                - matchPattern: "*"

@@ -200,6 +200,54 @@ have populated Cilium's FQDN cache from an observed query first) —
 see the baseline README's "Dropping the L7 DNS proxy per-namespace"
 section for the mechanics and the opt-out patch.
 
+## Breakglass: open one namespace
+
+When a policy mistake locks a workload out and Flux cannot reconcile a fix in
+time, the `breakglass` CiliumClusterwideNetworkPolicy
+(`kubernetes/apps/kube-system/cilium/config/breakglass.yaml`) opens it with
+one `kubectl label`. It admits all ingress and egress (world, cluster, host,
+remote-node, kube-apiserver, plus DNS) for every pod in a namespace labelled
+`home-ops.io/breakglass=true`.
+
+It is namespace-only on purpose. A pod-label selector would let anything that
+can create pods (Flux, and every operator that templates pods) set the label
+and bypass network policy. Far fewer subjects can patch a namespace, and a pod
+cannot fake a namespace label.
+
+It selects nothing until a label exists, and it is additive: allow rules
+union with the workload's own policy, and explicit `ingressDeny` /
+`egressDeny` rules still win. It is a deliberate **out-of-GitOps lever**: the
+label lives only in the cluster, so Flux does not remove it.
+
+**Needs Robert's OK before use.** Opening a namespace removes its network
+isolation; say which namespace and why.
+
+Open the right side. A flow from A to B is checked on A's egress and on B's
+ingress. If B's ingress policy rejects A, labelling A's namespace changes
+nothing. Label the destination namespace for an ingress lockout, the source
+for an egress lockout, or both when unsure.
+
+Labelling a namespace changes the security identity of every pod in it, so
+each node recomputes policy for them. Expect a brief blip; avoid it on
+`kube-system` or `rook-ceph` unless they are the thing locked out.
+
+```bash
+kubectl label namespace <ns> home-ops.io/breakglass=true
+```
+
+Then fix the real policy in Git, merge it, and **remove the label**:
+
+```bash
+kubectl label namespace <ns> home-ops.io/breakglass-
+```
+
+The label stays until removed: `CiliumBreakglassNamespaceActive` (warning)
+fires after 2h, from the label allowlist on kube-state-metrics. Check for
+leftovers any time with `kubectl get ns -l home-ops.io/breakglass=true`.
+
+After a Cilium upgrade, check the lever still works by labelling a throwaway
+namespace and confirming a denied flow now passes.
+
 ## BGP peering and LoadBalancer IPs
 
 This cluster peers Cilium's BGP control plane with the home

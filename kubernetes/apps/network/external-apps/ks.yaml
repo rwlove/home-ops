@@ -1,0 +1,27 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fluxcd-community/flux2-schemas/main/kustomization-kustomize-v1.json
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: &app external-apps
+spec:
+  # Off-cluster appliance web UIs (iDRAC, APC network management cards)
+  # published on the internal gateway behind Authelia. See
+  # docs/src/external_apps_backend.md.
+  commonMetadata:
+    labels:
+      app.kubernetes.io/name: *app
+  targetNamespace: network
+  path: ./kubernetes/apps/network/external-apps/app
+  interval: 1h
+  timeout: 5m
+  # Nothing waits on these; a device being down must not hold anything.
+  wait: false
+  dependsOn:
+    # This KS applies Backend objects, so the Backend CRD and the
+    # controller's enableBackend switch (both delivered by the
+    # envoy-gateway HelmRelease) must be in place first. That KS is
+    # wait: true, so the edge is hard, which is the provider case in
+    # .agents/instructions/flux.dependencies.md.
+    - name: envoy-gateway
+      namespace: network

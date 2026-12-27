@@ -197,6 +197,13 @@ window in Phase 1.
    starting Phase 1. Leave the worker cordoned — Phase 2 cordons it
    anyway.
 
+   If you stop after Phase 0 instead, uncordon the worker before any Ceph
+   image upgrade. Rook skips the OSD on a cordoned host, so it stays on the
+   old image (see
+   [Ceph image upgrades](storage_operations.md#ceph-image-upgrades--no-cordoned-osd-hosts)).
+   The mon placement rule, not the cordon, is what keeps a mon off the
+   worker long term.
+
 ## Phase 1 — Retire the outgoing control plane
 
 Skip this phase if you're adding a 4th control plane and removing the

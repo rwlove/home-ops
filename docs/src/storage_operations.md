@@ -107,6 +107,38 @@ specific ghost-PG failure mode this cluster has hit more than once
 holders). For OSD loss, mon quorum loss, or full-cluster loss, that's
 DR territory — go to [`rook_ceph_dr.md`](rook_ceph_dr.md).
 
+### Ceph image upgrades — no cordoned OSD hosts
+
+The CephCluster lists its storage nodes explicitly (`useAllNodes: false`),
+and Rook drops any **unschedulable (cordoned)** node from that list on each
+reconcile. A Ceph image bump merged while an OSD host is cordoned upgrades
+every other daemon, marks the CephCluster `Ready` at the new version, and
+silently leaves that host's OSD on the old image. The operator logs only a
+warning:
+
+```text
+op-osd: not updating OSD <n> on node "<host>". node no longer exists in the storage spec.
+```
+
+RGW then stays on the old image too: the object-store controller waits for
+the lowest OSD version to reach the target (`waiting for ceph upgrade to
+finish`). Uncordoning the node afterwards does **not** trigger a new
+reconcile. Hit on 2026-12-27 (20.2.4 → 20.2.5, osd.0 on a host cordoned for
+a mon failover).
+
+- **Before merging:** `kubectl get nodes` shows no OSD host
+  `SchedulingDisabled`. Uncordon it first, or plan the nudge below.
+- **Done means `ceph versions` shows one version for every daemon type.**
+  CephCluster `Ready` at the new version is not enough.
+- **If a host was skipped:** uncordon it, then restart the operator, which is
+  stateless and has no spec change, so there's no GitOps drift:
+
+  ```sh
+  kubectl -n rook-ceph delete pod -l app=rook-ceph-operator
+  ```
+
+  The skipped OSD then restarts on the new image, followed by RGW.
+
 ## Longhorn
 
 Deployment: `kubernetes/apps/longhorn-system/longhorn/`. This is the

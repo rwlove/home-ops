@@ -107,15 +107,21 @@ the tier before you emit. Per HOMELAB-SPEC Layer 5.
 `.github/workflows/data-classification-scrub.yaml` is the merge-time gate
 (`tools/lint-data-classification.py`; the weekly audit is only a backstop):
 
-- **The name list is a secret.** The restricted app names are the
-  `RESTRICTED_APP_NAMES` repo secret (`|`- or newline-separated), not text in
-  this repo; the audit skill and this doc describe the category only.
-  Unset = the job **fails**. Locally the list comes from
-  `$DATACLASS_APP_NAMES` or `~/.config/home-ops/data-classification-names`
-  (one per line); with neither, the local hook warns loudly and skips. Add a
-  new restricted app to the secret, the local file, and the Windmill audit's
-  list, never to a file here. (Older git history still carries the previous
-  inline list; history is not rewritten.)
+- **The name list is a secret with one source.** The restricted app names
+  live in the 1Password item `data-classification`, field
+  `restricted_app_names` (`|`- or newline-separated, `#` comments, `re:`
+  prefix for a regex), not in this repo; the audit skill and this doc describe
+  the category only. pr-mcp and the Windmill audit read that item directly
+  through ExternalSecrets. CI reads the `RESTRICTED_APP_NAMES` repo secret and
+  fails if it is unset or its entry count differs from the
+  `RESTRICTED_APP_NAMES_COUNT` repo variable. Locally the list comes from
+  `$DATACLASS_APP_NAMES` or `~/.config/home-ops/data-classification-names`;
+  with neither, the local hook warns loudly and skips. To add a restricted
+  app: edit the 1Password item, then run `just k8s dataclass-sync` (it scans
+  this checkout with the new list first, then sets the secret, the count
+  variable and the local file). `just k8s dataclass-sync --check` compares
+  every copy's entry count. Never add a name to a file here. (Older git
+  history still carries the previous inline list; history is not rewritten.)
 - **Tracked files** — every tracked text file, except manifests
   (`kubernetes/**` that is not Markdown) and machine config that names
   images (`.github/renovate/**`, the image allowlist). Discuss an app in a

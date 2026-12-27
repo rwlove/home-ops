@@ -314,7 +314,7 @@ from an idealized in-cluster path that bypasses the failure mode.
 
 ## Known follow-ups outside this rollout
 
-- **Issue #11493**: arr-mcp (legacy SSE vs streamable-http) and
+- **Issue #11493**: the media-stack MCP (legacy SSE vs streamable-http) and
   github-mcp (missing auth config) — not netpol. Recommend opening
   as separate issues.
 - **kuadrant ns** is dormant in cluster (`kustomization.yaml`

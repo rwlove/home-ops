@@ -7,7 +7,9 @@ name: "Docs: Data Classification Scrub"
 # that third parties can see. The logic lives in
 # `tools/lint-data-classification.py` (tests: `tools/test-lint-data-classification.py`);
 # the restricted app-name list is the `RESTRICTED_APP_NAMES` repo secret (never
-# in the repo); this file owns the wiring and the generic protocol words.
+# in the repo), synced from the 1Password item `data-classification` by
+# `just k8s dataclass-sync`; this file owns the wiring and the generic
+# protocol words.
 #
 # Jobs:
 #  - scrub: app-name scan of tracked files. Scope = every tracked text file
@@ -67,6 +69,10 @@ jobs:
         env:
           # Secret-backed `|`/newline-separated list; unset = fail (exit 2).
           DATACLASS_APP_NAMES: ${{ secrets.RESTRICTED_APP_NAMES }}
+          # Entry count `just k8s dataclass-sync` last pushed (a repo
+          # variable; a count is not secret). A mismatch fails: the secret
+          # drifted from the 1Password source.
+          DATACLASS_APP_NAMES_COUNT: ${{ vars.RESTRICTED_APP_NAMES_COUNT }}
         run: tools/lint-data-classification.py files
 
       - name: Grep restricted personal identifiers (secret-backed)
@@ -123,6 +129,7 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
           DATACLASS_APP_NAMES: ${{ secrets.RESTRICTED_APP_NAMES }}
+          DATACLASS_APP_NAMES_COUNT: ${{ vars.RESTRICTED_APP_NAMES_COUNT }}
           PII_REGEX: ${{ secrets.RESTRICTED_PII_REGEX }}
           COMMITS_FILE: ${{ runner.temp }}/commits.jsonl
         run: tools/lint-data-classification.py pr-text --commits "${COMMITS_FILE}"

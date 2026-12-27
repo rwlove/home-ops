@@ -9,9 +9,13 @@
 // edit history and title-change timeline events, so the point is to catch
 // a new one within a week and fix it while it's still a single revision.
 //
-// 1. Read the restricted-name pattern from the Windmill secret variable
-//    `f/lovenet/restricted_name_regex`. The pattern never lives in this
-//    public repo.
+// 1. Build the pattern from the worker env DATACLASS_APP_NAMES, which the
+//    windmill-workflows ExternalSecret fills from the 1Password item
+//    `data-classification` (field `restricted_app_names`): the same list
+//    the pr-mcp filter and the CI scrub use, parsed the same way (`|`/
+//    newline entries, `#` comments, plain words literal, `re:` regexes,
+//    matched between non-alphanumerics). The list never lives in this
+//    public repo. An empty or malformed list fails the job.
 // 2. List items created or updated since the last scan: issues and PRs
 //    (`/issues?since=`), issue comments, PR review comments, and commits on
 //    the default branch. Squash merges copy PR text into commit messages,
@@ -44,7 +48,6 @@ import * as wmill from "windmill-client@1.527.0";
 
 const GH_BASE = "https://api.github.com";
 const REPO = "rwlove/home-ops";
-const PATTERN_VAR = "f/lovenet/restricted_name_regex";
 const MAX_PAGES = 20;
 const FIRST_RUN_SINCE = "2026-11-01T00:00:00Z";
 const SKEW_MS = 10 * 60 * 1000;
@@ -88,9 +91,7 @@ async function ghList(path: string, since: string): Promise<any[]> {
 }
 
 export async function main(dry_run: boolean = false, since_override: string = "") {
-    const pattern = await wmill.getVariable(PATTERN_VAR);
-    if (!pattern) throw new Error(`${PATTERN_VAR} is empty`);
-    const re = new RegExp(pattern, "i");
+    const { re, entries } = buildPattern(process.env.DATACLASS_APP_NAMES ?? "");
 
     const state = ((await wmill.getState()) as AuditState | null) ?? {};
     const scanStartedAt = new Date().toISOString();
@@ -130,7 +131,7 @@ export async function main(dry_run: boolean = false, since_override: string = ""
 
     if (findings.length > MAX_SANE_FINDINGS) {
         throw new Error(
-            `${findings.length} findings exceeds ${MAX_SANE_FINDINGS}: the pattern in ${PATTERN_VAR} is probably broken`,
+            `${findings.length} findings exceeds ${MAX_SANE_FINDINGS}: the restricted-name list is probably broken`,
         );
     }
 
@@ -160,7 +161,33 @@ export async function main(dry_run: boolean = false, since_override: string = ""
     }
 
     if (!dry_run) await wmill.setState({ last_scan_at: scanStartedAt });
-    return { since, scanned, findings };
+    return { since, scanned, entries, findings };
+}
+
+// Same parser as pr-mcp's restricted_filter.py and
+// tools/lint-data-classification.py. Errors never echo an entry.
+function buildPattern(raw: string): { re: RegExp; entries: number } {
+    const parts: string[] = [];
+    for (let line of raw.split("\n")) {
+        line = line.trim();
+        if (!line || line.startsWith("#")) continue;
+        for (const e of line.split("|").map((p) => p.trim()).filter(Boolean)) {
+            if (e.startsWith("re:")) {
+                try {
+                    new RegExp(e.slice(3));
+                } catch {
+                    throw new Error("DATACLASS_APP_NAMES has a malformed re: entry");
+                }
+                parts.push(`(?:${e.slice(3)})`);
+            } else if (/^[A-Za-z0-9._ -]+$/.test(e)) {
+                parts.push(e.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+            } else {
+                throw new Error("DATACLASS_APP_NAMES has an entry that is neither a plain word nor re:");
+            }
+        }
+    }
+    if (parts.length === 0) throw new Error("DATACLASS_APP_NAMES env is empty (windmill-workflows ExternalSecret)");
+    return { re: new RegExp(`(?<![A-Za-z0-9])(?:${parts.join("|")})(?![A-Za-z0-9])`, "i"), entries: parts.length };
 }
 
 // ---------- Email (in-cluster smtp-relay -> Mailgun) ----------

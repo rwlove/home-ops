@@ -47,12 +47,14 @@ with "Deno is not installed on this worker". Keep new scripts on Bun:
 | `PAPERLESS_TOKEN` | `paperless.mcp_token` (shared with paperless-mcp) |
 | `LIGHTRAG_API_KEY` | `lightrag.api_key` (shared with the ai-ns lightrag ExternalSecret) |
 | `WINDMILL_TOKEN` | `windmill.windmill_api_token` (failure-watcher self-introspection) |
+| `DATACLASS_APP_NAMES` | `data-classification.restricted_app_names` (restricted-name-audit; the same list as the pr-mcp filter and the CI scrub) |
 
-`restricted-name-audit` reads its pattern from the Windmill **secret
-variable** `f/lovenet/restricted_name_regex` (a JS RegExp source,
-compiled case-insensitive), not from env. It lives only in Windmill so the
-restricted-tier name list never lands in this public repo; edit it in the
-Windmill UI / API.
+`restricted-name-audit` builds its pattern from `DATACLASS_APP_NAMES` with the
+same parser as pr-mcp and `tools/lint-data-classification.py`, and returns
+the loaded entry count in each run's result. Edit the list in 1Password,
+never here (see `.agents/instructions/data-classification.md`). The worker
+env is read at pod start, so a list change reaches the audit on the next
+worker restart.
 
 ## External egress
 

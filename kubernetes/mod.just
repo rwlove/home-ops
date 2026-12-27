@@ -101,6 +101,10 @@ ma-sendspin-discovery *args:
 grafana-public-dashboard *args:
     cd "{{ justfile_directory() }}" && tools/grafana-public-dashboard.sh {{ args }}
 
+[doc('Push the restricted-name list from 1Password to the CI secret, count var and local file; [--check|--dry-run]')]
+dataclass-sync *args:
+    cd "{{ justfile_directory() }}" && tools/dataclass-sync.sh {{ args }}
+
 [doc('Fail on MCP gateway backends that keep sessions and are not allowlisted')]
 mcp-stateless-sweep:
     cd "{{ justfile_directory() }}" && tools/mcp-stateless-sweep.sh

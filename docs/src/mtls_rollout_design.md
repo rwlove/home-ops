@@ -400,7 +400,7 @@ Order, low-to-high risk:
 2. `home` — careful: home-assistant + esphome + zigbee2mqtt have
    multi-interface and TCP/MQTT patterns. Selectively mesh
    home-assistant first; leave brokers (emqx, z2m) out per § 2.
-3. `media` — large surface (30+ apps); take *arr stack first as a
+3. `media` — large surface (30+ apps); take the media-pull stack first as a
    logical sub-bundle.
 4. `collab` (full namespace) — once pump pilot is stable, extend to
    sibling apps.

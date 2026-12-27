@@ -51,12 +51,16 @@ convention). A hit returns `{"ok": false, "error": "blocked: <field> (line N)
 
 ## Where the list comes from
 
-The same list as the CI scrub and the Windmill audit (`RESTRICTED_APP_NAMES` /
-`~/.config/home-ops/data-classification-names`), same format: `|`- or
-newline-separated plain words, `#` comments, and `re:`-prefixed regexes for
-library-path shapes. It is delivered by the `pr-mcp-restricted-names`
-ExternalSecret into the env var `DATACLASS_APP_NAMES` (the name
-`tools/lint-data-classification.py` already uses). It is never in Git or the image.
+One list for every consumer: the 1Password item `data-classification`, field
+`restricted_app_names`. Format: `|`- or newline-separated plain words, `#`
+comments, and `re:`-prefixed regexes for library-path shapes; pr-mcp,
+`tools/lint-data-classification.py` and the Windmill audit share the parser.
+It is delivered by the `pr-mcp-restricted-names` ExternalSecret into the env
+var `DATACLASS_APP_NAMES`. The Windmill audit reads the same item through the
+`windmill-workflows` ExternalSecret. The CI secret and the local file are
+copies that `just k8s dataclass-sync` pushes, and `--check` compares entry
+counts across all of them (including this pod's
+`prmcp_restricted_filter_entries`). It is never in Git or the image.
 
 ## Fail-safe behavior
 

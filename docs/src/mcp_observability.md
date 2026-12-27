@@ -21,7 +21,7 @@ subset, not an exhaustive list of all ~35 backends.
 | Class | Backends | Layer |
 |---|---|---|
 | A — per-tool metrics | `memory-mcp`, `time-mcp`, `netbox-mcp` | App-level `prometheus-client` + `@track_tool` decorator + ServiceMonitor |
-| D — istio only | `chrome-mcp`, `arr-mcp`, `github-mcp`, `grafana-mcp`, `ha-mcp`, `kubectl-mcp`, `omada-mcp`, `paperless-mcp`, `prometheus-mcp`, `searxng-mcp`, … (+ the concierge backends) | Envoy sidecar emits `istio_requests_total` per pod; no app-level work |
+| D — istio only | `chrome-mcp`, `github-mcp`, `grafana-mcp`, `ha-mcp`, `kubectl-mcp`, `omada-mcp`, `paperless-mcp`, `prometheus-mcp`, `searxng-mcp`, … (+ the concierge and media-stack backends) | Envoy sidecar emits `istio_requests_total` per pod; no app-level work |
 
 Class B/C never materialized: a 2026-05-19 sweep found that none of the
 upstream third-party backends expose `/metrics` today

@@ -110,7 +110,7 @@ spec:
           # an explicit allowlist).
           extraEnv: &workflow_secrets
             - name: WHITELIST_ENVS
-              value: SMTP_HOST,SMTP_PORT,NOTIFY_EMAIL_FROM,NOTIFY_EMAIL_TO,PAPERLESS_TOKEN,LIGHTRAG_API_KEY,WINDMILL_TOKEN
+              value: SMTP_HOST,SMTP_PORT,NOTIFY_EMAIL_FROM,NOTIFY_EMAIL_TO,PAPERLESS_TOKEN,LIGHTRAG_API_KEY,WINDMILL_TOKEN,DATACLASS_APP_NAMES
             # Email sink config for the watcher workflows — non-secret
             # literals (plain env, not routed through the ExternalSecret).
             # The workflows speak plaintext SMTP to smtp-relay:2525, which
@@ -147,6 +147,17 @@ spec:
                 secretKeyRef:
                   name: windmill-workflows-secret
                   key: WINDMILL_TOKEN
+            # DATACLASS_APP_NAMES: the restricted-name list for
+            # restricted-name-audit (1P `data-classification`, the same
+            # source as pr-mcp and the CI secret). `optional` so a sync
+            # race at rollout can't block worker start; the audit fails
+            # closed on an empty list and windmill-failure-watcher reports it.
+            - name: DATACLASS_APP_NAMES
+              valueFrom:
+                secretKeyRef:
+                  name: windmill-workflows-secret
+                  key: DATACLASS_APP_NAMES
+                  optional: true
         # Native worker — runs Bash/PowerShell/etc. without nsjail.
         - name: native
           replicas: 1

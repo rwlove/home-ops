@@ -13,10 +13,19 @@ artifact a third party can read in this PUBLIC repo. Three subcommands:
 
 The restricted app-name list is NOT in this repo. It is the
 `RESTRICTED_APP_NAMES` repo secret, exposed to the script as
-DATACLASS_APP_NAMES (`|`- or newline-separated plain words). Source order:
+DATACLASS_APP_NAMES. Format (the same parser as pr-mcp's restricted_filter
+and the Windmill restricted-name-audit): `|`- or newline-separated entries,
+`#` lines are comments, a plain entry is a literal word, and an entry prefixed
+`re:` is a regex (it cannot contain `|`). The canonical copy is the 1Password
+item `data-classification` / `restricted_app_names`; `just k8s dataclass-sync`
+pushes it to the repo secret, the count variable and the local file.
+Source order:
   1. $DATACLASS_APP_NAMES
   2. a local file, `${XDG_CONFIG_HOME:-~/.config}/home-ops/data-classification-names`
      (outside every worktree, so it can't be committed; one copy serves all).
+Count parity: when $DATACLASS_APP_NAMES_COUNT is set (CI passes the
+`RESTRICTED_APP_NAMES_COUNT` repo variable), a list with a different number of
+entries fails (exit 2): the secret drifted from the last sync.
 If neither exists: in CI (GITHUB_ACTIONS=true) the scan FAILS CLOSED (exit 2);
 on a workstation it prints a loud warning and skips, so a fresh clone can still
 commit. The generic download-protocol words (DATACLASS_PROTOCOL_NAMES) are not
@@ -97,15 +106,33 @@ def _local_names() -> str | None:
         text = LOCAL_NAMES_FILE.read_text()
     except OSError:
         return None
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
-    return "|".join(lines) or None
+    return "|".join(_entries(text)) or None
+
+
+def _entries(raw: str) -> list[str]:
+    """Split a name list: `|`/newline separators, `#` comment lines."""
+    out: list[str] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        out.extend(p.strip() for p in line.split("|") if p.strip())
+    return out
 
 
 def load_names() -> str | None:
     """Return the `a|b|c` alternation (apps + protocol words), or None for a
     local run with no list (caller warns and skips). CI without it exits 2."""
-    apps = (os.environ.get("DATACLASS_APP_NAMES") or "").strip()
-    apps = "|".join(p for p in re.split(r"[|\n]", apps) if p.strip()) or _local_names()
+    env_apps = _entries(os.environ.get("DATACLASS_APP_NAMES") or "")
+    want = (os.environ.get("DATACLASS_APP_NAMES_COUNT") or "").strip()
+    if env_apps and want:
+        if not want.isdigit() or int(want) != len(env_apps):
+            die(
+                f"restricted-name list has {len(env_apps)} entries but "
+                f"DATACLASS_APP_NAMES_COUNT says {want}: the RESTRICTED_APP_NAMES "
+                "secret drifted from 1Password. Run `just k8s dataclass-sync`."
+            )
+    apps = "|".join(env_apps) or _local_names()
     if not apps:
         if os.environ.get("GITHUB_ACTIONS") == "true":
             print(
@@ -133,10 +160,22 @@ def skip_warning() -> int:
 
 
 def compile_app_regex(names: str) -> re.Pattern[str]:
+    # Unlike pr-mcp (which skips and counts a bad entry), CI fails on one: a
+    # silently dropped entry is a hole in the merge gate.
+    parts: list[str] = []
     for n in names.split("|"):
-        if not n or not re.fullmatch(r"[A-Za-z0-9._ -]+", n):
-            die("name list must be `|`-separated plain words")
-    return re.compile(rf"(?<![A-Za-z0-9])(?:{names})(?![A-Za-z0-9])", re.I)
+        if n.startswith("re:"):
+            try:
+                re.compile(n[3:])
+            except re.error:
+                die("name list has a malformed `re:` entry")
+            parts.append(f"(?:{n[3:]})")
+        elif n and re.fullmatch(r"[A-Za-z0-9._ -]+", n):
+            parts.append(re.escape(n))
+        else:
+            die("name list entries must be plain words or `re:` regexes")
+    alt = "|".join(parts)
+    return re.compile(rf"(?<![A-Za-z0-9])(?:{alt})(?![A-Za-z0-9])", re.I)
 
 
 def die(msg: str) -> "None":

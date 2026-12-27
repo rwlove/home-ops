@@ -123,6 +123,37 @@ class FilesScan(unittest.TestCase):
         r = Repo({"a.md": "uses barbox\n"}).run("files", env={"DATACLASS_APP_NAMES": "fooarr\nbarbox"})
         self.assertEqual(r.returncode, 1)
 
+    def test_comment_lines_in_env_ignored(self):
+        r = Repo({"a.md": "uses barbox\n"}).run("files", env={"DATACLASS_APP_NAMES": "# note\nbarbox"})
+        self.assertEqual(r.returncode, 1)
+
+    def test_re_entry_matches_and_plain_dot_is_literal(self):
+        env = {"DATACLASS_APP_NAMES": "fooarr\nre:\\*zed\nq.x"}
+        self.assertEqual(Repo({"a.md": "the *zed apps\n"}).run("files", env=env).returncode, 1)
+        self.assertEqual(Repo({"a.md": "q.x here\n"}).run("files", env=env).returncode, 1)
+        # `.` in a plain entry is literal, as in pr-mcp (it was a wildcard before)
+        self.assertEqual(Repo({"a.md": "qzx here\n"}).run("files", env=env).returncode, 0)
+
+    def test_malformed_re_entry_fails(self):
+        r = Repo({"a.md": "x\n"}).run("files", env={"DATACLASS_APP_NAMES": "fooarr\nre:(oops"})
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("oops", r.stdout + r.stderr)
+
+    def test_non_word_plain_entry_fails(self):
+        r = Repo({"a.md": "x\n"}).run("files", env={"DATACLASS_APP_NAMES": "foo*arr"})
+        self.assertEqual(r.returncode, 2)
+
+    def test_count_parity_match_and_mismatch(self):
+        repo = Repo({"a.md": "clean\n"})
+        ok = repo.run("files", env={"DATACLASS_APP_NAMES_COUNT": "3"})
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        bad = repo.run("files", env={"DATACLASS_APP_NAMES_COUNT": "4"})
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("drifted", bad.stderr)
+        self.assertNotIn("barbox", bad.stderr)
+        unset = repo.run("files", env={"DATACLASS_APP_NAMES_COUNT": ""})
+        self.assertEqual(unset.returncode, 0)
+
     def test_pr_text_unset_list_fails_closed_in_ci(self):
         repo = Repo({"a.md": "x\n"})
         r = repo.run("pr-text", env={"DATACLASS_APP_NAMES": "", "GITHUB_ACTIONS": "true",

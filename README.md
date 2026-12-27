@@ -289,7 +289,7 @@ Worker nodes attach to **iot** and **sec** VLANs via Multus for direct camera an
 | **github-mcp** | GitHub repo + PR ops |
 | **omada-mcp** | TP-Link Omada controller |
 | **searxng-mcp** | Privacy search through SearXNG |
-| **arr-mcp** | Library-search interface to media-pull apps |
+| **media-stack MCP** | Library-search interface to media-pull apps |
 | **time-mcp** | Time / timezone utilities (`rwlove/time-mcp` native-SHTTP build) |
 | **chrome-mcp** | Playwright-driven Chromium browser automation for agents |
 | **memory-mcp** | Cross-agent knowledge graph backed by Postgres + pgvector (bge-m3 1024-dim) |

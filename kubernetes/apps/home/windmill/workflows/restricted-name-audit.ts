@@ -39,16 +39,23 @@
 // Pass `since_override` (ISO time) with `dry_run: true` to test detection
 // against a past window without emailing or moving the cursor.
 //
-// Anonymous GitHub API access (60 req/hr) covers a weekly window; a
-// rate-limit or HTTP error fails the job, which windmill-failure-watcher
-// reports.
+// GitHub caps list pagination at about 1,000 results (page 11 of 100 is a
+// 422), so the issue and comment lists page by keyset: oldest-updated
+// first, and on reaching the cap the next round restarts at the last
+// item's `updated_at` (`since` is inclusive; items are de-duplicated by
+// id). A backlog of any size therefore scans in one run. Anonymous access
+// is 60 req/hr; the run stops before MAX_REQUESTS, and a rate-limit or
+// HTTP error fails the job, which windmill-failure-watcher reports.
 
 import * as net from "node:net";
 import * as wmill from "windmill-client@1.527.0";
 
 const GH_BASE = "https://api.github.com";
 const REPO = "rwlove/home-ops";
-const MAX_PAGES = 20;
+// GitHub's list-pagination ceiling (pages of 100) and this run's request
+// budget, kept under the anonymous 60 req/hr.
+const PAGE_CAP = 10;
+const MAX_REQUESTS = 50;
 const FIRST_RUN_SINCE = "2026-11-01T00:00:00Z";
 const SKEW_MS = 10 * 60 * 1000;
 // More than this many findings in one run most likely means a broken
@@ -75,19 +82,52 @@ async function ghGet(url: string): Promise<any> {
     return res.json();
 }
 
-async function ghList(path: string, since: string): Promise<any[]> {
+let requests = 0;
+
+async function ghPage(path: string, query: string, page: number): Promise<any[]> {
+    if (++requests > MAX_REQUESTS) {
+        throw new Error(
+            `GitHub request budget (${MAX_REQUESTS}) exhausted on ${path}: the backlog is larger than one ` +
+                `anonymous hour. Rerun in an hour; the cursor has not moved, so nothing is skipped.`,
+        );
+    }
+    const sep = path.includes("?") ? "&" : "?";
+    return (await ghGet(`${GH_BASE}/repos/${REPO}/${path}${sep}${query}&per_page=100&page=${page}`)) as any[];
+}
+
+// Issues, issue comments and PR review comments: keyset pagination on
+// `updated_at` (see the header) so the 1,000-result cap never truncates.
+async function ghListByUpdated(path: string, since: string): Promise<any[]> {
+    const seen = new Map<number, any>();
+    let cursor = since;
+    while (true) {
+        let last: any;
+        let full = true;
+        for (let page = 1; page <= PAGE_CAP; page++) {
+            const items = await ghPage(path, `sort=updated&direction=asc&since=${encodeURIComponent(cursor)}`, page);
+            for (const i of items) seen.set(i.id, i);
+            if (items.length) last = items[items.length - 1];
+            if (items.length < 100) {
+                full = false;
+                break;
+            }
+        }
+        if (!full || !last) return [...seen.values()];
+        if (last.updated_at === cursor) {
+            throw new Error(`GitHub ${path}: over ${PAGE_CAP * 100} items share updated_at ${cursor}`);
+        }
+        cursor = last.updated_at;
+    }
+}
+
+// Commits on the default branch: no `sort`, and no 1,000-result cap.
+async function ghListCommits(since: string): Promise<any[]> {
     const out: any[] = [];
-    for (let page = 1; page <= MAX_PAGES; page++) {
-        const sep = path.includes("?") ? "&" : "?";
-        const url = `${GH_BASE}/repos/${REPO}/${path}${sep}since=${encodeURIComponent(since)}&per_page=100&page=${page}`;
-        const items = (await ghGet(url)) as any[];
+    for (let page = 1; ; page++) {
+        const items = await ghPage("commits", `since=${encodeURIComponent(since)}`, page);
         out.push(...items);
         if (items.length < 100) return out;
     }
-    throw new Error(
-        `GitHub ${path}: more than ${MAX_PAGES} pages since ${since} (the cursor fell behind). ` +
-            `Recover by running once manually with dry_run=false and since_override set to a recent ISO time.`,
-    );
 }
 
 export async function main(dry_run: boolean = false, since_override: string = "") {
@@ -99,10 +139,10 @@ export async function main(dry_run: boolean = false, since_override: string = ""
         (state.last_scan_at ? new Date(Date.parse(state.last_scan_at) - SKEW_MS).toISOString() : FIRST_RUN_SINCE);
 
     const [issues, issueComments, reviewComments, commits] = await Promise.all([
-        ghList("issues?state=all", since),
-        ghList("issues/comments", since),
-        ghList("pulls/comments", since),
-        ghList("commits", since),
+        ghListByUpdated("issues?state=all", since),
+        ghListByUpdated("issues/comments", since),
+        ghListByUpdated("pulls/comments", since),
+        ghListCommits(since),
     ]);
 
     const findings: Finding[] = [];
@@ -140,6 +180,7 @@ export async function main(dry_run: boolean = false, since_override: string = ""
         issue_comments: issueComments.length,
         review_comments: reviewComments.length,
         commits: commits.length,
+        github_requests: requests,
     };
 
     if (findings.length > 0 && !dry_run) {

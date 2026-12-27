@@ -94,7 +94,7 @@ Ceph dashboard (visual OSD tree, pool graphs, PG state) is reachable at
 `ceph df` is the source of truth for pool-level usage. Before approving
 any change that grows `ceph-block` footprint (new large PVC, volume
 expansion), confirm free capacity in the target pool is comfortably
-above the request — this is an 8-OSD cluster with no automatic
+above the request — this is a 9-OSD cluster with no automatic
 node-add path, so headroom doesn't self-correct.
 
 ### If Ceph looks unhealthy

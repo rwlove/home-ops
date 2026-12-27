@@ -1,0 +1,46 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: cilium-breakglass
+spec:
+  groups:
+    # The breakglass CiliumClusterwideNetworkPolicy
+    # (kube-system/cilium/config/breakglass.yaml) opens ALL traffic for a
+    # namespace or pod labelled home-ops.io/breakglass=true. It is applied with
+    # kubectl and lives outside GitOps, so nothing else notices it being left on.
+    # These alerts fire when the label has been present for more than 2h.
+    #
+    # kube-state-metrics only exposes namespace/pod labels on an allowlist; the
+    # label is listed in `metricLabelsAllowlist` (kube-state-metrics/app/
+    # helmrelease.yaml), which yields label_home_ops_io_breakglass on
+    # kube_namespace_labels and kube_pod_labels.
+    - name: cilium-breakglass
+      rules:
+        - alert: CiliumBreakglassNamespaceActive
+          annotations:
+            description: >-
+              Namespace {{ $labels.namespace }} has carried
+              home-ops.io/breakglass=true for over 2h, so all of its
+              ingress and egress is open. Fix the policy in Git, then remove
+              the label (see docs/src/cilium_operations.md, Breakglass).
+            summary: Cilium breakglass left on for namespace {{ $labels.namespace }}.
+          expr: |
+            max by (namespace) (kube_namespace_labels{label_home_ops_io_breakglass="true"}) == 1
+          for: 2h
+          labels:
+            severity: warning
+        - alert: CiliumBreakglassPodActive
+          annotations:
+            description: >-
+              Pod {{ $labels.namespace }}/{{ $labels.pod }} has carried
+              home-ops.io/breakglass=true for over 2h, so all of its
+              ingress and egress is open. Fix the policy in Git, then remove
+              the label (see docs/src/cilium_operations.md, Breakglass).
+            summary: Cilium breakglass left on for pod {{ $labels.namespace }}/{{ $labels.pod }}.
+          expr: |
+            max by (namespace, pod) (kube_pod_labels{label_home_ops_io_breakglass="true"}) == 1
+          for: 2h
+          labels:
+            severity: warning

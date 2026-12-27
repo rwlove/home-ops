@@ -200,6 +200,49 @@ have populated Cilium's FQDN cache from an observed query first) —
 see the baseline README's "Dropping the L7 DNS proxy per-namespace"
 section for the mechanics and the opt-out patch.
 
+## Breakglass: open one namespace or pod
+
+When a policy mistake locks a workload out and Flux cannot reconcile a fix in
+time, the `breakglass` CiliumClusterwideNetworkPolicy
+(`kubernetes/apps/kube-system/cilium/config/breakglass.yaml`) opens it with
+one `kubectl label`. It admits all ingress and egress (world, cluster, host,
+remote-node, kube-apiserver, plus DNS) for:
+
+- every pod in a namespace labelled `home-ops.io/breakglass=true`, or
+- a single pod labelled `home-ops.io/breakglass=true`.
+
+It selects nothing until a label exists, and it is additive: allow rules
+union with the workload's own policy, and explicit `ingressDeny` /
+`egressDeny` rules still win. It is a deliberate **out-of-GitOps lever**: the
+label lives only in the cluster, so Flux does not remove it.
+
+**Needs Robert's OK before use.** Opening a namespace removes its network
+isolation; say which namespace and why.
+
+```bash
+# Open a namespace
+kubectl label namespace <ns> home-ops.io/breakglass=true
+
+# Or a single pod (preferred when one workload is enough)
+kubectl -n <ns> label pod <pod> home-ops.io/breakglass=true
+```
+
+Then fix the real policy in Git, merge it, and **remove the label**:
+
+```bash
+kubectl label namespace <ns> home-ops.io/breakglass-
+kubectl -n <ns> label pod <pod> home-ops.io/breakglass-
+```
+
+A pod label is lost when the pod is recreated, which is the safe failure. A
+namespace label stays until removed: `CiliumBreakglassNamespaceActive` and
+`CiliumBreakglassPodActive` (warning) fire after 2h, from the label allowlist
+on kube-state-metrics. Check for leftovers any time with
+`kubectl get ns,pods -A -l home-ops.io/breakglass=true`.
+
+After a Cilium upgrade, check the lever still works by labelling a throwaway
+namespace and confirming a denied flow now passes.
+
 ## BGP peering and LoadBalancer IPs
 
 This cluster peers Cilium's BGP control plane with the home

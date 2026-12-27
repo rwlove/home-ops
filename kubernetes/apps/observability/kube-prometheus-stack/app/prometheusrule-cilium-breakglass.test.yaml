@@ -1,0 +1,56 @@
+# promtool unit tests for prometheusrule-cilium-breakglass.yaml. Not a
+# Kubernetes manifest: deliberately absent from kustomization.yaml.
+#
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Namespace labelled for 3h: silent before 2h, fires after; a removed label
+  # clears it. An unlabelled namespace (no series) never fires.
+  - name: namespace breakglass left on
+    interval: 1m
+    input_series:
+      - series: 'kube_namespace_labels{namespace="demo", label_home_ops_io_breakglass="true", job="kube-state-metrics"}'
+        values: "1x179 _x60"
+      - series: 'kube_namespace_labels{namespace="quiet", job="kube-state-metrics"}'
+        values: "1x239"
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: CiliumBreakglassNamespaceActive
+        exp_alerts: []
+      - eval_time: 130m
+        alertname: CiliumBreakglassNamespaceActive
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: demo
+            exp_annotations:
+              summary: Cilium breakglass left on for namespace demo.
+              description: Namespace demo has carried home-ops.io/breakglass=true for over 2h, so all of its ingress and egress is open. Fix the policy in Git, then remove the label (see docs/src/cilium_operations.md, Breakglass).
+      - eval_time: 200m
+        alertname: CiliumBreakglassNamespaceActive
+        exp_alerts: []
+
+  # Pod labelled for 3h fires; a pod labelled for under 2h does not.
+  - name: pod breakglass left on
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_labels{namespace="demo", pod="stuck-0", label_home_ops_io_breakglass="true", job="kube-state-metrics"}'
+        values: "1x179"
+      - series: 'kube_pod_labels{namespace="demo", pod="brief-0", label_home_ops_io_breakglass="true", job="kube-state-metrics"}'
+        values: "1x59 _x120"
+    alert_rule_test:
+      - eval_time: 150m
+        alertname: CiliumBreakglassPodActive
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: demo
+              pod: stuck-0
+            exp_annotations:
+              summary: Cilium breakglass left on for pod demo/stuck-0.
+              description: Pod demo/stuck-0 has carried home-ops.io/breakglass=true for over 2h, so all of its ingress and egress is open. Fix the policy in Git, then remove the label (see docs/src/cilium_operations.md, Breakglass).

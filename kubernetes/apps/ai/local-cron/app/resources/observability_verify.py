@@ -43,7 +43,8 @@ FAIL-SAFE DIRECTION: PROM_URL unset, Prometheus unreachable, an empty or
 unparseable result, or an unmatched node/alert name -> that chunk/figure is
 left UNCHANGED. Backstops 1-2 rewrite only what they have positively measured;
 backstop 3 drops a chunk only when Prometheus positively shows its one named
-alert is not firing.
+alert is not firing. Backstop 4 (memory-limit bumps, see annotate_limit_bumps)
+only APPENDS a note, and only when it has measured the contrary evidence.
 
 Stdlib only -- no deps, matches the rest of this app.
 """
@@ -261,8 +262,109 @@ def drop_pending_only(body, log=None, query=None):
     return out
 
 
+# --- 4. Memory-limit bumps the evidence contradicts ---------------------------
+# The 2026-12-27 12:17 run said "storage/garage-replica: 4 OOMKilled/Error runs ...
+# Proposed fix: inspect the current resources.limits.memory on the garage-replica
+# CronJob, bump it by ~50%". Live truth: rclone's RSS peaked at ~200Mi of its 2Gi limit
+# while cgroup usage sat at 2Gi -- NFS page cache filled the cgroup during the storage
+# host's RAID check, so a bigger limit holds more cache (#17684). A chunk that advises a
+# bigger memory limit for a <namespace>/<workload> gets an automated note APPENDED when
+# that workload's containers show the limit is not the problem: RSS far below the limit
+# while usage reached it (cache), or an image change in the last 7d. The chunk itself is
+# kept. Mirrors alert-agent-bridge's _oom_limit_gate (shared contract, not shared code).
+_SAME_SENTENCE = r"(?:[^.\n]|\.(?=\w))"   # a dot ends the sentence unless a word follows
+_BUMP_VERB = r"\b(?:bump\w*|rais\w*|increas\w*|doubl\w*|grow\w*)\b"
+_MEM_LIMIT = (r"(?:\b(?:memory|mem)\b" + _SAME_SENTENCE +
+              r"{0,40}?\b(?:limits?|ceiling|requests?)\b|\blimits\.memory\b)")
+_LIMIT_BUMP = re.compile(
+    r"(?i)" + _BUMP_VERB + _SAME_SENTENCE + r"{0,80}?" + _MEM_LIMIT +
+    r"|" + _MEM_LIMIT + _SAME_SENTENCE + r"{0,80}?" + _BUMP_VERB +
+    r"|\b\d+\s*Mi\s*(?:->|→|to)\s*~?\d+\s*[MG]i\b")
+_LIMIT_NEGATION = re.compile(
+    r"(?i)\b(?:not|never|no need|without|avoid|instead of|rather than)\b|n't\b")
+_WORKLOAD_REF = re.compile(r"(?<![\w/.-])([a-z0-9][a-z0-9-]{0,62})/([a-z0-9][a-z0-9-]{1,62})"
+                           r"(?![\w/-])")
+CACHE_RSS_RATIO = 0.5      # rss peak below this share of the limit...
+CACHE_USAGE_RATIO = 0.9    # ...while cgroup usage reached this share: cache filled it
+MIB = 1048576.0
+
+
+def advises_limit_bump(chunk):
+    """True when the chunk recommends a bigger memory limit (not when it says not to)."""
+    for m in _LIMIT_BUMP.finditer(chunk):
+        if not _LIMIT_NEGATION.search(chunk[max(0, m.start() - 40):m.start()]):
+            return True
+    return False
+
+
+def _short_image(spec):
+    return spec.split("@")[0].rsplit("/", 1)[-1]
+
+
+def limit_findings(ns, workload, query):
+    """Evidence lines that a bigger limit would not fix <ns>/<workload>'s OOMs, from its
+    pods in the last 24h (7d for images). [] when the numbers look like undersizing."""
+    sel = 'namespace="%s",pod=~"%s-.*"' % (ns, workload)
+    limits = {m.get("container"): v for m, v in query(
+        'max by (container) (max_over_time(kube_pod_container_resource_limits'
+        '{%s,resource="memory"}[24h]))' % sel) if m.get("container") and v > 0}
+    if not limits:
+        return []
+    rss = {m.get("container"): v for m, v in query(
+        'max by (container) (max_over_time(container_memory_rss{%s}[24h]))' % sel)}
+    usage = {m.get("container"): v for m, v in query(
+        'max by (container) (max_over_time(container_memory_usage_bytes{%s}[24h]))' % sel)}
+    out = []
+    for c, lim in sorted(limits.items()):
+        r, u = rss.get(c), usage.get(c)
+        if r is not None and u is not None and r < CACHE_RSS_RATIO * lim \
+                and u >= CACHE_USAGE_RATIO * lim:
+            out.append("%s/%s %s: RSS peaked at %dMi (%d%% of the %dMi limit) while cgroup "
+                       "usage reached %dMi in 24h, so page cache filled it and a bigger limit "
+                       "holds more cache. Look at the write path (a slow NFS or disk target)"
+                       % (ns, workload, c, round(r / MIB), round(100 * r / lim),
+                          round(lim / MIB), round(u / MIB)))
+    seen = {m.get("image_spec") for m, _ in query(
+        'max by (image_spec) (max_over_time(kube_pod_container_info{%s}[7d]))' % sel)}
+    live = {m.get("image_spec") for m, _ in query(
+        'max by (image_spec) (kube_pod_container_info{%s})' % sel)}
+    seen.discard(None)
+    live.discard(None)
+    old = sorted(seen - live)
+    if old and len(live) == 1:
+        out.append("%s/%s: image changed in the last 7d (%s -> %s); check whether the OOMs "
+                   "started with it before resizing" % (
+                       ns, workload, ", ".join(_short_image(i) for i in old),
+                       _short_image(next(iter(live)))))
+    return out
+
+
+def annotate_limit_bumps(body, log=None, query=None):
+    chunks = longhorn_verify._split_chunks(body)
+    if not any(advises_limit_bump(c) for c in chunks):
+        return body
+    out, flagged = [], 0
+    for c in chunks:
+        notes = []
+        if advises_limit_bump(c):
+            for ns, wl in dict.fromkeys(_WORKLOAD_REF.findall(c)):
+                notes.extend(limit_findings(ns, wl, query))
+        if notes:
+            flagged += 1
+            c = c.rstrip() + "\n  [automated check: LIMIT BUMP UNLIKELY TO FIX -- " + \
+                "; ".join(notes) + ".]"
+        out.append(c)
+    if not flagged:
+        if log:
+            log("obs-verify: limit-bump advice kept -- no contrary evidence")
+        return body
+    if log:
+        log("obs-verify: annotated %d limit-bump chunk(s)" % flagged)
+    return "\n\n".join(out).rstrip()
+
+
 def verify(body, log=None, query=None):
-    """Apply all three backstops. On ANY failure the body is returned UNCHANGED."""
+    """Apply all four backstops. On ANY failure the body is returned UNCHANGED."""
     try:
         prom_url = os.environ.get("PROM_URL", "").rstrip("/")
         if not prom_url and query is None:
@@ -270,7 +372,8 @@ def verify(body, log=None, query=None):
         q = query or (lambda expr: _query(prom_url, expr))
         body = rewrite_flux_cascade(body, log=log, query=q)
         body = correct_free_figures(body, log=log, query=q)
-        return drop_pending_only(body, log=log, query=q)
+        body = drop_pending_only(body, log=log, query=q)
+        return annotate_limit_bumps(body, log=log, query=q)
     except Exception as e:  # noqa: BLE001 -- a verify failure must not bury a finding
         if log:
             log("obs-verify: failed (%s) -- passing body through unchanged" % e)

@@ -122,5 +122,85 @@ class DropPendingInstance(unittest.TestCase):
         self.assertEqual(ov.drop_pending_only(body, query=q), body)
 
 
+# The 2026-12-27 12:17 mail. rclone RSS peaked ~201Mi of its 2048Mi limit while cgroup
+# usage hit 2048Mi (live Prometheus at 17:15Z, 12:15 ET): NFS page cache, not undersizing.
+GARAGE = ("- storage/garage-replica: 4 OOMKilled/Error runs in the last 10 h; alerts "
+          "CronJobLastRunFailed and GarageReplicaStale firing. The backup CronJob is "
+          "consistently exceeding its memory ceiling and failing before completion. "
+          "Proposed fix: inspect the current resources.limits.memory on the garage-replica "
+          "CronJob, bump it by ~50 %, then manually trigger a re-run of the latest failed "
+          "batch and verify it completes.")
+OTHER = "- home/esphome: compile job slow; next step: check the build cache"
+MIB = 1048576.0
+RCLONE = "ghcr.io/rclone/rclone:1.76.1@sha256:62dae32d"
+
+
+def fake_mem(rss=201, usage=2048.25, limit=2048, images=(RCLONE,), live=(RCLONE,),
+             known=("storage/garage-replica",)):
+    calls = []
+
+    def query(expr):
+        calls.append(expr)
+        if not any('namespace="%s",pod=~"%s-.*"' % tuple(k.split("/")) in expr
+                   for k in known):
+            return []
+        if "kube_pod_container_resource_limits" in expr:
+            return [({"container": "rclone"}, limit * MIB)]
+        if "container_memory_rss" in expr:
+            return [({"container": "rclone"}, rss * MIB), ({"container": "POD"}, 0.0)]
+        if "container_memory_usage_bytes" in expr:
+            return [({"container": "rclone"}, usage * MIB)]
+        if "max_over_time(kube_pod_container_info" in expr:
+            return [({"image_spec": i}, 1.0) for i in images]
+        if "kube_pod_container_info" in expr:
+            return [({"image_spec": i}, 1.0) for i in live]
+        raise AssertionError(expr)
+    query.calls = calls
+    return query
+
+
+class LimitBump(unittest.TestCase):
+    def test_garage_miss_is_annotated_and_kept(self):
+        body = "PROBLEM:\n" + GARAGE + "\n\n" + OTHER
+        out = ov.annotate_limit_bumps(body, query=fake_mem())
+        self.assertIn(GARAGE, out)
+        self.assertIn("[automated check: LIMIT BUMP UNLIKELY TO FIX -- storage/garage-replica "
+                      "rclone: RSS peaked at 201Mi (10% of the 2048Mi limit) while cgroup "
+                      "usage reached 2048Mi in 24h", out)
+        self.assertTrue(out.rstrip().endswith(OTHER))
+
+    def test_rss_near_the_limit_is_left_alone(self):
+        body = "PROBLEM:\n" + GARAGE
+        self.assertEqual(ov.annotate_limit_bumps(body, query=fake_mem(rss=1900)), body)
+
+    def test_image_change_is_noted(self):
+        old = "ghcr.io/rclone/rclone:1.76.0@sha256:aaaa"
+        out = ov.annotate_limit_bumps("PROBLEM:\n" + GARAGE, query=fake_mem(
+            rss=1900, images=(old, RCLONE)))
+        self.assertIn("image changed in the last 7d (rclone:1.76.0 -> rclone:1.76.1)", out)
+
+    def test_unknown_workload_ref_is_ignored(self):
+        body = "PROBLEM:\n" + GARAGE.replace("storage/garage-replica", "demo/app")
+        self.assertEqual(ov.annotate_limit_bumps(body, query=fake_mem()), body)
+
+    def test_no_limit_advice_makes_no_queries(self):
+        q = fake_mem()
+        body = "PROBLEM:\n" + OTHER
+        self.assertEqual(ov.annotate_limit_bumps(body, query=q), body)
+        self.assertEqual(q.calls, [])
+
+    def test_negated_advice_is_not_advice(self):
+        self.assertFalse(ov.advises_limit_bump(
+            "storage/garage-replica: do not raise the memory limit; fix the NFS write path"))
+
+    def test_verify_fails_open_on_a_query_error(self):
+        def boom(expr):
+            if "ALERTS" in expr:
+                return []
+            raise OSError("prometheus down")
+        body = "PROBLEM:\n" + GARAGE
+        self.assertEqual(ov.verify(body, query=boom), body)
+
+
 if __name__ == "__main__":
     unittest.main()

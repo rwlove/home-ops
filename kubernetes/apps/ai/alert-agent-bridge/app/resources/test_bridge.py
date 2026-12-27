@@ -793,7 +793,9 @@ class OomExtraction(unittest.TestCase):
                      "bump it by ~50% (inspect resources.limits.memory first)",
                      "increase the container's memory request and limit",
                      "set limits.memory to 3Gi",
-                     "move it from 160Mi to 256Mi"):
+                     "move it from 160Mi to 256Mi",
+                     "inspect the current resources.limits.memory on the garage-replica "
+                     "CronJob, bump it by ~50 %"):
             self.assertTrue(bridge._advises_limit_bump(text), text)
 
     def test_not_limit_bump_advice(self):

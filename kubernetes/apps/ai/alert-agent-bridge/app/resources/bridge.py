@@ -403,10 +403,13 @@ _OOM_ALERT = re.compile(r"(?i)oom|memory")
 # Within one sentence: a dot ends it unless a word character follows (resources.limits.memory).
 _SAME_SENTENCE = r"(?:[^.\n]|\.(?=\w))"
 _BUMP_VERB = r"\b(?:bump\w*|rais\w*|increas\w*|doubl\w*|grow\w*)\b"
+_MEM_LIMIT = (r"(?:\b(?:memory|mem)\b" + _SAME_SENTENCE +
+              r"{0,40}?\b(?:limits?|ceiling|requests?)\b|\blimits\.memory\b)")
+# Verb then field ("raise the memory limit"), field then verb ("inspect
+# resources.limits.memory ..., bump it by ~50%"), or an explicit 160Mi -> 256Mi.
 _LIMIT_BUMP = re.compile(
-    r"(?i)" + _BUMP_VERB + _SAME_SENTENCE + r"{0,80}?(?:"
-    r"\b(?:memory|mem)\b" + _SAME_SENTENCE + r"{0,40}?\b(?:limits?|ceiling|requests?)\b"
-    r"|\blimits\.memory\b)"
+    r"(?i)" + _BUMP_VERB + _SAME_SENTENCE + r"{0,80}?" + _MEM_LIMIT +
+    r"|" + _MEM_LIMIT + _SAME_SENTENCE + r"{0,80}?" + _BUMP_VERB +
     r"|\blimits\.memory\b" + _SAME_SENTENCE + r"{0,60}?\bto\s+~?\d+\s*[MG]i"
     r"|\b\d+\s*Mi\s*(?:->|→|to)\s*~?\d+\s*[MG]i\b")
 CACHE_RSS_RATIO = 0.5      # rss_peak below this share of the limit...

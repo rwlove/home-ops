@@ -9,7 +9,7 @@
 # rolling-upgrade.sh.
 #
 #   export SECRET_DOMAIN=your.cluster.domain
-#   export KVER=1.36.4
+#   export KVER=1.36.8
 #   bash predownload.sh
 #
 # Edit CENTOS / the containerd node list for your topology. Skip any node that
@@ -18,7 +18,7 @@
 set -uo pipefail
 : "${SECRET_DOMAIN:?export SECRET_DOMAIN=your.cluster.domain}"
 D="$SECRET_DOMAIN"
-KVER="${KVER:-1.36.4}"
+KVER="${KVER:-1.36.8}"
 CENTOS="${CENTOS:-worker1 worker2 worker3 worker4 worker5 worker6 worker7 master1 master2 master3}"
 CONTAINERD="${CONTAINERD:-spark}"   # apt/containerd nodes (GPU appliance etc.); empty to skip
 

@@ -30,8 +30,10 @@ its hard constraints carry forward here unchanged.
 > **Limit:** a virtual server filters `tools/list` only. The broker does not
 > check it on `tools/call` (upstream `docs/design/security-architecture.md`), so
 > a client that already knows a tool name outside its set can still call it.
-> Per-tool call enforcement is stage 3, in dry-run since 2026-12-14 (see
-> [Call-time authorization](#call-time-authorization-stage-3)). Open WebUI
+> Per-tool call enforcement is stage 3, shipped in dry-run 2026-12-14 and
+> enforced since stage 4 on 2026-12-27 (see
+> [Call-time authorization](#call-time-authorization-stage-3)), so a call
+> outside the set now gets 403. Open WebUI
 > admins can also read the route's bearer token from the tool-server config,
 > so treat the token as reaching every tool, writes included. The broker
 > also falls back to the full catalog for a virtual server it doesn't know. The
@@ -58,6 +60,12 @@ its hard constraints carry forward here unchanged.
 > rule, next to the dry-run ones. mcp-conformance Check F proves the 403 on
 > every route, every run. See
 > [Enforced deny ahead of stage 4](#enforced-deny-ahead-of-stage-4).
+>
+> **2026-12-27: stage 4, call-time authorization enforced.** The stage 3
+> policies lost their `istio.io/dry-run` annotation after a 7-day soak with no
+> real call denied. A `tools/call` outside the consumer's virtual server now
+> gets 403 `RBAC: access denied`. Two alerts watch it. See
+> [Stage 4: what flips](#stage-4-what-flips).
 
 Owner: home-ops
 Last updated: 2026-12-20
@@ -352,8 +360,9 @@ route.
 
 **Why.** A virtual server filters `tools/list` only. Any admitted token can
 still `tools/call` a tool outside its set if it knows the name. Stage 3 closes
-that gap on the call path. It ships in **dry-run**: Envoy records what it
-would deny and denies nothing. Stage 4 turns enforcement on after a clean soak.
+that gap on the call path. It shipped in **dry-run** (Envoy recorded what it
+would deny and denied nothing) and stage 4 turned enforcement on after a clean
+soak, on 2026-12-27.
 
 **What.** `kubernetes/apps/mcp-system/mcp-gateway/app/authorizationpolicy-tool-authz.yaml`
 holds Istio `AuthorizationPolicy` objects (`action: DENY`) that target the
@@ -422,8 +431,8 @@ are not matched.
    unprefixed registration. More than one unprefixed registration, a
    duplicate prefix, a wildcard in a tool name or a tool nobody owns is an
    error.
-3. Writes the policies, prefix-stripped, with the `istio.io/dry-run`
-   annotation while `DRY_RUN = True`.
+3. Writes the policies, prefix-stripped. With `DRY_RUN = True` they carry
+   the `istio.io/dry-run` annotation; stage 4 set `DRY_RUN = False`.
 
 `--check` fails when the committed file differs from a fresh render. The
 pre-commit hook `mcp-tool-authz` and the `Lint` workflow run it, so a
@@ -486,10 +495,16 @@ Daily, in Grafana Explore (Tempo, last 24 hours, table view):
 ```traceql
 { resource.service.name = "mcp-gateway-istio.mcp-system"
   && span."istio.authorization.dry_run.deny_policy.result" = "denied"
-  && span.user_agent != "mcp-conformance-probe" }
+  && span.user_agent != "mcp-conformance-probe"
+  && span."mcp.tool" !~ "get_v1_projects|get_flux_instance|get_timestamp" }
 | select(span."mcp.consumer", span."mcp.server", span."mcp.tool",
          span."istio.authorization.dry_run.deny_policy.name")
 ```
+
+The `mcp.tool` filter drops the Check E controls (`canary-tools.yaml`
+`authz_negative_controls`). Most of them do not carry the probe's user agent:
+the router re-sends them as `mcp-router` or with none, so the user-agent
+filter alone leaves them in (found in the 2026-12-27 review).
 
 Tempo's metrics-generator is off, so group the rows by hand (or with
 `grafana_search_tempo_traces`). The aggregate counter is in Prometheus:
@@ -520,13 +535,39 @@ How to read a row:
 - **`prompts/get` or `resources/read` on a server outside the set.** Allowed
   by no virtual server today; decide whether that consumer needs the server.
 
-**Proposed alerts (not added).** In `mcp-system/observability`:
-`MCPGatewayAuthzPolicyDetached` when the `envoy_http_rbac` rate (both
-`authz_dry_run_result` values, one `job`) is 0 for 30 minutes while ext_proc
-traffic is above 0, and `MCPGatewayAuthzShadowDenies` when the `denied`
-series grows by more than 18 an hour (1.5 times the probe's share) for
-2 hours. After stage 4 the second one moves to the enforced `rbac.denied`
-counter.
+### Reading denies (after stage 4)
+
+Enforced denies count in the same metric with `authz_enforce_result`:
+
+```promql
+sum(increase(envoy_http_rbac{namespace="mcp-system", job="mcp-system/mcp-gateway-istio", authz_enforce_result="denied"}[1h]))
+```
+
+The conformance probe accounts for about 24 an hour: Check E's 3 controls
+plus Check F's 3 enforced-deny calls, every 15 minutes. Anything above that is
+a real refused call. Find it in Tempo as a 403 on the gateway span, with the
+same control-tool and `esphome_set_secret` exclusions:
+
+```traceql
+{ resource.service.name = "mcp-gateway-istio.mcp-system"
+  && span.http.status_code = "403"
+  && span."mcp.tool" !~ "get_v1_projects|get_flux_instance|get_timestamp|set_secret" }
+| select(span."mcp.consumer", span."mcp.server", span."mcp.tool")
+```
+
+Read a row as in the soak list above: a missing virtual-server entry is
+fixed by adding the tool and regenerating.
+
+**Alerts** (`mcp-system/observability/app/prometheusrule.yaml`, added with
+stage 4):
+
+- `MCPGatewayAuthzPolicyDetached` (critical): a gateway pod has ext_proc
+  traffic but no RBAC decisions for 30 minutes, held 15 minutes. The policy
+  is not attached there, so nothing is refused.
+- `MCPGatewayAuthzDenies` (warning): more than 36 enforced denies an hour
+  (1.5 times the probe's share) for 2 hours. The stage-3 proposal (more than
+  18 an hour of shadow denies) is replaced: the probe alone was already at
+  about 24 an hour.
 
 ### Known gaps
 
@@ -716,6 +757,13 @@ Then:
    That removes the `istio.io/dry-run` annotation, so the same rules deny.
    Check E's controls then expect a 403.
 2. Merge. Rollback is a revert of that PR, which puts the annotation back.
+
+*Status: done 2026-12-27.* The soak review that morning found all three gates
+held: 4,433 shadow denies over 7 days, every one a conformance control or a
+Check F twin, none from a real kagent, laptop or Open WebUI call (each denied
+span read in Tempo); Check E as expected on every run that reported it; the
+filter order unchanged on both gateway pods. The flip shipped with the two
+alerts in [Reading denies](#reading-denies-after-stage-4).
 
 Risks at the flip: a consumer route that stops setting `X-Mcp-Consumer`
 locks that consumer out of every upstream call (the generator refuses such a

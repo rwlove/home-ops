@@ -1380,6 +1380,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#ceph-image-upgrades--no-cordoned-osd-hosts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Ceph image upgrades — no cordoned OSD hosts
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3080,6 +3091,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#ceph-image-upgrades--no-cordoned-osd-hosts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Ceph image upgrades — no cordoned OSD hosts
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3388,7 +3410,7 @@ don't lose a second one during the recovery window.</p>
 <p><code>ceph df</code> is the source of truth for pool-level usage. Before approving
 any change that grows <code>ceph-block</code> footprint (new large PVC, volume
 expansion), confirm free capacity in the target pool is comfortably
-above the request — this is an 8-OSD cluster with no automatic
+above the request — this is a 9-OSD cluster with no automatic
 node-add path, so headroom doesn't self-correct.</p>
 <h3 id="if-ceph-looks-unhealthy">If Ceph looks unhealthy<a class="headerlink" href="#if-ceph-looks-unhealthy" title="Permanent link">&para;</a></h3>
 <p>Don't improvise past a <code>HEALTH_WARN</code>/<code>HEALTH_ERR</code> — check
@@ -3398,6 +3420,31 @@ specific ghost-PG failure mode this cluster has hit more than once
 (mount stuck <code>ContainerCreating</code>, <code>rbd unmap</code> returns <code>EBUSY</code> with no
 holders). For OSD loss, mon quorum loss, or full-cluster loss, that's
 DR territory — go to <a href="../rook_ceph_dr/"><code>rook_ceph_dr.md</code></a>.</p>
+<h3 id="ceph-image-upgrades--no-cordoned-osd-hosts">Ceph image upgrades — no cordoned OSD hosts<a class="headerlink" href="#ceph-image-upgrades--no-cordoned-osd-hosts" title="Permanent link">&para;</a></h3>
+<p>The CephCluster lists its storage nodes explicitly (<code>useAllNodes: false</code>),
+and Rook drops any <strong>unschedulable (cordoned)</strong> node from that list on each
+reconcile. A Ceph image bump merged while an OSD host is cordoned upgrades
+every other daemon, marks the CephCluster <code>Ready</code> at the new version, and
+silently leaves that host's OSD on the old image. The operator logs only a
+warning:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>op-osd: not updating OSD &lt;n&gt; on node "&lt;host&gt;". node no longer exists in the storage spec.
+</span></code></pre></div>
+<p>RGW then stays on the old image too: the object-store controller waits for
+the lowest OSD version to reach the target (<code>waiting for ceph upgrade to
+finish</code>). Uncordoning the node afterwards does <strong>not</strong> trigger a new
+reconcile. Hit on 2026-12-27 (20.2.4 → 20.2.5, osd.0 on a host cordoned for
+a mon failover).</p>
+<ul>
+<li><strong>Before merging:</strong> <code>kubectl get nodes</code> shows no OSD host
+  <code>SchedulingDisabled</code>. Uncordon it first, or plan the nudge below.</li>
+<li><strong>Done means <code>ceph versions</code> shows one version for every daemon type.</strong>
+  CephCluster <code>Ready</code> at the new version is not enough.</li>
+<li><strong>If a host was skipped:</strong> uncordon it, then restart the operator, which is
+  stateless and has no spec change, so there's no GitOps drift:</li>
+</ul>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>rook-ceph<span class="w"> </span>delete<span class="w"> </span>pod<span class="w"> </span>-l<span class="w"> </span><span class="nv">app</span><span class="o">=</span>rook-ceph-operator
+</span></code></pre></div>
+<p>The skipped OSD then restarts on the new image, followed by RGW.</p>
 <h2 id="longhorn">Longhorn<a class="headerlink" href="#longhorn" title="Permanent link">&para;</a></h2>
 <p>Deployment: <code>kubernetes/apps/longhorn-system/longhorn/</code>. This is the
 cluster-destruction-survivable tier, reserved for irreplaceable data
@@ -3405,15 +3452,15 @@ cluster-destruction-survivable tier, reserved for irreplaceable data
 local store, similar. Backup target:
 <code>nfs://beast:/mnt/mass_storage/longhorn-backups</code>.</p>
 <h3 id="node-and-replica-health">Node and replica health<a class="headerlink" href="#node-and-replica-health" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="c1"># Per-node Longhorn node state (scheduling, disk pressure)</span>
-</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>nodes.longhorn.io<span class="w"> </span>-n<span class="w"> </span>longhorn-system
-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>
-</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="c1"># Per-node replica state — load-bearing during drains</span>
-</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>kubectl<span class="w"> </span>get<span class="w"> </span>replicas.longhorn.io<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>-o<span class="w"> </span>wide
-</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>
-</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="c1"># Volume detail (state, robustness, engine image)</span>
-</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>volumes.longhorn.io
-</span><span id="__span-5-9"><a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>volumes.longhorn.io<span class="w"> </span>&lt;volume-name&gt;<span class="w"> </span>-o<span class="w"> </span>yaml
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="c1"># Per-node Longhorn node state (scheduling, disk pressure)</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>nodes.longhorn.io<span class="w"> </span>-n<span class="w"> </span>longhorn-system
+</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>
+</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="c1"># Per-node replica state — load-bearing during drains</span>
+</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>kubectl<span class="w"> </span>get<span class="w"> </span>replicas.longhorn.io<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>-o<span class="w"> </span>wide
+</span><span id="__span-7-6"><a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>
+</span><span id="__span-7-7"><a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a><span class="c1"># Volume detail (state, robustness, engine image)</span>
+</span><span id="__span-7-8"><a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>volumes.longhorn.io
+</span><span id="__span-7-9"><a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>volumes.longhorn.io<span class="w"> </span>&lt;volume-name&gt;<span class="w"> </span>-o<span class="w"> </span>yaml
 </span></code></pre></div>
 <p>A healthy volume reports <code>state: attached</code> and <code>robustness: healthy</code>.
 <code>robustness: degraded</code> means a replica is missing or rebuilding — not
@@ -3422,13 +3469,13 @@ investigation before it becomes data loss.</p>
 <p>These states are alerted (<code>LonghornVolumeFaulted</code>, <code>LonghornVolumeDegraded</code>,
 <code>LonghornVolumeDegradedPersistent</code>, plus node and disk alerts); see
 <a href="../observability_runbook/#hardware-and-storage-health-alerts">hardware and storage health alerts</a>.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="c1"># Backup target reachability</span>
-</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>backuptarget<span class="w"> </span>default
-</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="c1"># Should show Available=True</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="c1"># Backup target reachability</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>backuptarget<span class="w"> </span>default
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="c1"># Should show Available=True</span>
 </span></code></pre></div>
 <p>If <code>Available</code> is <code>False</code>, the NFS export on beast is unreachable —
 check from a worker node:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>ssh<span class="w"> </span>beast<span class="w"> </span><span class="s1">'ls /mnt/mass_storage/longhorn-backups/'</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>ssh<span class="w"> </span>beast<span class="w"> </span><span class="s1">'ls /mnt/mass_storage/longhorn-backups/'</span>
 </span></code></pre></div>
 <h3 id="degraded-volume-triage">Degraded-volume triage<a class="headerlink" href="#degraded-volume-triage" title="Permanent link">&para;</a></h3>
 <ol>
@@ -3444,11 +3491,11 @@ check from a worker node:</p>
 <li>If a node is unreachable, use the eviction pattern to drain its
    replicas onto healthy nodes:</li>
 </ol>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>kubectl<span class="w"> </span>patch<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>nodes.longhorn.io<span class="w"> </span>&lt;node&gt;<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span>--type<span class="o">=</span>merge<span class="w"> </span>-p<span class="w"> </span><span class="s1">'{"spec":{"allowScheduling":false,"evictionRequested":true}}'</span>
-</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="c1"># wait for the node's replica count to reach 0, then:</span>
-</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>kubectl<span class="w"> </span>patch<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>nodes.longhorn.io<span class="w"> </span>&lt;node&gt;<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="w">  </span>--type<span class="o">=</span>merge<span class="w"> </span>-p<span class="w"> </span><span class="s1">'{"spec":{"allowScheduling":true,"evictionRequested":false}}'</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>kubectl<span class="w"> </span>patch<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>nodes.longhorn.io<span class="w"> </span>&lt;node&gt;<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="w">  </span>--type<span class="o">=</span>merge<span class="w"> </span>-p<span class="w"> </span><span class="s1">'{"spec":{"allowScheduling":false,"evictionRequested":true}}'</span>
+</span><span id="__span-10-3"><a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="c1"># wait for the node's replica count to reach 0, then:</span>
+</span><span id="__span-10-4"><a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a>kubectl<span class="w"> </span>patch<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>nodes.longhorn.io<span class="w"> </span>&lt;node&gt;<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-10-5"><a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="w">  </span>--type<span class="o">=</span>merge<span class="w"> </span>-p<span class="w"> </span><span class="s1">'{"spec":{"allowScheduling":true,"evictionRequested":false}}'</span>
 </span></code></pre></div>
 <p>If <code>longhorn-manager-X</code> crash-loops with <code>bind: address already in
 use</code>, an orphaned daemon process survived a bad shutdown on the host —
@@ -3528,14 +3575,14 @@ One side effect: if a workload starts while its volume is mid-job, it
 waits for the auto-attach/detach cycle to finish — only relevant to a
 volume that was already detached when the job fired.</p>
 <p>To check a specific volume's actual last-backup timestamp:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>volumes.longhorn.io<span class="w"> </span>&lt;volume-name&gt;<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.status.lastBackupAt}{"\n"}'</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>volumes.longhorn.io<span class="w"> </span>&lt;volume-name&gt;<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.status.lastBackupAt}{"\n"}'</span>
 </span></code></pre></div>
 <p>Or via Prometheus — <code>LonghornVolumeBackupStale</code> (in
 <code>kubernetes/apps/longhorn-system/longhorn/app/prometheus-rule.yaml</code>)
 fires when an actively-used volume (PVC exists, a pod referenced it in
 the last 7 days) has gone &gt;14 days without a completed backup:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>get<span class="w"> </span>prometheusrules<span class="w"> </span>longhorn-backup-rules<span class="w"> </span>-o<span class="w"> </span>yaml
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>get<span class="w"> </span>prometheusrules<span class="w"> </span>longhorn-backup-rules<span class="w"> </span>-o<span class="w"> </span>yaml
 </span></code></pre></div>
 <p>An orphaned or parked volume (no PVC, or no pod using its PVC recently)
 is deliberately excluded from that alert — a frozen volume's last
@@ -3554,12 +3601,12 @@ overrides it (master1 has one). Apply it only in a full Longhorn
 maintenance window (scale down all Longhorn consumers, including the
 Home Assistant RWX share-managers), or let it ride the next engine-image /
 instance-manager upgrade, where the new instance-manager pod picks it up.</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="c1"># Value + applied state</span>
-</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>settings.longhorn.io<span class="w"> </span>guaranteed-instance-manager-cpu<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.value}{"  applied="}{.status.applied}{"\n"}'</span>
-</span><span id="__span-11-4"><a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="c1"># Per-node request actually on the pods</span>
-</span><span id="__span-11-5"><a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>longhorn.io/component<span class="o">=</span>instance-manager<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-11-6"><a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a><span class="w">  </span>-o<span class="w"> </span>custom-columns<span class="o">=</span>NODE:.spec.nodeName,CPU:.spec.containers<span class="o">[</span><span class="m">0</span><span class="o">]</span>.resources.requests.cpu
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="c1"># Value + applied state</span>
+</span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>settings.longhorn.io<span class="w"> </span>guaranteed-instance-manager-cpu<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-13-3"><a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.value}{"  applied="}{.status.applied}{"\n"}'</span>
+</span><span id="__span-13-4"><a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a><span class="c1"># Per-node request actually on the pods</span>
+</span><span id="__span-13-5"><a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>longhorn.io/component<span class="o">=</span>instance-manager<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-13-6"><a id="__codelineno-13-6" name="__codelineno-13-6" href="#__codelineno-13-6"></a><span class="w">  </span>-o<span class="w"> </span>custom-columns<span class="o">=</span>NODE:.spec.nodeName,CPU:.spec.containers<span class="o">[</span><span class="m">0</span><span class="o">]</span>.resources.requests.cpu
 </span></code></pre></div>
 <h3 id="after-an-engine-upgrade-retire-the-old-instance-managers">After an engine upgrade: retire the old instance managers<a class="headerlink" href="#after-an-engine-upgrade-retire-the-old-instance-managers" title="Permanent link">&para;</a></h3>
 <p>A Longhorn bump that ships a new engine image is not done when every
@@ -3568,12 +3615,12 @@ the engine <strong>process</strong> stays in the old instance manager until its 
 detaches. The old instance manager survives indefinitely, and its PDB can
 block a node drain. After every upgrade, check that no instance manager on an
 old image still hosts engines:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="c1"># Instance managers by image, with their engine count (expect one image)</span>
-</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>instancemanagers.longhorn.io<span class="w"> </span>-o<span class="w"> </span>json<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-r<span class="w"> </span><span class="s1">'.items[] | "\(.spec.nodeID) \(.spec.image) engines=\(.status.instanceEngines|length)"'</span>
-</span><span id="__span-12-4"><a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a><span class="c1"># Which volumes' engines live in a given instance manager</span>
-</span><span id="__span-12-5"><a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>engines.longhorn.io<span class="w"> </span>-o<span class="w"> </span>json<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-12-6"><a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-r<span class="w"> </span><span class="s1">'.items[] | select(.status.instanceManagerName=="&lt;im-name&gt;") | .spec.volumeName'</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="c1"># Instance managers by image, with their engine count (expect one image)</span>
+</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>instancemanagers.longhorn.io<span class="w"> </span>-o<span class="w"> </span>json<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-r<span class="w"> </span><span class="s1">'.items[] | "\(.spec.nodeID) \(.spec.image) engines=\(.status.instanceEngines|length)"'</span>
+</span><span id="__span-14-4"><a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a><span class="c1"># Which volumes' engines live in a given instance manager</span>
+</span><span id="__span-14-5"><a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>get<span class="w"> </span>engines.longhorn.io<span class="w"> </span>-o<span class="w"> </span>json<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-14-6"><a id="__codelineno-14-6" name="__codelineno-14-6" href="#__codelineno-14-6"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-r<span class="w"> </span><span class="s1">'.items[] | select(.status.instanceManagerName=="&lt;im-name&gt;") | .spec.volumeName'</span>
 </span></code></pre></div>
 <p>To move a volume, restart its workload so the volume detaches and
 reattaches into the current instance manager. A rollout restart is not
@@ -3585,8 +3632,8 @@ the workload to 0, wait for
 to read <code>detached</code>, then scale it back. Once the old instance manager hosts
 nothing, Longhorn removes it within seconds.</p>
 <h3 id="capacity_1">Capacity<a class="headerlink" href="#capacity_1" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>nodes.longhorn.io<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>-o<span class="w"> </span>yaml<span class="w"> </span><span class="p">|</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="w">  </span>yq<span class="w"> </span><span class="s1">'.items[] | .metadata.name + ": " + (.status.diskStatus | to_entries[] | .value.storageAvailable | tostring)'</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>nodes.longhorn.io<span class="w"> </span>-n<span class="w"> </span>longhorn-system<span class="w"> </span>-o<span class="w"> </span>yaml<span class="w"> </span><span class="p">|</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="w">  </span>yq<span class="w"> </span><span class="s1">'.items[] | .metadata.name + ": " + (.status.diskStatus | to_entries[] | .value.storageAvailable | tostring)'</span>
 </span></code></pre></div>
 <p>Or use the Longhorn UI (<code>longhorn.${SECRET_DOMAIN}</code>) → Node page, which
 renders per-node/per-disk usage directly.
@@ -3613,20 +3660,20 @@ Deployment <code>garage</code> (one replica, <code>Recreate</code>). Exposed at
 health checks below are simple accordingly; there's no multi-node
 quorum to reason about.</p>
 <h3 id="health-and-layout-checks">Health and layout checks<a class="headerlink" href="#health-and-layout-checks" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="c1"># Pod health</span>
-</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>garage
-</span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a>
-</span><span id="__span-14-4"><a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a><span class="c1"># Garage's own status — node health, layout, capacity as Garage sees it</span>
-</span><span id="__span-14-5"><a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>status
-</span><span id="__span-14-6"><a id="__codelineno-14-6" name="__codelineno-14-6" href="#__codelineno-14-6"></a>
-</span><span id="__span-14-7"><a id="__codelineno-14-7" name="__codelineno-14-7" href="#__codelineno-14-7"></a><span class="c1"># Bucket listing</span>
-</span><span id="__span-14-8"><a id="__codelineno-14-8" name="__codelineno-14-8" href="#__codelineno-14-8"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>bucket<span class="w"> </span>list
-</span><span id="__span-14-9"><a id="__codelineno-14-9" name="__codelineno-14-9" href="#__codelineno-14-9"></a>
-</span><span id="__span-14-10"><a id="__codelineno-14-10" name="__codelineno-14-10" href="#__codelineno-14-10"></a><span class="c1"># Per-bucket size/object count</span>
-</span><span id="__span-14-11"><a id="__codelineno-14-11" name="__codelineno-14-11" href="#__codelineno-14-11"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>bucket<span class="w"> </span>info<span class="w"> </span>&lt;bucket-name&gt;
-</span><span id="__span-14-12"><a id="__codelineno-14-12" name="__codelineno-14-12" href="#__codelineno-14-12"></a>
-</span><span id="__span-14-13"><a id="__codelineno-14-13" name="__codelineno-14-13" href="#__codelineno-14-13"></a><span class="c1"># Cluster layout (node roles, assigned capacity)</span>
-</span><span id="__span-14-14"><a id="__codelineno-14-14" name="__codelineno-14-14" href="#__codelineno-14-14"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>layout<span class="w"> </span>show
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="c1"># Pod health</span>
+</span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>garage
+</span><span id="__span-16-3"><a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a>
+</span><span id="__span-16-4"><a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="c1"># Garage's own status — node health, layout, capacity as Garage sees it</span>
+</span><span id="__span-16-5"><a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>status
+</span><span id="__span-16-6"><a id="__codelineno-16-6" name="__codelineno-16-6" href="#__codelineno-16-6"></a>
+</span><span id="__span-16-7"><a id="__codelineno-16-7" name="__codelineno-16-7" href="#__codelineno-16-7"></a><span class="c1"># Bucket listing</span>
+</span><span id="__span-16-8"><a id="__codelineno-16-8" name="__codelineno-16-8" href="#__codelineno-16-8"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>bucket<span class="w"> </span>list
+</span><span id="__span-16-9"><a id="__codelineno-16-9" name="__codelineno-16-9" href="#__codelineno-16-9"></a>
+</span><span id="__span-16-10"><a id="__codelineno-16-10" name="__codelineno-16-10" href="#__codelineno-16-10"></a><span class="c1"># Per-bucket size/object count</span>
+</span><span id="__span-16-11"><a id="__codelineno-16-11" name="__codelineno-16-11" href="#__codelineno-16-11"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>bucket<span class="w"> </span>info<span class="w"> </span>&lt;bucket-name&gt;
+</span><span id="__span-16-12"><a id="__codelineno-16-12" name="__codelineno-16-12" href="#__codelineno-16-12"></a>
+</span><span id="__span-16-13"><a id="__codelineno-16-13" name="__codelineno-16-13" href="#__codelineno-16-13"></a><span class="c1"># Cluster layout (node roles, assigned capacity)</span>
+</span><span id="__span-16-14"><a id="__codelineno-16-14" name="__codelineno-16-14" href="#__codelineno-16-14"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>layout<span class="w"> </span>show
 </span></code></pre></div>
 <p>Prometheus scrapes Garage's own metrics from the admin port (3903,
 <code>/metrics</code>) every minute through a ServiceMonitor in the HelmRelease. The
@@ -3646,11 +3693,11 @@ underlying NFS filesystem capacity</strong> on brain
 (<code>/mnt/mass_storage</code>, RAID6). Garage can report headroom against its
 configured layout capacity while the underlying brain filesystem is
 actually tight, or vice versa. Check both before approving growth:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="c1"># Garage's view</span>
-</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>layout<span class="w"> </span>show
-</span><span id="__span-15-3"><a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>
-</span><span id="__span-15-4"><a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="c1"># The actual filesystem underneath</span>
-</span><span id="__span-15-5"><a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a>ssh<span class="w"> </span>brain<span class="w"> </span><span class="s1">'df -h /mnt/mass_storage'</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="c1"># Garage's view</span>
+</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>storage<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>deploy/garage<span class="w"> </span>-c<span class="w"> </span>app<span class="w"> </span>--<span class="w"> </span>/garage<span class="w"> </span>layout<span class="w"> </span>show
+</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a>
+</span><span id="__span-17-4"><a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a><span class="c1"># The actual filesystem underneath</span>
+</span><span id="__span-17-5"><a id="__codelineno-17-5" name="__codelineno-17-5" href="#__codelineno-17-5"></a>ssh<span class="w"> </span>brain<span class="w"> </span><span class="s1">'df -h /mnt/mass_storage'</span>
 </span></code></pre></div>
 <h3 id="known-consumers">Known consumers<a class="headerlink" href="#known-consumers" title="Permanent link">&para;</a></h3>
 <p>Per the CiliumNetworkPolicy in
@@ -3662,7 +3709,7 @@ CronJob). External S3 traffic comes in via the internal Envoy gateway
 at <code>s3.${SECRET_DOMAIN}</code>.</p>
 <h2 id="pvc-troubleshooting">PVC troubleshooting<a class="headerlink" href="#pvc-troubleshooting" title="Permanent link">&para;</a></h2>
 <h3 id="pending-pvc">Pending PVC<a class="headerlink" href="#pending-pvc" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>&lt;ns&gt;<span class="w"> </span>describe<span class="w"> </span>pvc<span class="w"> </span>&lt;pvc-name&gt;
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>&lt;ns&gt;<span class="w"> </span>describe<span class="w"> </span>pvc<span class="w"> </span>&lt;pvc-name&gt;
 </span></code></pre></div>
 <p>Check the events at the bottom. Common causes:</p>
 <ul>
@@ -3684,7 +3731,7 @@ at <code>s3.${SECRET_DOMAIN}</code>.</p>
   <code>spec.claimRef</code>.</li>
 </ul>
 <h3 id="pod-stuck-mounting-a-pvc">Pod stuck mounting a PVC<a class="headerlink" href="#pod-stuck-mounting-a-pvc" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>&lt;ns&gt;<span class="w"> </span>describe<span class="w"> </span>pod<span class="w"> </span>&lt;pod&gt;<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-A5<span class="w"> </span>-E<span class="w"> </span><span class="s1">'FailedMount|FailedAttachVolume'</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>&lt;ns&gt;<span class="w"> </span>describe<span class="w"> </span>pod<span class="w"> </span>&lt;pod&gt;<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-A5<span class="w"> </span>-E<span class="w"> </span><span class="s1">'FailedMount|FailedAttachVolume'</span>
 </span></code></pre></div>
 <ul>
 <li><strong>Multi-attach error</strong> (<code>Volume is already exclusively attached to

@@ -625,6 +625,193 @@ class DatePreamble(unittest.TestCase):
         self.assertEqual(seen["msg"], "DATE\n\ntriage this")
 
 
+# --- OOM limit-bump gate -------------------------------------------------------------------
+# Regression cases: the 2026-12-27 "kagent enrichment: OOMKilled" emails for the health
+# PostgREST sidecars. Both proposed 160Mi -> 256Mi. The sidecars climbed ~30Mi/h from start
+# after a v16.8 -> v18.0 image bump (v18 sizes its GC nursery per host core), restarting 13
+# times. The cache case mirrors the same day's garage-replica job: rclone RSS ~175Mi of a
+# 2Gi limit while NFS page cache filled the cgroup. Values below are the live Prometheus
+# answers at 2026-12-27 16:30Z (11:30 ET).
+
+HEALTH_REPLY = (
+    "VERDICT: ACTIONABLE\nTwo OOMKilled alerts, both real - collab/health-599d5d7c7-9h8cs. "
+    "Both postgrest-mk and postgrest-pump were OOMKilled within an hour of each other, each "
+    "with 13 restarts. Root cause: the 160Mi memory limit is too tight for postgrest's "
+    "workload under current load. Proposed fix: raise the memory limit for postgrest-mk and "
+    "postgrest-pump containers in the collab/health Deployment from 160Mi to 256Mi."
+)
+UNDERSIZED_REPLY = (
+    "VERDICT: ACTIONABLE\ncollab/health postgrest-mk was OOMKilled at its 160Mi limit with "
+    "RSS at the limit. Next step: bump the memory limit to 256Mi."
+)
+NEGATED_REPLY = (
+    "VERDICT: ACTIONABLE\ncollab/health postgrest-mk climbs steadily after the image bump. "
+    "Do not raise the memory limit; roll back the image and compare."
+)
+
+V16 = "ghcr.io/postgrest/postgrest:v16.8@sha256:ffef8afee67c1496cf617f21720073295ea5cf88"
+V18 = "ghcr.io/postgrest/postgrest:v18.0@sha256:69ce4e101755c94fd8381ba9a1fc69793a1853fb"
+MIB = 1048576
+
+
+def oom_payload(pod="health-599d5d7c7-9h8cs", container="postgrest-mk", ns="collab"):
+    return {"alerts": [{
+        "status": "firing",
+        "labels": {"alertname": "OOMKilled", "severity": "critical", "namespace": ns,
+                   "pod": pod, "container": container},
+        "annotations": {"description": "Container %s of pod %s in namespace %s OOM-killed"
+                                       % (container, pod, ns)},
+        "generatorURL": "",
+    }]}
+
+
+class OomProm:
+    """Instant-query fixture for _oom_findings, keyed on substrings of the PromQL.
+    Defaults are the health sidecar at 16:30Z: limit 160Mi, RSS 158Mi, usage 160Mi,
+    median slope 30.1Mi/h, 12 restarts in 24h, v16.8 last seen 12-26 13:09Z, v18.0 live."""
+
+    def __init__(self, limit=160, rss=158, usage=160, slope=30.1, kills=12,
+                 images=(V16, V18), live=(V18,), last_old=1798290587.0, down=False):
+        self.limit, self.rss, self.usage, self.slope = limit, rss, usage, slope
+        self.kills, self.images, self.live = kills, images, live
+        self.last_old, self.down = last_old, down
+        self.queries = []
+
+    def __call__(self, query):
+        self.queries.append(query)
+        if self.down:
+            return None
+        if "kube_pod_container_resource_limits" in query:
+            return [({}, str(self.limit * MIB))]
+        if "container_memory_rss" in query:
+            return [({}, str(self.rss * MIB))]
+        if "container_memory_usage_bytes" in query:
+            return [({}, str(self.usage * MIB))]
+        if "deriv(" in query:
+            return [({}, str(self.slope * MIB / 3600))]
+        if "increase(kube_pod_container_status_restarts_total" in query:
+            return [({}, str(self.kills))]
+        if "timestamp(kube_pod_container_info" in query:
+            return [({}, str(self.last_old))]
+        if "max_over_time(kube_pod_container_info" in query:
+            return [({"image_spec": i}, "1") for i in self.images]
+        if "kube_pod_container_info" in query:
+            return [({"image_spec": i}, "1") for i in self.live]
+        return []
+
+
+def oom_handle(reply, prom, payload=None):
+    sent = []
+    with mock.patch.object(bridge, "_call_agent", return_value=reply) as agent, \
+            mock.patch.object(bridge, "_prom_opt", prom), \
+            mock.patch.object(bridge, "PROM_URL", "http://prometheus.example.test"), \
+            mock.patch.object(bridge, "_still_active", return_value=True), \
+            mock.patch.object(bridge, "_notify", lambda subj, body: sent.append((subj, body))), \
+            mock.patch.object(bridge.time, "sleep"):
+        bridge._sem.acquire()  # _handle() releases it in its finally
+        bridge._handle(payload or oom_payload())
+    return sent, agent.call_args[0][0]
+
+
+class OomHealthMissReproduced(unittest.TestCase):
+    def setUp(self):
+        self.sent, self.prompt = oom_handle(HEALTH_REPLY, OomProm())
+        self.body = self.sent[0][1]
+
+    def test_limit_bump_advice_is_flagged_before_the_agent_note(self):
+        self.assertTrue(self.body.startswith("LIMIT BUMP UNLIKELY TO FIX"))
+        self.assertIn("--- agent note (unverified) ---\nTwo OOMKilled alerts", self.body)
+
+    def test_flag_carries_the_climb_and_when_the_next_kill_moves_to(self):
+        self.assertIn("climbs a steady ~30Mi/h", self.body)
+        self.assertIn("restarted 12 times in 24h", self.body)
+        self.assertIn("50% bigger limit (240Mi)", self.body)
+        self.assertIn("~8h after start", self.body)
+
+    def test_flag_names_the_image_change(self):
+        self.assertIn("image changed in the last 7d (postgrest:v16.8 -> postgrest:v18.0, "
+                      "last seen 12-26 08:09 EST)", self.body)
+
+    def test_rss_at_the_limit_is_not_called_page_cache(self):
+        self.assertNotIn("Page cache", self.body)
+
+    def test_findings_reach_the_agent_prompt_too(self):
+        self.assertIn("climbs a steady ~30Mi/h", self.prompt)
+        self.assertIn("do not answer it with a bigger limit", self.prompt)
+
+
+class OomPageCache(unittest.TestCase):
+    def test_rss_far_below_a_full_cgroup_is_flagged_as_cache(self):
+        prom = OomProm(limit=2048, rss=175, usage=2048, slope=0, kills=1,
+                       images=("ghcr.io/rclone/rclone:1.76.1@sha256:62da",),
+                       live=("ghcr.io/rclone/rclone:1.76.1@sha256:62da",))
+        reply = ("VERDICT: ACTIONABLE\nstorage/garage-replica rclone OOMKilled. Proposed fix: "
+                 "bump resources.limits.memory on the garage-replica CronJob by ~50%.")
+        body = oom_handle(reply, prom, oom_payload("garage-replica-29972910-kbr4g", "rclone",
+                                                   "storage"))[0][0][1]
+        self.assertIn("process RSS peaked at 175Mi (9% of the 2048Mi limit)", body)
+        self.assertIn("a bigger limit holds more cache", body)
+        self.assertNotIn("climbs", body)
+        self.assertNotIn("image changed", body)
+
+
+class OomGatePassesThrough(unittest.TestCase):
+    def test_plain_undersizing_is_left_alone(self):
+        prom = OomProm(slope=0, images=(V18,))
+        self.assertEqual(oom_handle(UNDERSIZED_REPLY, prom)[0][0][1],
+                         UNDERSIZED_REPLY.split("\n", 1)[1])
+
+    def test_startup_ramp_that_hits_the_limit_within_an_hour_is_not_a_climb(self):
+        prom = OomProm(slope=1200, images=(V18,))
+        self.assertNotIn("LIMIT BUMP", oom_handle(UNDERSIZED_REPLY, prom)[0][0][1])
+
+    def test_negated_advice_is_not_flagged(self):
+        self.assertNotIn("LIMIT BUMP", oom_handle(NEGATED_REPLY, OomProm())[0][0][1])
+
+    def test_prometheus_down_passes_the_reply_through(self):
+        body = oom_handle(HEALTH_REPLY, OomProm(down=True))[0][0][1]
+        self.assertEqual(body, HEALTH_REPLY.split("\n", 1)[1])
+
+    def test_gate_exception_passes_the_reply_through(self):
+        with mock.patch.object(bridge, "_oom_findings", side_effect=RuntimeError("boom")):
+            out = bridge._oom_limit_gate("raise the memory limit to 256Mi",
+                                         bridge._firing(oom_payload()))
+        self.assertEqual(out, "raise the memory limit to 256Mi")
+
+    def test_non_memory_alert_makes_no_oom_queries(self):
+        prom = OomProm()
+        with mock.patch.object(bridge, "_prom_opt", prom), \
+                mock.patch.object(bridge, "PROM_URL", "http://prometheus.example.test"):
+            bridge._oom_limit_gate("raise the memory limit to 256Mi",
+                                   bridge._firing(LOKI_PAYLOAD))
+        self.assertEqual(prom.queries, [])
+
+
+class OomExtraction(unittest.TestCase):
+    def test_limit_bump_phrasings(self):
+        for text in ("raise the memory limit to 256Mi",
+                     "bump it by ~50% (inspect resources.limits.memory first)",
+                     "increase the container's memory request and limit",
+                     "set limits.memory to 3Gi",
+                     "move it from 160Mi to 256Mi",
+                     "inspect the current resources.limits.memory on the garage-replica "
+                     "CronJob, bump it by ~50 %"):
+            self.assertTrue(bridge._advises_limit_bump(text), text)
+
+    def test_not_limit_bump_advice(self):
+        for text in ("memory usage keeps growing until the limit",
+                     "never raise the memory limit for this",
+                     "roll back the image"):
+            self.assertFalse(bridge._advises_limit_bump(text), text)
+
+    def test_workload_prefix(self):
+        for pod, want in (("health-599d5d7c7-9h8cs", "health"),
+                          ("garage-replica-29972910-kbr4g", "garage-replica"),
+                          ("paperless-0", "paperless"),
+                          ("cilium-abcde", "cilium")):
+            self.assertEqual(bridge._workload(pod), want)
+
+
 if __name__ == "__main__":
     os.environ.setdefault("PYTHONHASHSEED", "0")
     unittest.main()

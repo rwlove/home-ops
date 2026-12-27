@@ -1,0 +1,81 @@
+---
+# promtool unit tests for prometheusrule-internet.yaml (InternetUnavailable).
+# Not a Kubernetes manifest: deliberately absent from kustomization.yaml.
+#
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+# Locally, from the repo root (needs yq + docker or podman):
+#
+#   tools/test-prometheusrules.sh kubernetes/apps/observability/exporters
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 30s
+
+tests:
+  # Both resolvers failing from t=2m on: pending, then firing after 2m.
+  - name: both resolvers down fires after 2m
+    interval: 30s
+    input_series:
+      - series: 'probe_success{job="probe/observability/internet", instance="1.1.1.1:53"}'
+        values: "1 1 1 1 0x20"
+      - series: 'probe_success{job="probe/observability/internet", instance="9.9.9.9:53"}'
+        values: "1 1 1 1 0x20"
+    alert_rule_test:
+      # Failing since t=2m; 1m in, still pending.
+      - eval_time: 3m
+        alertname: InternetUnavailable
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: InternetUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Internet unreachable from the cluster (both public resolvers failing)
+              description: |-
+                TCP connects to 1.1.1.1:53 and 9.9.9.9:53 from blackbox-exporter have both
+                failed for over 2 minutes, so the WAN link, brain's uplink, or the ISP is
+                down. While this fires, FluxReconciliationFailure on source repositories
+                and the image-pull alerts (KubeContainerWaiting, KubePodStuckPending)
+                are inhibited: they are a consequence, and clear when the link returns.
+                Check the modem and WAN interface on brain first. If only the probe is
+                failing, look for Hubble drops from blackbox-exporter to the two
+                addresses (blackbox-exporter/app/cnp-allow.yaml).
+
+  # One resolver down (a provider outage, or one dropped route): never fires.
+  - name: one resolver down fires nothing
+    interval: 30s
+    input_series:
+      - series: 'probe_success{job="probe/observability/internet", instance="1.1.1.1:53"}'
+        values: "0x40"
+      - series: 'probe_success{job="probe/observability/internet", instance="9.9.9.9:53"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: InternetUnavailable
+        exp_alerts: []
+
+  # A short blip (both fail for 1m, under `for: 2m`): never fires.
+  - name: sub-2m blip fires nothing
+    interval: 30s
+    input_series:
+      - series: 'probe_success{job="probe/observability/internet", instance="1.1.1.1:53"}'
+        values: "1 1 0 0 1x20"
+      - series: 'probe_success{job="probe/observability/internet", instance="9.9.9.9:53"}'
+        values: "1 1 0 0 1x20"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: InternetUnavailable
+        exp_alerts: []
+
+  # Probe not reporting (no internet series): must NOT read as a WAN outage.
+  - name: absent probe fires nothing
+    interval: 30s
+    input_series:
+      - series: 'probe_success{job="probe/observability/tls-gateways", instance="10.45.0.12:443"}'
+        values: "1x40"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: InternetUnavailable
+        exp_alerts: []

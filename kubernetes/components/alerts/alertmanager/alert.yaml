@@ -21,8 +21,27 @@ spec:
       name: "*"
     - kind: OCIRepository
       name: "*"
+  # Events whose message matches any pattern are dropped, not sent. These are
+  # transient network failures from fetching sources: Flux keeps retrying, and
+  # a PERSISTENT failure still alerts through the metric rules, not these
+  # events (FluxReconciliationFailure for sources and Kustomizations,
+  # FluxHelmReleaseStalled for HelmReleases; flux.yaml in
+  # kube-prometheus-stack/addons/alerts). Keep every pattern tied to a network
+  # error string so a real manifest, schema or health-check failure is never
+  # matched.
   exclusionList:
     - error.*lookup.*github
     - dial.*tcp.*timeout
     - waiting.*socket
+    # Upstream 5xx from git hosts (git's wording) and from registries / Helm
+    # repos (client wording). 500, 502, 503, 504 only.
+    - "requested URL returned error: 50[0234]"
+    - "status( code)?:? 50[0234]"
+    # An HTTP client request that timed out (a Get/Post "https://..." error),
+    # not a bare "context deadline exceeded" from a Helm or health-check wait.
+    - "https?://.*context deadline exceeded"
+    - "TLS handshake timeout"
+    - "(dial|read|write) tcp.*i/o timeout"
+    - "dial tcp.*network is unreachable"
+    - "dial tcp.*server misbehaving"
   suspend: false

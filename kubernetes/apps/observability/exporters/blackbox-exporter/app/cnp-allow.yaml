@@ -36,7 +36,9 @@ spec:
     # to a fixed address (dhcpd fixed-address + static A record in
     # lovenet-network-configuration); only the Guest VLAN, which nothing
     # probes, has a dynamic range. Re-audited 2026-12-05: no public target,
-    # and no probe redirect leaves the LAN.
+    # and no probe redirect leaves the LAN. The one exception since 2026-12-27
+    # is the `internet` Probe (two public resolvers, port 53; see the last
+    # rule below).
     #
     # `cluster` covers the in-cluster targets (targeted toEndpoints rules did
     # not realize on 1.19, PRs #11859/#11862). `host` must stay: each
@@ -91,4 +93,15 @@ spec:
       toPorts:
         - ports:
             - port: "8843"
+              protocol: TCP
+    # Public resolvers for the `internet` Probe (probes.yaml): TCP connect to
+    # :53 on Cloudflare and Quad9, the WAN-reachability signal behind
+    # InternetUnavailable. Port-scoped; these are the only public targets.
+    # A missing rule here fails the probe, which reads as a WAN outage.
+    - toCIDR:
+        - 1.1.1.1/32
+        - 9.9.9.9/32
+      toPorts:
+        - ports:
+            - port: "53"
               protocol: TCP

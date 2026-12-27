@@ -176,8 +176,9 @@ spec:
   # (HolmesGPT/windmill-investigate enrichment on critical was removed
   # 2026-07-06 — no value delivered.)
   #
-  # The inhibitRule below is the one severity-aware behaviour: a firing
-  # critical suppresses a warning sharing the same alertname+namespace.
+  # The first inhibitRule below is the one severity-aware behaviour: a firing
+  # critical suppresses a warning sharing the same alertname+namespace. The
+  # other two are alertname-scoped WAN-outage inhibits (InternetUnavailable).
   inhibitRules:
     - equal: ["alertname", "namespace"]
       sourceMatch:
@@ -188,6 +189,44 @@ spec:
         - name: severity
           value: warning
           matchType: "="
+    # WAN outage fan-out (2026-12-27). While InternetUnavailable fires (both
+    # public-resolver probes failing, see blackbox-exporter/app/
+    # prometheusrule-internet.yaml), suppress the alerts a dead uplink causes
+    # and that clear on their own when it returns. Matched on alertname (plus
+    # `kind` for Flux), never on severity, so nothing else is muted.
+    # InternetUnavailable is only a source here, never a target: it still
+    # notifies. No `equal` labels: the source has no label in common with the
+    # cluster-wide targets, and the source is a single global alert.
+    #
+    # Flux source fetch failures: FluxReconciliationFailure restricted to the
+    # source kinds. Kustomization failures (kind=Kustomization) and
+    # HelmRelease alerts (FluxHelmReleaseStalled) are NOT inhibited, so a
+    # broken manifest during an outage still pages.
+    - sourceMatch:
+        - name: alertname
+          value: InternetUnavailable
+          matchType: "="
+      targetMatch:
+        - name: alertname
+          value: FluxReconciliationFailure
+          matchType: "="
+        - name: kind
+          value: GitRepository|OCIRepository|HelmRepository
+          matchType: "=~"
+    # Image pulls stalled on the WAN: containers waiting (upstream
+    # KubeContainerWaiting, any waiting reason incl. ErrImagePull and
+    # ImagePullBackOff) and pods stuck Pending (KubePodStuckPending, whose
+    # usual cause is the same pull). Both return as soon as InternetUnavailable
+    # clears if the condition persists, so a pod stuck for another reason
+    # alerts after the link is back.
+    - sourceMatch:
+        - name: alertname
+          value: InternetUnavailable
+          matchType: "="
+      targetMatch:
+        - name: alertname
+          value: KubeContainerWaiting|KubePodStuckPending
+          matchType: "=~"
   receivers:
     - name: "null"
     # Event-driven agent enrichment (see the agent-bridge route above). Posts the

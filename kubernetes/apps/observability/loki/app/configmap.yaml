@@ -35,6 +35,44 @@ data:
               category: logs
             annotations:
               summary: "Zigbee2mqtt is unable to reach MQTT"
+          # Coordinator-wide radio/stack failure, not one flaky device. z2m logs a
+          # per-device line such as "Failed to ping '<dev>' (... Data request
+          # failed with error: 'MAC_NO_ACK' (0xe9))" or "Publish 'set' 'state' to
+          # '<dev>' failed: ... Data request failed with error: ...". 30d baseline
+          # (2026-12-27): 206 lines over 7 devices, almost all one or two weak
+          # devices (kitchen_sink 103, family_room_tall_lamp 70), max 3 DISTINCT
+          # devices in any 1h window. So the rule counts distinct devices, and
+          # >=4 in 1h held for 10m has never fired. INVALID_PARAM does not occur
+          # in 30d, so it is not matched; "Data request failed" covers MAC_NO_ACK,
+          # MAC_CHANNEL_ACCESS_FAILURE and NWK_NO_ROUTE.
+          - alert: ZigbeeCoordinatorRejectingCommands
+            expr: |
+              count(sum by (dev) (count_over_time({app="zigbee2mqtt"} |= "Data request failed" | regexp `(?:Failed to ping|to) '(?P<dev>[A-Za-z0-9_ .-]+)'[ (]` [1h]))) >= 4
+            for: 10m
+            labels:
+              severity: warning
+              category: logs
+            annotations:
+              summary: "Zigbee2mqtt data requests are failing on {{ $value }} devices at once (coordinator or radio fault)"
+
+      - name: zwave-js-ui
+        rules:
+          # zwave-js-ui logs "MQTT client offline" / "MQTT client reconnecting" and
+          # "Mqtt client error <reason>" (connack timeout, ECONNREFUSED, Keepalive
+          # timeout, getaddrinfo EAI_AGAIN) when the broker link drops. 30d
+          # baseline (2026-12-27): 11 episodes, ten of them 2-4 lines in 15m (a
+          # broker blip that reconnects at once) and one retry storm of 39 lines
+          # in 15m (2026-12-02). >=10 lines in 10m held for 5m separates a broker
+          # that stays down from a blip: it fired once in 30d.
+          - alert: ZwaveJsUiMqttDisconnected
+            expr: |
+              sum(count_over_time({app="zwave-js-ui"} |~ "MQTT client (offline|reconnecting)|Mqtt client error"[10m])) >= 10
+            for: 5m
+            labels:
+              severity: warning
+              category: logs
+            annotations:
+              summary: "Z-Wave JS UI keeps losing its MQTT connection (broker down or unreachable)"
 
       - name: frigate
         rules:
@@ -56,6 +94,25 @@ data:
               category: logs
             annotations:
               summary: "Frigate /dev/shm: No space left on device"
+          # One camera's ffmpeg keeps dying. Real line (Frigate 0.18):
+          # "watchdog.<cam> ERROR : Ffmpeg process crashed unexpectedly for <cam>."
+          # 30d baseline (2026-12-27), crashes per camera per 10m: transient
+          # blips peak at ~30-160 on the amcrest/loryta/pool cameras (a Sunday
+          # blip on reolink_pool, a one-off 2026-12-25 event on every camera);
+          # a real outage runs ~500 per 10m (reolink_frontdoor, 3 days from
+          # 2026-12-18 and again since 2026-12-26). The 200 threshold sits above
+          # every blip, and for: 15m rides out the 2-window spikes seen on
+          # 2026-12-17. birdcam crash-loops at a chronic ~130 per 10m (peaks at
+          # 133), below the threshold, so it stays quiet.
+          - alert: FrigateCameraFfmpegCrashLoop
+            expr: |
+              sum by (cam) (count_over_time({app="frigate"} |= "Ffmpeg process crashed unexpectedly" | regexp `crashed unexpectedly for (?P<cam>[A-Za-z0-9_]+)` [10m])) > 200
+            for: 15m
+            labels:
+              severity: warning
+              category: logs
+            annotations:
+              summary: "Frigate camera {{ $labels.cam }} ffmpeg is crash-looping (no frames)"
 
       - name: arr
         rules:

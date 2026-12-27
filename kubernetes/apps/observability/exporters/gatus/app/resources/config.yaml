@@ -1,0 +1,27 @@
+# Gatus is used here only as a headless domain-registration-expiry prober:
+# no UI route, no alerting providers, no history (in-memory storage). The
+# results are read from /metrics by Prometheus.
+#
+# ${SECRET_DOMAIN} is the zone external-dns, cloudflared and the gateway cert
+# all depend on; Flux substitutes it at build time, so the value never lands
+# in Git. It must be the registrable domain (the apex): Gatus sends the URL's
+# hostname to RDAP/WHOIS unchanged, and a subdomain has no registration record.
+metrics: true
+storage:
+  type: memory
+web:
+  port: 8080
+endpoints:
+  - name: expiry
+    group: domain-registration
+    url: https://${SECRET_DOMAIN}
+    # 5m is the minimum Gatus accepts for [DOMAIN_EXPIRATION]. Expiry moves
+    # one day at a time and Gatus caches a good lookup for 3 to 10 days, so
+    # hourly is already more than enough.
+    interval: 1h
+    conditions:
+      # Success means "the registry lookup worked and the domain has not
+      # lapsed". The HTTPS request itself is only a carrier for the hostname:
+      # a failed request does not fail this condition, so the apex does not
+      # have to serve anything.
+      - "[DOMAIN_EXPIRATION] > 0s"

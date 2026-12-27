@@ -1,0 +1,192 @@
+---
+# promtool unit tests for prometheusrule.yaml (DomainRegistrationExpiringSoon,
+# DomainRegistrationExpiryImminent, DomainExpiryLookupFailing,
+# DomainExpiryMetricAbsent). Not a Kubernetes manifest: deliberately absent
+# from kustomization.yaml.
+#
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+# Locally, from the repo root (needs yq + docker or podman):
+#
+#   tools/test-prometheusrules.sh kubernetes/apps/observability/exporters
+#
+# Gauge values are seconds (Gatus's unit): 30 days = 2592000, 10 days = 864000,
+# 365 days = 31536000. A huge negative value is what a failed lookup can
+# publish (observed with v5.38.0).
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # A year left and a good lookup: nothing fires.
+  - name: healthy domain fires nothing
+    interval: 1m
+    input_series:
+      - series: 'gatus_results_domain_expiration_seconds{group="domain-registration",key="domain-registration_expiry"}'
+        values: "31536000x1000"
+      - series: 'gatus_results_endpoint_success{group="domain-registration",key="domain-registration_expiry"}'
+        values: "1x1000"
+    alert_rule_test:
+      - eval_time: 14h
+        alertname: DomainRegistrationExpiringSoon
+        exp_alerts: []
+      - eval_time: 14h
+        alertname: DomainRegistrationExpiryImminent
+        exp_alerts: []
+      - eval_time: 14h
+        alertname: DomainExpiryLookupFailing
+        exp_alerts: []
+      - eval_time: 14h
+        alertname: DomainExpiryMetricAbsent
+        exp_alerts: []
+
+  # 30 days: warning after `for: 1h` (not at 50m), never the critical.
+  - name: 30 days left warns after an hour, not before, and is not critical
+    interval: 1m
+    input_series:
+      - series: 'gatus_results_domain_expiration_seconds{group="domain-registration",key="domain-registration_expiry"}'
+        values: "2592000x200"
+      - series: 'gatus_results_endpoint_success{group="domain-registration",key="domain-registration_expiry"}'
+        values: "1x200"
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: DomainRegistrationExpiringSoon
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: DomainRegistrationExpiringSoon
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              group: domain-registration
+              key: domain-registration_expiry
+            exp_annotations:
+              summary: "Domain registration expires in 30 days"
+              description: |-
+                The domain registration has 30 days left.
+                external-dns, cloudflared, the Cloudflare zone and the gateway
+                certificate renewals all depend on it. Check auto-renew and the
+                payment method at the registrar, then renew manually if needed.
+                Gatus caches a good lookup for 3 to 10 days, so the value can lag
+                a renewal by that long.
+      - eval_time: 70m
+        alertname: DomainRegistrationExpiryImminent
+        exp_alerts: []
+
+  # 10 days: critical only. The warning range is disjoint, so it pages once.
+  - name: 10 days left is critical and not also a warning
+    interval: 1m
+    input_series:
+      - series: 'gatus_results_domain_expiration_seconds{group="domain-registration",key="domain-registration_expiry"}'
+        values: "864000x200"
+      - series: 'gatus_results_endpoint_success{group="domain-registration",key="domain-registration_expiry"}'
+        values: "1x200"
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: DomainRegistrationExpiryImminent
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              group: domain-registration
+              key: domain-registration_expiry
+            exp_annotations:
+              summary: "Domain registration expires in 10 days"
+              description: |-
+                The domain registration has 10 days left.
+                Every public route, DNS record and certificate renewal stops
+                working when it lapses. Renew it at the registrar now.
+      - eval_time: 70m
+        alertname: DomainRegistrationExpiringSoon
+        exp_alerts: []
+
+  # A single bad sample (one scrape at 5 days) must not fire anything: the
+  # series recovers inside `for: 1h`.
+  - name: a one-sample blip does not fire
+    interval: 1m
+    input_series:
+      - series: 'gatus_results_domain_expiration_seconds{group="domain-registration",key="domain-registration_expiry"}'
+        values: "31536000x30 432000 31536000x200"
+      - series: 'gatus_results_endpoint_success{group="domain-registration",key="domain-registration_expiry"}'
+        values: "1x300"
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: DomainRegistrationExpiryImminent
+        exp_alerts: []
+
+  # A failed lookup leaves the gauge stale at its last value (here 10 days)
+  # with success 0. It must NOT page as "expires in 10 days"; the lookup alert
+  # takes over after 12h.
+  - name: a failed lookup with a stale gauge is a lookup alert, not an expiry alert
+    interval: 1m
+    input_series:
+      - series: 'gatus_results_domain_expiration_seconds{group="domain-registration",key="domain-registration_expiry"}'
+        values: "864000x1000"
+      - series: 'gatus_results_endpoint_success{group="domain-registration",key="domain-registration_expiry"}'
+        values: "0x1000"
+    alert_rule_test:
+      - eval_time: 5h
+        alertname: DomainRegistrationExpiryImminent
+        exp_alerts: []
+      - eval_time: 5h
+        alertname: DomainRegistrationExpiringSoon
+        exp_alerts: []
+      - eval_time: 11h
+        alertname: DomainExpiryLookupFailing
+        exp_alerts: []
+      - eval_time: 13h
+        alertname: DomainExpiryLookupFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              group: domain-registration
+              key: domain-registration_expiry
+            exp_annotations:
+              summary: "Domain registry lookup has failed for 12h"
+              description: |-
+                Gatus cannot read the domain's expiry date (RDAP, then WHOIS), or
+                the registration has already lapsed. Until it recovers, the expiry
+                alerts are blind. Check the Gatus logs
+                (`kubectl -n observability logs deploy/gatus`), egress to TCP 43
+                and 443 (CiliumNetworkPolicy gatus-allow), and the registrar for
+                the real expiry date.
+
+  # A failed lookup that publishes a zero or huge negative gauge must never
+  # read as "expires today".
+  - name: a zero or negative gauge on a failed lookup does not page as expiry
+    interval: 1m
+    input_series:
+      - series: 'gatus_results_domain_expiration_seconds{group="domain-registration",key="domain-registration_expiry"}'
+        values: "-9223372036x1000"
+      - series: 'gatus_results_endpoint_success{group="domain-registration",key="domain-registration_expiry"}'
+        values: "0x1000"
+    alert_rule_test:
+      - eval_time: 5h
+        alertname: DomainRegistrationExpiryImminent
+        exp_alerts: []
+      - eval_time: 5h
+        alertname: DomainRegistrationExpiringSoon
+        exp_alerts: []
+
+  # No series at all: silent at 5h, fires at 7h.
+  - name: absent metric fires only after 6h
+    interval: 1m
+    input_series:
+      - series: 'up{job="gatus"}'
+        values: "1x1000"
+    alert_rule_test:
+      - eval_time: 5h
+        alertname: DomainExpiryMetricAbsent
+        exp_alerts: []
+      - eval_time: 7h
+        alertname: DomainExpiryMetricAbsent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              group: domain-registration
+            exp_annotations:
+              summary: "No domain expiry metrics for 6h"
+              description: |-
+                Prometheus has no `gatus_results_domain_expiration_seconds`
+                series. The Gatus target is gone, scraping fails, or no lookup has
+                ever succeeded (`kubectl -n observability get cm gatus-config`).
+                The domain registration expiry alerts are blind until it returns.

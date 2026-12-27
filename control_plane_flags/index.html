@@ -1158,6 +1158,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Pod-certificate gates (GA in 1.37)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#substrate-components-pick-the-api-version-at-startup" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Substrate components pick the API version at startup
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3054,6 +3071,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Pod-certificate gates (GA in 1.37)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#substrate-components-pick-the-api-version-at-startup" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Substrate components pick the API version at startup
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3301,11 +3335,6 @@ ConfigMap, mirror it in <code>init/clusterconfiguration.yaml</code>, then render
 <tbody>
 <tr>
 <td>apiserver</td>
-<td><code>runtime-config=certificates.k8s.io/v1beta1</code></td>
-<td>Serves the v1beta1 pod-certificate APIs that a client still watches. See <a href="#pod-certificate-gates-ga-in-137">Pod-certificate gates</a></td>
-</tr>
-<tr>
-<td>apiserver</td>
 <td><code>kubelet-certificate-authority=/etc/kubernetes/pki/ca.crt</code></td>
 <td>Verifies kubelet serving certificates on logs/exec/port-forward (see <a href="../kubelet_tuning/#serving-certificates">Kubelet Tuning</a>)</td>
 </tr>
@@ -3339,19 +3368,37 @@ scheduler and kubelet, plus <code>runtime-config</code> for <code>certificates.k
 and <code>v1beta1</code>. On 1.37 all three are GA: every component reports
 <code>kubernetes_feature_enabled{stage=""}</code>, and the resources are served at
 <code>certificates.k8s.io/v1</code>.</p>
-<p>Since 2026-12-27 the gates and the <code>v1alpha1</code> runtime-config are gone from
+<p>Since 2026-12-27 the gates and the whole <code>runtime-config</code> flag are gone from
 <code>init/clusterconfiguration.yaml</code> and from the <code>kubeadm-config</code> and
 <code>kubelet-config</code> ConfigMaps. A gate set on a GA feature does nothing, and once
 Kubernetes deletes a gate, a component that still sets it fails to start. The
 running manifests and each node's <code>/var/lib/kubelet/config.yaml</code> still carry the
 old flags until the 1.38 <code>kubeadm upgrade</code> re-renders them from the ConfigMaps.
 No component is restarted just for this, because the change makes no
-difference to behavior.</p>
-<p><code>runtime-config=certificates.k8s.io/v1beta1=true</code> stays. A client still holds
-a v1beta1 watch on ClusterTrustBundles (<code>apiserver_requested_deprecated_apis</code>
-reports <code>removed_release="1.40"</code>), and the audit policy doesn't log reads, so it
-isn't identified yet. The likely candidate is the substrate's <code>podcertcontroller</code>.
-Drop the flag once that metric no longer lists <code>certificates.k8s.io</code>.</p>
+difference to behavior until then. After the re-render the apiserver no longer
+serves <code>certificates.k8s.io/v1beta1</code>, which 1.40 removes anyway.</p>
+<h3 id="substrate-components-pick-the-api-version-at-startup">Substrate components pick the API version at startup<a class="headerlink" href="#substrate-components-pick-the-api-version-at-startup" title="Permanent link">&para;</a></h3>
+<p>The substrate (v1.1.0) checks discovery once, when each process starts, and
+uses <code>certificates.k8s.io/v1</code> when it is served, falling back to <code>v1beta1</code>.
+A process that started while the cluster was on 1.36 keeps using <code>v1beta1</code>
+until it restarts. After the 1.37 upgrade the deployments had restarted, but
+the <code>atelet</code> pod on spark (a DaemonSet pod, which a drain skips) had not, and
+held a v1beta1 ClusterTrustBundle watch. Deleting that pod moved it to v1.</p>
+<p>Check before relying on v1beta1 being gone, for example after a substrate
+rollback or a node that missed a restart:</p>
+<div class="language-promql highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="k">sum</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">instance</span><span class="p">,</span><span class="w"> </span><span class="nv">resource</span><span class="p">,</span><span class="w"> </span><span class="nv">verb</span><span class="o">)</span><span class="w"> </span><span class="o">(</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span><span class="kr">increase</span><span class="o">(</span><span class="nv">apiserver_request_total</span><span class="p">{</span><span class="nl">group</span><span class="o">=</span><span class="p">"</span><span class="s">certificates.k8s.io</span><span class="p">",</span><span class="w"> </span><span class="nl">version</span><span class="o">!=</span><span class="p">"</span><span class="s">v1</span><span class="p">"}[</span><span class="s">10m</span><span class="p">]</span><span class="o">)</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="o">)</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="k">sum</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">instance</span><span class="o">)</span><span class="w"> </span><span class="o">(</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">  </span><span class="nv">apiserver_longrunning_requests</span><span class="p">{</span><span class="nl">group</span><span class="o">=</span><span class="p">"</span><span class="s">certificates.k8s.io</span><span class="p">",</span><span class="w"> </span><span class="nl">version</span><span class="o">!=</span><span class="p">"</span><span class="s">v1</span><span class="p">"}</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="o">)</span>
+</span></code></pre></div>
+<p>Both should be empty or 0. Don't use <code>apiserver_requested_deprecated_apis</code> for
+this: it stays at 1 for the life of the apiserver process once any client has
+made a deprecated request. The client logs it too, as
+<code>v1beta1 ClusterTrustBundle is deprecated</code> in Loki. The substrate's
+<code>kubectl ate install</code> preflight still hardcodes v1beta1
+(kagent-dev/substrate#218); the Flux HelmRelease doesn't run it.</p>
 <h2 id="static-pod-resource-requests">Static-pod resource requests<a class="headerlink" href="#static-pod-resource-requests" title="Permanent link">&para;</a></h2>
 <p>The masters also run workloads, and kubeadm's defaults give the four static
 pods CPU requests only (etcd also 100Mi). With no memory request the scheduler
@@ -3514,15 +3561,15 @@ only once the ansible change lands, and etcd never without the manual step.</p>
 <p>Not part of this PR. In <code>roles/k8s_node_upgrade/tasks/packages.yaml</code>, the
 <code>kubeadm upgrade apply</code> task gains the patches directory (the role already has
 <code>ku_patches_dir</code>):</p>
-<div class="language-yaml highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="w">        </span><span class="nt">argv</span><span class="p">:</span>
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">kubeadm</span>
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">upgrade</span>
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">apply</span>
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"v{{</span><span class="nv"> </span><span class="s">ku_target</span><span class="nv"> </span><span class="s">}}"</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--yes</span>
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"--ignore-preflight-errors={{</span><span class="nv"> </span><span class="s">ku_kubeadm_ignore_preflight</span><span class="nv"> </span><span class="s">}}"</span>
-</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--skip-phases=addon</span>
-</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"--patches={{</span><span class="nv"> </span><span class="s">ku_patches_dir</span><span class="nv"> </span><span class="s">}}"</span>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="w">        </span><span class="nt">argv</span><span class="p">:</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">kubeadm</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">upgrade</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">apply</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"v{{</span><span class="nv"> </span><span class="s">ku_target</span><span class="nv"> </span><span class="s">}}"</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--yes</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"--ignore-preflight-errors={{</span><span class="nv"> </span><span class="s">ku_kubeadm_ignore_preflight</span><span class="nv"> </span><span class="s">}}"</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">--skip-phases=addon</span>
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="w">          </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"--patches={{</span><span class="nv"> </span><span class="s">ku_patches_dir</span><span class="nv"> </span><span class="s">}}"</span>
 </span></code></pre></div>
 <p>and the role's "kubelet reserved-memory stanza" assertion could be extended
 with a check that the rendered <code>kube-apiserver.yaml</code> carries a memory request.
@@ -3656,21 +3703,21 @@ in the same order; the controller-manager and scheduler manifests restore the
 same way.</p>
 <h2 id="rolling-a-change-out">Rolling a change out<a class="headerlink" href="#rolling-a-change-out" title="Permanent link">&para;</a></h2>
 <h3 id="1-patch-the-configmap">1. Patch the ConfigMap<a class="headerlink" href="#1-patch-the-configmap" title="Permanent link">&para;</a></h3>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>get<span class="w"> </span>cm<span class="w"> </span>kubeadm-config<span class="w"> </span>-o<span class="w"> </span>yaml<span class="w"> </span>&gt;<span class="w"> </span>~/kubeadm-config.pre.yaml<span class="w">   </span><span class="c1"># rollback</span>
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>edit<span class="w"> </span>cm<span class="w"> </span>kubeadm-config<span class="w">    </span><span class="c1"># apiServer.extraArgs</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>get<span class="w"> </span>cm<span class="w"> </span>kubeadm-config<span class="w"> </span>-o<span class="w"> </span>yaml<span class="w"> </span>&gt;<span class="w"> </span>~/kubeadm-config.pre.yaml<span class="w">   </span><span class="c1"># rollback</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>edit<span class="w"> </span>cm<span class="w"> </span>kubeadm-config<span class="w">    </span><span class="c1"># apiServer.extraArgs</span>
 </span></code></pre></div>
 <p>Edit the text. Do not round-trip it through <code>yq</code>: <code>yq</code> re-indents every
 list in the document, which buries the real change in noise.</p>
 <h3 id="2-render-and-compare-on-each-master">2. Render and compare on each master<a class="headerlink" href="#2-render-and-compare-on-each-master" title="Permanent link">&para;</a></h3>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>get<span class="w"> </span>cm<span class="w"> </span>kubeadm-config<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.ClusterConfiguration}'</span><span class="w"> </span>&gt;<span class="w"> </span>/tmp/cc.yaml<span class="w">   </span><span class="c1"># copy to the node</span>
-</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="c1"># on the node:</span>
-</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="nv">KUBEADM_INIT_DRYRUN_DIR</span><span class="o">=</span>/tmp/apiserver-dryrun<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">  </span>kubeadm<span class="w"> </span>init<span class="w"> </span>phase<span class="w"> </span>control-plane<span class="w"> </span>apiserver<span class="w"> </span>--config<span class="w"> </span>/tmp/cc.yaml<span class="w"> </span>--dry-run
-</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>diff<span class="w"> </span>&lt;<span class="o">(</span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'^    - --'</span><span class="w"> </span>/etc/kubernetes/manifests/kube-apiserver.yaml<span class="w"> </span><span class="p">|</span><span class="w"> </span>sort<span class="o">)</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="w">     </span>&lt;<span class="o">(</span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'^    - --'</span><span class="w"> </span>/tmp/apiserver-dryrun/kube-apiserver.yaml<span class="w"> </span><span class="p">|</span><span class="w"> </span>sort<span class="o">)</span>
-</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>diff<span class="w"> </span>&lt;<span class="o">(</span>grep<span class="w"> </span>-vE<span class="w"> </span><span class="s1">'^    - --'</span><span class="w"> </span>/etc/kubernetes/manifests/kube-apiserver.yaml<span class="o">)</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="w">     </span>&lt;<span class="o">(</span>grep<span class="w"> </span>-vE<span class="w"> </span><span class="s1">'^    - --'</span><span class="w"> </span>/tmp/apiserver-dryrun/kube-apiserver.yaml<span class="o">)</span>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>get<span class="w"> </span>cm<span class="w"> </span>kubeadm-config<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.ClusterConfiguration}'</span><span class="w"> </span>&gt;<span class="w"> </span>/tmp/cc.yaml<span class="w">   </span><span class="c1"># copy to the node</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="c1"># on the node:</span>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="nv">KUBEADM_INIT_DRYRUN_DIR</span><span class="o">=</span>/tmp/apiserver-dryrun<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">  </span>kubeadm<span class="w"> </span>init<span class="w"> </span>phase<span class="w"> </span>control-plane<span class="w"> </span>apiserver<span class="w"> </span>--config<span class="w"> </span>/tmp/cc.yaml<span class="w"> </span>--dry-run
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>diff<span class="w"> </span>&lt;<span class="o">(</span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'^    - --'</span><span class="w"> </span>/etc/kubernetes/manifests/kube-apiserver.yaml<span class="w"> </span><span class="p">|</span><span class="w"> </span>sort<span class="o">)</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="w">     </span>&lt;<span class="o">(</span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'^    - --'</span><span class="w"> </span>/tmp/apiserver-dryrun/kube-apiserver.yaml<span class="w"> </span><span class="p">|</span><span class="w"> </span>sort<span class="o">)</span>
+</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>diff<span class="w"> </span>&lt;<span class="o">(</span>grep<span class="w"> </span>-vE<span class="w"> </span><span class="s1">'^    - --'</span><span class="w"> </span>/etc/kubernetes/manifests/kube-apiserver.yaml<span class="o">)</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="w">     </span>&lt;<span class="o">(</span>grep<span class="w"> </span>-vE<span class="w"> </span><span class="s1">'^    - --'</span><span class="w"> </span>/tmp/apiserver-dryrun/kube-apiserver.yaml<span class="o">)</span>
 </span></code></pre></div>
 <p>The dry-run writes the manifest into <code>KUBEADM_INIT_DRYRUN_DIR</code>, not to
 stdout. Compare the <strong>sorted</strong> flag lists: kubeadm sorts flags, so a
@@ -3714,7 +3761,7 @@ the apiserver from it. Use the same order as the apply: the non-holders
 first, then move the VIP off its holder (delete that master's kube-vip pod)
 before restoring the holder. A restore restarts the apiserver for ~45s,
 just like an apply.</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>cp<span class="w"> </span>-p<span class="w"> </span>/root/kube-apiserver.yaml.pre-&lt;change&gt;<span class="w"> </span>/etc/kubernetes/manifests/kube-apiserver.yaml
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>cp<span class="w"> </span>-p<span class="w"> </span>/root/kube-apiserver.yaml.pre-&lt;change&gt;<span class="w"> </span>/etc/kubernetes/manifests/kube-apiserver.yaml
 </span></code></pre></div>
 <p>Then restore the ConfigMap from <code>~/kubeadm-config.pre.yaml</code> (strip
 <code>resourceVersion</code>/<code>uid</code>/<code>creationTimestamp</code> first), or the next

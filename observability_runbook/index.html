@@ -2669,6 +2669,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Certificate expiry">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#domain-registration-expiry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Domain registration expiry
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3370,6 +3387,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Certificate expiry">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#domain-registration-expiry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Domain registration expiry
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3506,6 +3540,11 @@ For named recurring failure modes with a documented root cause see
 <td><code>blackbox-exporter</code></td>
 <td>ICMP / TCP / HTTP / custom-module probes</td>
 <td><code>kubernetes/apps/observability/exporters/blackbox-exporter/</code></td>
+</tr>
+<tr>
+<td><code>gatus</code></td>
+<td>Headless domain registration expiry prober (RDAP, WHOIS fallback); no UI</td>
+<td><code>kubernetes/apps/observability/exporters/gatus/</code></td>
 </tr>
 <tr>
 <td>KEDA</td>
@@ -4553,6 +4592,62 @@ is the early warning for a failed renewal.</p>
   (after 1h30m to 2h); the admin-UI wedge also pages
   <code>OmadaControllerUnreachable</code>.</li>
 </ul>
+<h3 id="domain-registration-expiry">Domain registration expiry<a class="headerlink" href="#domain-registration-expiry" title="Permanent link">&para;</a></h3>
+<p>Cert expiry is not the only thing that takes every public route down: the
+domain registration that external-dns, cloudflared, the Cloudflare zone and
+the gateway cert's DNS-01 challenges depend on can lapse too.
+<a href="https://github.com/TwiN/gatus">Gatus</a> (<code>exporters/gatus/</code>) runs here as a
+headless prober only: one endpoint with the <code>[DOMAIN_EXPIRATION]</code> condition
+(RDAP, falling back to WHOIS; egress TCP 43 and 443 to <code>world</code>), checked
+hourly, in-memory storage, no UI route and no alerting providers. Prometheus
+reads <code>gatus_results_domain_expiration_seconds</code> and
+<code>gatus_results_endpoint_success</code> from <code>/metrics</code>. The endpoint is
+<code>app/resources/config.yaml</code>, which uses <code>${SECRET_DOMAIN}</code> so the name stays
+out of Git. It must be the registrable domain: Gatus sends the URL's hostname
+to RDAP/WHOIS unchanged, so a subdomain finds no registration.</p>
+<p>The endpoint's condition is <code>[DOMAIN_EXPIRATION] &gt; 0s</code>, so
+<code>endpoint_success</code> is 1 only for a good lookup of a live registration. A failed
+lookup does not clear the expiry gauge: Gatus leaves it at its last value (and
+some failure paths publish a huge negative number), while <code>endpoint_success</code>
+drops to 0. The two expiry alerts therefore also require <code>endpoint_success == 1</code>,
+so a lookup failure is never paged as "expires in N days"; it surfaces as
+<code>DomainExpiryLookupFailing</code> instead.</p>
+<table>
+<thead>
+<tr>
+<th>Alert</th>
+<th>Fires when</th>
+<th>Severity</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>DomainRegistrationExpiringSoon</code></td>
+<td>14 to 45 days left, for 1h</td>
+<td>warning</td>
+</tr>
+<tr>
+<td><code>DomainRegistrationExpiryImminent</code></td>
+<td>under 14 days left, for 1h</td>
+<td>critical</td>
+</tr>
+<tr>
+<td><code>DomainExpiryLookupFailing</code></td>
+<td>the lookup has failed (or the domain lapsed) for 12h</td>
+<td>warning</td>
+</tr>
+<tr>
+<td><code>DomainExpiryMetricAbsent</code></td>
+<td>no <code>gatus_results_domain_expiration_seconds</code> series for 6h</td>
+<td>warning</td>
+</tr>
+</tbody>
+</table>
+<p>What to do: for the expiry alerts, check auto-renew and the payment method at
+the registrar and renew by hand if needed (Gatus caches a good lookup for 3 to
+10 days, so the value can lag a renewal). For <code>DomainExpiryLookupFailing</code>, read
+the Gatus logs and check egress drops, then confirm the real expiry date at the
+registrar. Unit tests: <code>exporters/gatus/app/prometheusrule.test.yaml</code>.</p>
 <h2 id="failed-jobs-and-cronjobs">Failed Jobs and CronJobs<a class="headerlink" href="#failed-jobs-and-cronjobs" title="Permanent link">&para;</a></h2>
 <p>The upstream <code>KubeJobFailed</code> (<code>kube_job_failed &gt; 0</code>) has no recency bound: it
 fires for as long as a failed Job object exists, and CronJobs keep

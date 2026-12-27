@@ -3473,28 +3473,37 @@ with the flow under <code>flow</code>: source and destination namespace, pod, la
 identity and IP, destination port, <code>traffic_direction</code>, <code>drop_reason_desc</code> and
 <code>node_name</code>.</p>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a># Every policy drop in a namespace, parsed (either side)
-</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>{app="cilium-agent"} |= "drop_reason_desc" | json
-</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>  | flow_source_namespace="&lt;ns&gt;" or flow_destination_namespace="&lt;ns&gt;"
-</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>
-</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a># Who was denied talking to what: counts by pair and port, last 1h
-</span><span id="__span-8-6"><a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a>sum by (src, dst, port, dir) (
-</span><span id="__span-8-7"><a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a>  count_over_time(
-</span><span id="__span-8-8"><a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a>    {app="cilium-agent"} |= "drop_reason_desc" | json
-</span><span id="__span-8-9"><a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a>    | label_format src=`{{.flow_source_namespace}}/{{.flow_source_pod_name}}`,
-</span><span id="__span-8-10"><a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a>        dst=`{{.flow_destination_namespace}}/{{.flow_destination_pod_name}}`,
-</span><span id="__span-8-11"><a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a>        port=`{{.flow_l4_TCP_destination_port}}{{.flow_l4_UDP_destination_port}}`,
-</span><span id="__span-8-12"><a id="__codelineno-8-12" name="__codelineno-8-12" href="#__codelineno-8-12"></a>        dir=`{{.flow_traffic_direction}}`
-</span><span id="__span-8-13"><a id="__codelineno-8-13" name="__codelineno-8-13" href="#__codelineno-8-13"></a>    [1h]
-</span><span id="__span-8-14"><a id="__codelineno-8-14" name="__codelineno-8-14" href="#__codelineno-8-14"></a>  )
-</span><span id="__span-8-15"><a id="__codelineno-8-15" name="__codelineno-8-15" href="#__codelineno-8-15"></a>)
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>{app="cilium-agent"} |= "flow_count" | json msg="message" | line_format `{{.msg}}`
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>  | json | __error__=""
+</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>  | flow_source_namespace="&lt;ns&gt;" or flow_destination_namespace="&lt;ns&gt;"
+</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a>
+</span><span id="__span-8-6"><a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a># Who was denied talking to what: counts by pair and port, last 1h
+</span><span id="__span-8-7"><a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a>sum by (src, dst, port, dir) (
+</span><span id="__span-8-8"><a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a>  count_over_time(
+</span><span id="__span-8-9"><a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a>    {app="cilium-agent"} |= "flow_count" | json msg="message" | line_format `{{.msg}}`
+</span><span id="__span-8-10"><a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a>    | json | __error__=""
+</span><span id="__span-8-11"><a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a>    | label_format src=`{{.flow_source_namespace}}/{{.flow_source_pod_name}}`,
+</span><span id="__span-8-12"><a id="__codelineno-8-12" name="__codelineno-8-12" href="#__codelineno-8-12"></a>        dst=`{{.flow_destination_namespace}}/{{.flow_destination_pod_name}}`,
+</span><span id="__span-8-13"><a id="__codelineno-8-13" name="__codelineno-8-13" href="#__codelineno-8-13"></a>        port=`{{.flow_l4_TCP_destination_port}}{{.flow_l4_UDP_destination_port}}`,
+</span><span id="__span-8-14"><a id="__codelineno-8-14" name="__codelineno-8-14" href="#__codelineno-8-14"></a>        dir=`{{.flow_traffic_direction}}`
+</span><span id="__span-8-15"><a id="__codelineno-8-15" name="__codelineno-8-15" href="#__codelineno-8-15"></a>    [1h]
+</span><span id="__span-8-16"><a id="__codelineno-8-16" name="__codelineno-8-16" href="#__codelineno-8-16"></a>  )
+</span><span id="__span-8-17"><a id="__codelineno-8-17" name="__codelineno-8-17" href="#__codelineno-8-17"></a>)
 </span></code></pre></div>
 <p>Notes:</p>
 <ul>
 <li>A peer outside the cluster has no pod name; read <code>flow_IP_destination</code>.</li>
 <li>Rolling-restart ICMP noise appears here too; add
   <code>| flow_l4_ICMPv4_type=""</code> to drop it.</li>
-<li>The agent's own log lines share the stream; <code>|= "drop_reason_desc"</code> keeps
-  only exported flows.</li>
+<li>Vector stores each agent line inside a JSON envelope, with the original line
+  in <code>message</code>. The first <code>json</code> stage extracts it and the second parses the
+  flow. <code>|= "flow_count"</code> keeps only exported flows: the aggregation adds a
+  <code>flow.aggregate.*_flow_count</code> field. <code>drop_reason_desc</code> does not work as the
+  filter, because the agent's startup flag echo (<code>--hubble-export-allowlist</code>)
+  also contains it. <code>__error__=""</code> drops anything that still isn't JSON.</li>
+<li>Counts are aggregated records (one per flow key per 30s), not packets. The
+  per-record flow count is in <code>flow_aggregate_ingress_flow_count</code> and
+  <code>flow_aggregate_egress_flow_count</code>.</li>
 <li>Changing the export settings rewrites <code>cilium-config</code> and rolls the agent
   DaemonSet (the datapath persists across the restart).</li>
 </ul>

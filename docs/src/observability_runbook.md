@@ -485,6 +485,45 @@ Query via the Grafana Explore view (Loki datasource) or `logcli`
 against `http://loki.observability.svc.cluster.local:3100` from inside
 the cluster.
 
+### Kubernetes Events (persisted history)
+
+The API server keeps Events for about an hour, so `kubectl get events`
+cannot answer "what happened to that pod last night". The OpenTelemetry
+Collector (`kubernetes/apps/observability/opentelemetry-collector/`) runs
+the `k8s_events` receiver on its single replica and writes **Warning**
+events to Loki over OTLP (`http://loki.observability.svc.cluster.local:3100/otlp`),
+so they share Loki's 30d retention. Normal events (Pulled / Created /
+Started / Scheduled churn, about 12x the Warning volume) are dropped on
+purpose.
+
+Index labels are only `service_name="kubernetes-events"` and
+`k8s_namespace_name` (cluster-scoped events such as Node have no namespace
+label). Reason, kind, object name, node, event UID and count are structured
+metadata: filter them with a pipeline stage, not a selector. The log line is
+`<Kind>/<object>: <message>`.
+
+```logql
+# Everything in a namespace, last 24h (set the Grafana range)
+{service_name="kubernetes-events", k8s_namespace_name="<ns>"}
+
+# One failure class cluster-wide
+{service_name="kubernetes-events"} | k8s_event_reason="FailedMount"
+{service_name="kubernetes-events"} | k8s_event_reason=~"OOMKilling|Evicted|BackOff"
+
+# One object (pod name is in the line and in metadata)
+{service_name="kubernetes-events"} |= "<pod-name>"
+
+# Warning volume per reason, for spotting a new failure class
+sum by (k8s_event_reason) (count_over_time({service_name="kubernetes-events"} | k8s_event_reason != "" [1h]))
+```
+
+Notes: `k8s.event.count` is the running total for a recurring event; to avoid
+volume, repeat updates for one event are throttled to one per 5 minutes
+(`dedup_interval`), so the count on the line can lag the live Event. The
+record timestamp is the event's own time, so a collector restart replays
+recent events as identical lines that Loki de-duplicates. Live, unfiltered
+watching (including Normal events) is still `tools/events.sh`.
+
 ### Loki ingestion stalled
 
 ```sh

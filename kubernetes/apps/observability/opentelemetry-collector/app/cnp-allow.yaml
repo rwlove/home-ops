@@ -39,8 +39,20 @@ spec:
         - ports:
             - port: "4317"
               protocol: TCP
-    # k8sattributes processor needs to query the kube-apiserver for
-    # pod metadata. Allow egress to the apiserver (kube-system).
+    # Kubernetes Events pipeline pushes OTLP/HTTP to Loki (:3100/otlp).
+    # Intra-ns is allowed by the baseline; this rule documents the
+    # dependency explicitly.
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: observability
+            app.kubernetes.io/name: loki
+      toPorts:
+        - ports:
+            - port: "3100"
+              protocol: TCP
+    # k8sattributes processor and the k8s_events receiver (watch
+    # events cluster-wide) need to query the kube-apiserver for
+    # pod metadata / events. Allow egress to the apiserver (kube-system).
     - toEntities:
         - kube-apiserver
       toPorts:

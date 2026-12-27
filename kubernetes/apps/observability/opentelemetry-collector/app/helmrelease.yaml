@@ -67,6 +67,18 @@ spec:
             http:
               endpoint: 0.0.0.0:4318
 
+        # Kubernetes Events -> Loki. The API server keeps Events ~1h, so
+        # OOMKilled / FailedMount / BackOff / Evicted history is gone before
+        # anyone looks. Single replica (mode: deployment, replicaCount: 1), so
+        # no leader election is needed. The record timestamp is the event's
+        # own timestamp, so a restart that replays recent events writes
+        # identical lines and Loki de-duplicates them.
+        k8s_events:
+          # Recurring events (probe failures, BackOff) MODIFY the same object
+          # on every count bump. Emit the first MODIFIED per event UID every
+          # 5m; the running total stays on each record as k8s.event.count.
+          dedup_interval: 5m
+
       processors:
         # `kubernetesAttributes` preset injects this; declared
         # explicitly so the pipeline reference is unambiguous.
@@ -133,6 +145,36 @@ spec:
           # Default (5m) would reset a counter after any idle gap.
           max_stale: 168h
 
+        # --- Kubernetes Events pipeline only ---
+        # Warning events only. The receiver maps Event.type Warning -> WARN
+        # and Normal -> INFO; Normal is ~12x the volume (Pulled/Created/
+        # Started/Scheduled churn) and is not what post-incident replay needs.
+        filter/k8s_events_warning:
+          error_mode: ignore
+          logs:
+            log_record:
+              - "severity_number < SEVERITY_NUMBER_WARN"
+
+        # Loki label cardinality: Loki's OTLP endpoint indexes only a fixed set
+        # of resource attributes (service.name, k8s.namespace.name, ...); the
+        # `loki.*.labels` hints belong to the retired Loki exporter and do
+        # nothing here. So the index labels are exactly service_name
+        # (kubernetes-events) and k8s_namespace_name. Reason, kind, object
+        # name, node, UID and count stay as structured metadata (filterable
+        # with `| k8s_event_reason="OOMKilling"`, not indexed). The object is
+        # prefixed to the line so `|= "<pod>"` works too.
+        transform/k8s_events:
+          error_mode: ignore
+          log_statements:
+            - context: log
+              statements:
+                # Cluster-scoped events (Node) carry no namespace; skip them so
+                # no empty label is minted.
+                - 'set(resource.attributes["k8s.namespace.name"], attributes["k8s.namespace.name"]) where attributes["k8s.namespace.name"] != ""'
+                - delete_key(attributes, "k8s.namespace.name")
+                - set(resource.attributes["service.name"], "kubernetes-events")
+                - 'set(body, Concat([resource.attributes["k8s.object.kind"], "/", resource.attributes["k8s.object.name"], ": ", body.string], ""))'
+
       exporters:
         # Scraped by Prometheus (ServiceMonitor port `prom-claude`).
         prometheus:
@@ -147,6 +189,11 @@ spec:
           endpoint: tempo.observability.svc.cluster.local:4317
           tls:
             insecure: true
+
+        # Loki native OTLP ingest (Loki 3.x, structured metadata enabled by
+        # the v13 TSDB schema). Intra-namespace, plain HTTP like the Vector sink.
+        otlphttp/loki:
+          endpoint: http://loki.observability.svc.cluster.local:3100/otlp
 
         debug:
           verbosity: basic
@@ -168,6 +215,17 @@ spec:
               - delta_to_cumulative
               - batch
             exporters: [prometheus]
+          # Kubernetes Events (Warning only) -> Loki. Own pipeline so the
+          # OTLP log receiver (Claude Code logs, intentionally unrouted) never
+          # reaches Loki.
+          logs/k8s_events:
+            receivers: [k8s_events]
+            processors:
+              - memory_limiter
+              - filter/k8s_events_warning
+              - transform/k8s_events
+              - batch
+            exporters: [otlphttp/loki]
         telemetry:
           logs:
             level: info
@@ -192,6 +250,18 @@ spec:
         containerPort: 8889
         servicePort: 8889
         protocol: TCP
+
+    # The kubernetesAttributes preset already creates the ClusterRole; these
+    # rules are appended to it (chart doc: clusterRole.rules is additive).
+    # Read-only, for the k8s_events receiver.
+    clusterRole:
+      rules:
+        - apiGroups: [""]
+          resources: ["events"]
+          verbs: ["get", "list", "watch"]
+        - apiGroups: ["events.k8s.io"]
+          resources: ["events"]
+          verbs: ["get", "list", "watch"]
 
     # ServiceMonitor for the collector's own Prom metrics endpoint.
     serviceMonitor:

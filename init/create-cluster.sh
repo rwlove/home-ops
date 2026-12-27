@@ -54,6 +54,8 @@ trap 'rm -f "$rendered"' EXIT
 envsubst < ./init/clusterconfiguration.yaml > "$rendered"
 scp "$rendered" "${m1}:/tmp/clusterconfiguration.yaml"
 sync_audit_policy "${MASTER_INIT}"
+# InitConfiguration.patches reads /etc/kubernetes/patches (control-plane requests).
+sync_kubelet_patches "${MASTER_INIT}"
 ssh "$m1" "kubeadm init --skip-phases=addon/kube-proxy,addon/coredns --config /tmp/clusterconfiguration.yaml"
 
 echo "#### [3/6] Pull kubeconfig to laptop ####"

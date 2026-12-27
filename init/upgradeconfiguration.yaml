@@ -10,6 +10,15 @@
 # role k8s_node_upgrade writes the same content (ku_etcd_upgrade).
 apiVersion: kubeadm.k8s.io/v1beta4
 kind: UpgradeConfiguration
+# `kubeadm upgrade apply` (first control plane) re-renders the static pods from
+# the kubeadm-config ConfigMap. Without patches there it silently drops the
+# control-plane resource requests (init/patches/control-plane/), so pass this
+# file with --config on apply too. The ansible role k8s_node_upgrade writes its
+# own copy: keep the two in step (docs/src/control_plane_flags.md).
+apply:
+  etcdUpgrade: false
+  patches:
+    directory: /etc/kubernetes/patches
 node:
   etcdUpgrade: false
   patches:

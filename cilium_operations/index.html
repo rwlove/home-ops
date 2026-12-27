@@ -1851,6 +1851,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#breakglass-open-one-namespace" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Breakglass: open one namespace
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#bgp-peering-and-loadbalancer-ips" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3078,6 +3089,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#breakglass-open-one-namespace" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Breakglass: open one namespace
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#bgp-peering-and-loadbalancer-ips" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3385,6 +3407,40 @@ the L7 DNS proxy path (<code>toFQDNs</code> needs the <code>allow-dns</code> L7 
 have populated Cilium's FQDN cache from an observed query first) —
 see the baseline README's "Dropping the L7 DNS proxy per-namespace"
 section for the mechanics and the opt-out patch.</p>
+<h2 id="breakglass-open-one-namespace">Breakglass: open one namespace<a class="headerlink" href="#breakglass-open-one-namespace" title="Permanent link">&para;</a></h2>
+<p>When a policy mistake locks a workload out and Flux cannot reconcile a fix in
+time, the <code>breakglass</code> CiliumClusterwideNetworkPolicy
+(<code>kubernetes/apps/kube-system/cilium/config/breakglass.yaml</code>) opens it with
+one <code>kubectl label</code>. It admits all ingress and egress (world, cluster, host,
+remote-node, kube-apiserver, plus DNS) for every pod in a namespace labelled
+<code>home-ops.io/breakglass=true</code>.</p>
+<p>It is namespace-only on purpose. A pod-label selector would let anything that
+can create pods (Flux, and every operator that templates pods) set the label
+and bypass network policy. Far fewer subjects can patch a namespace, and a pod
+cannot fake a namespace label.</p>
+<p>It selects nothing until a label exists, and it is additive: allow rules
+union with the workload's own policy, and explicit <code>ingressDeny</code> /
+<code>egressDeny</code> rules still win. It is a deliberate <strong>out-of-GitOps lever</strong>: the
+label lives only in the cluster, so Flux does not remove it.</p>
+<p><strong>Needs Robert's OK before use.</strong> Opening a namespace removes its network
+isolation; say which namespace and why.</p>
+<p>Open the right side. A flow from A to B is checked on A's egress and on B's
+ingress. If B's ingress policy rejects A, labelling A's namespace changes
+nothing. Label the destination namespace for an ingress lockout, the source
+for an egress lockout, or both when unsure.</p>
+<p>Labelling a namespace changes the security identity of every pod in it, so
+each node recomputes policy for them. Expect a brief blip; avoid it on
+<code>kube-system</code> or <code>rook-ceph</code> unless they are the thing locked out.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>kubectl<span class="w"> </span>label<span class="w"> </span>namespace<span class="w"> </span>&lt;ns&gt;<span class="w"> </span>home-ops.io/breakglass<span class="o">=</span><span class="nb">true</span>
+</span></code></pre></div>
+<p>Then fix the real policy in Git, merge it, and <strong>remove the label</strong>:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>kubectl<span class="w"> </span>label<span class="w"> </span>namespace<span class="w"> </span>&lt;ns&gt;<span class="w"> </span>home-ops.io/breakglass-
+</span></code></pre></div>
+<p>The label stays until removed: <code>CiliumBreakglassNamespaceActive</code> (warning)
+fires after 2h, from the label allowlist on kube-state-metrics. Check for
+leftovers any time with <code>kubectl get ns -l home-ops.io/breakglass=true</code>.</p>
+<p>After a Cilium upgrade, check the lever still works by labelling a throwaway
+namespace and confirming a denied flow now passes.</p>
 <h2 id="bgp-peering-and-loadbalancer-ips">BGP peering and LoadBalancer IPs<a class="headerlink" href="#bgp-peering-and-loadbalancer-ips" title="Permanent link">&para;</a></h2>
 <p>This cluster peers Cilium's BGP control plane with the home
 router (<code>brain</code>) to advertise Service <code>LoadBalancer</code> IPs onto the
@@ -3427,16 +3483,16 @@ manifest of that kind in Git is drift, not active config — flag it,
 don't reconcile it as-is.</p>
 </blockquote>
 <h3 id="checking-peer-status">Checking peer status<a class="headerlink" href="#checking-peer-status" title="Permanent link">&para;</a></h3>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="c1"># BGP peer state — Established is healthy; anything else is down</span>
-</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>-it<span class="w"> </span>ds/cilium<span class="w"> </span>--<span class="w"> </span>cilium<span class="w"> </span>bgp<span class="w"> </span>peers
-</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>
-</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="c1"># Routes actually being advertised right now</span>
-</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>-it<span class="w"> </span>ds/cilium<span class="w"> </span>--<span class="w"> </span>cilium<span class="w"> </span>bgp<span class="w"> </span>routes<span class="w"> </span>advertised<span class="w"> </span>ipv4<span class="w"> </span>unicast
-</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>
-</span><span id="__span-6-7"><a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="c1"># The CRs themselves — check .status for peering/advertisement conditions</span>
-</span><span id="__span-6-8"><a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a>kubectl<span class="w"> </span>get<span class="w"> </span>ciliumbgpclusterconfig<span class="w"> </span>-o<span class="w"> </span>yaml
-</span><span id="__span-6-9"><a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a>kubectl<span class="w"> </span>get<span class="w"> </span>ciliumbgppeerconfig<span class="w"> </span>-o<span class="w"> </span>yaml
-</span><span id="__span-6-10"><a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a>kubectl<span class="w"> </span>get<span class="w"> </span>ciliumbgpadvertisement<span class="w"> </span>-o<span class="w"> </span>yaml
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="c1"># BGP peer state — Established is healthy; anything else is down</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>-it<span class="w"> </span>ds/cilium<span class="w"> </span>--<span class="w"> </span>cilium<span class="w"> </span>bgp<span class="w"> </span>peers
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>
+</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="c1"># Routes actually being advertised right now</span>
+</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>-it<span class="w"> </span>ds/cilium<span class="w"> </span>--<span class="w"> </span>cilium<span class="w"> </span>bgp<span class="w"> </span>routes<span class="w"> </span>advertised<span class="w"> </span>ipv4<span class="w"> </span>unicast
+</span><span id="__span-8-6"><a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a>
+</span><span id="__span-8-7"><a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a><span class="c1"># The CRs themselves — check .status for peering/advertisement conditions</span>
+</span><span id="__span-8-8"><a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a>kubectl<span class="w"> </span>get<span class="w"> </span>ciliumbgpclusterconfig<span class="w"> </span>-o<span class="w"> </span>yaml
+</span><span id="__span-8-9"><a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a>kubectl<span class="w"> </span>get<span class="w"> </span>ciliumbgppeerconfig<span class="w"> </span>-o<span class="w"> </span>yaml
+</span><span id="__span-8-10"><a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a>kubectl<span class="w"> </span>get<span class="w"> </span>ciliumbgpadvertisement<span class="w"> </span>-o<span class="w"> </span>yaml
 </span></code></pre></div>
 <p>Peer identity in this cluster: the router is referred to as
 <code>&lt;router-hostname&gt;</code> (<code>brain</code>) at <code>&lt;router-ip&gt;</code> (LAN gateway address),
@@ -3445,11 +3501,11 @@ actual ASNs and IP as network-topology detail owned by
 <code>lovenet-network-configuration</code> / the network operator persona, not
 this repo's public docs.</p>
 <h3 id="loadbalancer-ip-pool">LoadBalancer IP pool<a class="headerlink" href="#loadbalancer-ip-pool" title="Permanent link">&para;</a></h3>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="c1"># Pool definition + allocation stats</span>
-</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>ciliumloadbalancerippool<span class="w"> </span>-o<span class="w"> </span>yaml
-</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>
-</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="c1"># Which Service holds which LB IP</span>
-</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>kubectl<span class="w"> </span>get<span class="w"> </span>svc<span class="w"> </span>-A<span class="w"> </span>-o<span class="w"> </span>wide<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>LoadBalancer
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="c1"># Pool definition + allocation stats</span>
+</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>ciliumloadbalancerippool<span class="w"> </span>-o<span class="w"> </span>yaml
+</span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>
+</span><span id="__span-9-4"><a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="c1"># Which Service holds which LB IP</span>
+</span><span id="__span-9-5"><a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a>kubectl<span class="w"> </span>get<span class="w"> </span>svc<span class="w"> </span>-A<span class="w"> </span>-o<span class="w"> </span>wide<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>LoadBalancer
 </span></code></pre></div>
 <p>Pool is defined at <code>kubernetes/apps/kube-system/cilium/config/pool.yaml</code>
 as a single CIDR block. If a new <code>LoadBalancer</code> Service comes up
@@ -3502,23 +3558,23 @@ aggregated every 30s, so a burst is one line per flow key. Each line is JSON
 with the flow under <code>flow</code>: source and destination namespace, pod, labels,
 identity and IP, destination port, <code>traffic_direction</code>, <code>drop_reason_desc</code> and
 <code>node_name</code>.</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a># Every policy drop in a namespace, parsed (either side)
-</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>{app="cilium-agent"} |= "flow_count" | json msg="message" | line_format `{{.msg}}`
-</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>  | json | __error__=""
-</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>  | flow_source_namespace="&lt;ns&gt;" or flow_destination_namespace="&lt;ns&gt;"
-</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a>
-</span><span id="__span-8-6"><a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a># Who was denied talking to what: counts by pair and port, last 1h
-</span><span id="__span-8-7"><a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a>sum by (src, dst, port, dir) (
-</span><span id="__span-8-8"><a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a>  count_over_time(
-</span><span id="__span-8-9"><a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a>    {app="cilium-agent"} |= "flow_count" | json msg="message" | line_format `{{.msg}}`
-</span><span id="__span-8-10"><a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a>    | json | __error__=""
-</span><span id="__span-8-11"><a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a>    | label_format src=`{{.flow_source_namespace}}/{{.flow_source_pod_name}}`,
-</span><span id="__span-8-12"><a id="__codelineno-8-12" name="__codelineno-8-12" href="#__codelineno-8-12"></a>        dst=`{{.flow_destination_namespace}}/{{.flow_destination_pod_name}}`,
-</span><span id="__span-8-13"><a id="__codelineno-8-13" name="__codelineno-8-13" href="#__codelineno-8-13"></a>        port=`{{.flow_l4_TCP_destination_port}}{{.flow_l4_UDP_destination_port}}`,
-</span><span id="__span-8-14"><a id="__codelineno-8-14" name="__codelineno-8-14" href="#__codelineno-8-14"></a>        dir=`{{.flow_traffic_direction}}`
-</span><span id="__span-8-15"><a id="__codelineno-8-15" name="__codelineno-8-15" href="#__codelineno-8-15"></a>    [1h]
-</span><span id="__span-8-16"><a id="__codelineno-8-16" name="__codelineno-8-16" href="#__codelineno-8-16"></a>  )
-</span><span id="__span-8-17"><a id="__codelineno-8-17" name="__codelineno-8-17" href="#__codelineno-8-17"></a>)
+<div class="language-text highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a># Every policy drop in a namespace, parsed (either side)
+</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>{app="cilium-agent"} |= "flow_count" | json msg="message" | line_format `{{.msg}}`
+</span><span id="__span-10-3"><a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a>  | json | __error__=""
+</span><span id="__span-10-4"><a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a>  | flow_source_namespace="&lt;ns&gt;" or flow_destination_namespace="&lt;ns&gt;"
+</span><span id="__span-10-5"><a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a>
+</span><span id="__span-10-6"><a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a># Who was denied talking to what: counts by pair and port, last 1h
+</span><span id="__span-10-7"><a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a>sum by (src, dst, port, dir) (
+</span><span id="__span-10-8"><a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a>  count_over_time(
+</span><span id="__span-10-9"><a id="__codelineno-10-9" name="__codelineno-10-9" href="#__codelineno-10-9"></a>    {app="cilium-agent"} |= "flow_count" | json msg="message" | line_format `{{.msg}}`
+</span><span id="__span-10-10"><a id="__codelineno-10-10" name="__codelineno-10-10" href="#__codelineno-10-10"></a>    | json | __error__=""
+</span><span id="__span-10-11"><a id="__codelineno-10-11" name="__codelineno-10-11" href="#__codelineno-10-11"></a>    | label_format src=`{{.flow_source_namespace}}/{{.flow_source_pod_name}}`,
+</span><span id="__span-10-12"><a id="__codelineno-10-12" name="__codelineno-10-12" href="#__codelineno-10-12"></a>        dst=`{{.flow_destination_namespace}}/{{.flow_destination_pod_name}}`,
+</span><span id="__span-10-13"><a id="__codelineno-10-13" name="__codelineno-10-13" href="#__codelineno-10-13"></a>        port=`{{.flow_l4_TCP_destination_port}}{{.flow_l4_UDP_destination_port}}`,
+</span><span id="__span-10-14"><a id="__codelineno-10-14" name="__codelineno-10-14" href="#__codelineno-10-14"></a>        dir=`{{.flow_traffic_direction}}`
+</span><span id="__span-10-15"><a id="__codelineno-10-15" name="__codelineno-10-15" href="#__codelineno-10-15"></a>    [1h]
+</span><span id="__span-10-16"><a id="__codelineno-10-16" name="__codelineno-10-16" href="#__codelineno-10-16"></a>  )
+</span><span id="__span-10-17"><a id="__codelineno-10-17" name="__codelineno-10-17" href="#__codelineno-10-17"></a>)
 </span></code></pre></div>
 <p>Notes:</p>
 <ul>
@@ -3538,18 +3594,18 @@ identity and IP, destination port, <code>traffic_direction</code>, <code>drop_re
   DaemonSet (the datapath persists across the restart).</li>
 </ul>
 <h3 id="useful-ad-hoc-queries">Useful ad-hoc queries<a class="headerlink" href="#useful-ad-hoc-queries" title="Permanent link">&para;</a></h3>
-<div class="language-promql highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="c1"># Drop rate by namespace pair, last 5m</span>
-</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="k">sum</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">source_namespace</span><span class="p">,</span><span class="w"> </span><span class="nv">destination_namespace</span><span class="o">)</span><span class="w"> </span><span class="o">(</span>
-</span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">  </span><span class="kr">rate</span><span class="o">(</span><span class="nv">hubble_drop_total</span><span class="p">{</span><span class="nl">reason</span><span class="o">=</span><span class="p">"</span><span class="s">POLICY_DENIED</span><span class="p">",</span><span class="w"> </span><span class="nl">protocol</span><span class="o">!=</span><span class="p">"</span><span class="s">ICMPv4</span><span class="p">"}[</span><span class="s">5m</span><span class="p">]</span><span class="o">)</span>
-</span><span id="__span-9-4"><a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="o">)</span>
-</span><span id="__span-9-5"><a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a>
-</span><span id="__span-9-6"><a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="c1"># DNS query volume by pod (novel-destination / egress-anomaly base signal —</span>
-</span><span id="__span-9-7"><a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="c1"># see egress_restriction_design.md for how this feeds detection alerting)</span>
-</span><span id="__span-9-8"><a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a><span class="k">sum</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">source_namespace</span><span class="p">,</span><span class="w"> </span><span class="nv">source_pod</span><span class="o">)</span><span class="w"> </span><span class="o">(</span><span class="kr">rate</span><span class="o">(</span><span class="nv">hubble_dns_queries_total</span><span class="p">[</span><span class="s">5m</span><span class="p">]</span><span class="o">))</span>
-</span><span id="__span-9-9"><a id="__codelineno-9-9" name="__codelineno-9-9" href="#__codelineno-9-9"></a>
-</span><span id="__span-9-10"><a id="__codelineno-9-10" name="__codelineno-9-10" href="#__codelineno-9-10"></a><span class="c1"># BGP session flap detection (if exported — verify metric name against</span>
-</span><span id="__span-9-11"><a id="__codelineno-9-11" name="__codelineno-9-11" href="#__codelineno-9-11"></a><span class="c1"># the live cilium-agent /metrics before wiring an alert on it)</span>
-</span><span id="__span-9-12"><a id="__codelineno-9-12" name="__codelineno-9-12" href="#__codelineno-9-12"></a><span class="nv">cilium_bgp_session_state</span>
+<div class="language-promql highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="c1"># Drop rate by namespace pair, last 5m</span>
+</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="k">sum</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">source_namespace</span><span class="p">,</span><span class="w"> </span><span class="nv">destination_namespace</span><span class="o">)</span><span class="w"> </span><span class="o">(</span>
+</span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="w">  </span><span class="kr">rate</span><span class="o">(</span><span class="nv">hubble_drop_total</span><span class="p">{</span><span class="nl">reason</span><span class="o">=</span><span class="p">"</span><span class="s">POLICY_DENIED</span><span class="p">",</span><span class="w"> </span><span class="nl">protocol</span><span class="o">!=</span><span class="p">"</span><span class="s">ICMPv4</span><span class="p">"}[</span><span class="s">5m</span><span class="p">]</span><span class="o">)</span>
+</span><span id="__span-11-4"><a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="o">)</span>
+</span><span id="__span-11-5"><a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a>
+</span><span id="__span-11-6"><a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a><span class="c1"># DNS query volume by pod (novel-destination / egress-anomaly base signal —</span>
+</span><span id="__span-11-7"><a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a><span class="c1"># see egress_restriction_design.md for how this feeds detection alerting)</span>
+</span><span id="__span-11-8"><a id="__codelineno-11-8" name="__codelineno-11-8" href="#__codelineno-11-8"></a><span class="k">sum</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">source_namespace</span><span class="p">,</span><span class="w"> </span><span class="nv">source_pod</span><span class="o">)</span><span class="w"> </span><span class="o">(</span><span class="kr">rate</span><span class="o">(</span><span class="nv">hubble_dns_queries_total</span><span class="p">[</span><span class="s">5m</span><span class="p">]</span><span class="o">))</span>
+</span><span id="__span-11-9"><a id="__codelineno-11-9" name="__codelineno-11-9" href="#__codelineno-11-9"></a>
+</span><span id="__span-11-10"><a id="__codelineno-11-10" name="__codelineno-11-10" href="#__codelineno-11-10"></a><span class="c1"># BGP session flap detection (if exported — verify metric name against</span>
+</span><span id="__span-11-11"><a id="__codelineno-11-11" name="__codelineno-11-11" href="#__codelineno-11-11"></a><span class="c1"># the live cilium-agent /metrics before wiring an alert on it)</span>
+</span><span id="__span-11-12"><a id="__codelineno-11-12" name="__codelineno-11-12" href="#__codelineno-11-12"></a><span class="nv">cilium_bgp_session_state</span>
 </span></code></pre></div>
 <h2 id="common-triage-flows">Common triage flows<a class="headerlink" href="#common-triage-flows" title="Permanent link">&para;</a></h2>
 <table>

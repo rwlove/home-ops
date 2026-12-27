@@ -136,6 +136,61 @@ hubble:
           regex: hubble_dns_responses_total|hubble_dns_response_types_total|hubble_port_distribution_total
           sourceLabels: ["__name__"]
 
+  # Policy-drop flow export. The `drop` metric above says THAT a pod was
+  # denied; this says WHO talked to WHAT (peer IP, port, direction), which the
+  # CiliumPolicyDrops* alerts cannot show and which is rarely catchable live
+  # with `hubble observe`. Static export bound to the agent lifecycle; written
+  # to the agent's stdout so the Vector agent already ships it to Loki
+  # (app="cilium-agent"). Only DROPPED flows with a policy reason are exported.
+  # Flows that differ only in source port or time are aggregated every 30s, so
+  # a burst becomes one line per flow key. LogQL: docs/src/cilium_operations.md
+  # ("Who was dropped talking to what").
+  export:
+    static:
+      enabled: true
+      filePath: stdout
+      allowList:
+        - '{"verdict":["DROPPED"],"drop_reason_desc":["POLICY_DENIED","POLICY_DENY"]}'
+      fieldMask:
+        - time
+        - source.namespace
+        - source.pod_name
+        - source.labels
+        - source.identity
+        - destination.namespace
+        - destination.pod_name
+        - destination.labels
+        - destination.identity
+        - IP.source
+        - IP.destination
+        - l4.TCP.destination_port
+        - l4.UDP.destination_port
+        - l4.ICMPv4.type
+        - traffic_direction
+        - verdict
+        - drop_reason_desc
+        - node_name
+      # time is masked in but not aggregated on, or every flow would be unique.
+      fieldAggregate:
+        - source.namespace
+        - source.pod_name
+        - source.labels
+        - source.identity
+        - destination.namespace
+        - destination.pod_name
+        - destination.labels
+        - destination.identity
+        - IP.source
+        - IP.destination
+        - l4.TCP.destination_port
+        - l4.UDP.destination_port
+        - l4.ICMPv4.type
+        - traffic_direction
+        - verdict
+        - drop_reason_desc
+        - node_name
+      aggregationInterval: 30s
+
   relay:
     enabled: true
     rollOutPods: true

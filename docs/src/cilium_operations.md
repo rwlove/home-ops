@@ -307,6 +307,46 @@ the `destination_namespace` in the alert, then follow the
 [CNP troubleshooting](#ciliumnetworkpolicy-troubleshooting) flow
 above starting from step 2 (tail Hubble scoped to that namespace).
 
+### Who was dropped talking to what (flow export)
+
+The drop metrics say that a pod is being denied, not by whom. Hubble static
+flow export (`hubble.export.static` in the Cilium `values.yaml`) writes every
+policy-denied flow (`verdict=DROPPED`, reason `POLICY_DENIED` or `POLICY_DENY`)
+to the cilium-agent's stdout, where Vector ships it to Loki as
+`app="cilium-agent"`. Flows differing only in source port or time are
+aggregated every 30s, so a burst is one line per flow key. Each line is JSON
+with the flow under `flow`: source and destination namespace, pod, labels,
+identity and IP, destination port, `traffic_direction`, `drop_reason_desc` and
+`node_name`.
+
+```logql
+# Every policy drop in a namespace, parsed (either side)
+{app="cilium-agent"} |= "drop_reason_desc" | json
+  | flow_source_namespace="<ns>" or flow_destination_namespace="<ns>"
+
+# Who was denied talking to what: counts by pair and port, last 1h
+sum by (src, dst, port, dir) (
+  count_over_time(
+    {app="cilium-agent"} |= "drop_reason_desc" | json
+    | label_format src=`{{.flow_source_namespace}}/{{.flow_source_pod_name}}`,
+        dst=`{{.flow_destination_namespace}}/{{.flow_destination_pod_name}}`,
+        port=`{{.flow_l4_TCP_destination_port}}{{.flow_l4_UDP_destination_port}}`,
+        dir=`{{.flow_traffic_direction}}`
+    [1h]
+  )
+)
+```
+
+Notes:
+
+- A peer outside the cluster has no pod name; read `flow_IP_destination`.
+- Rolling-restart ICMP noise appears here too; add
+  `| flow_l4_ICMPv4_type=""` to drop it.
+- The agent's own log lines share the stream; `|= "drop_reason_desc"` keeps
+  only exported flows.
+- Changing the export settings rewrites `cilium-config` and rolls the agent
+  DaemonSet (the datapath persists across the restart).
+
 ### Useful ad-hoc queries
 
 ```promql

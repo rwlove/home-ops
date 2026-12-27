@@ -1,0 +1,49 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Label Sync
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: ["main"]
+    paths:
+      - .github/labels.yaml
+      - .github/workflows/label-sync.yaml
+  push:
+    branches: ["main"]
+    paths:
+      - .github/labels.yaml
+      - .github/workflows/label-sync.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  label-sync:
+    name: Label Sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/labels.yaml
+
+      # Pull requests only preview the diff; pushes to main apply it.
+      # skip-delete keeps labels that are missing from labels.yaml.
+      - name: Sync Labels
+        uses: crazy-max/ghaction-github-labeler@092cfbf23c7572d3b5d55be3d667ede3df412e52 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          files: .github/labels.yaml
+          skip-delete: true
+          dry-run: ${{ github.event_name == 'pull_request' }}

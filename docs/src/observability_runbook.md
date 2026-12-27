@@ -256,6 +256,12 @@ other routes sit above the `pushover` fallthrough:
   the agent's text unchanged). The same rule is in the observability-operator
   system prompt. Runbook:
   [Pending pod blocked on an extended resource](failure_mode_runbooks.md#pending-pod-blocked-on-an-extended-resource-device-plugin-not-advertising).
+  A fourth send-gate covers **OOM limit bumps**: for an OOM or memory alert
+  the bridge pre-gathers the numbers that show a bigger limit would not help
+  (process RSS far below the limit while page cache fills the cgroup, a
+  steady working-set climb that each kill resets, an image change in the last
+  7 days). Any reply that still advises raising the memory limit is prefixed
+  `LIMIT BUMP UNLIKELY TO FIX` with those findings (fail-open).
 - **`email`** — a small, explicit set of `alertname`s (a `=~` regex:
   the Windmill watchdog warnings, `NodeXfsShutdown`,
   `CPUThrottlingHigh`, `LokiRequestLatency`, and `ContainerMemoryNearLimit`)

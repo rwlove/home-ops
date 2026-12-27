@@ -16,7 +16,7 @@ _Production-grade Kubernetes for a household._
 
 <br/>
 
-![apps](https://img.shields.io/badge/apps-230-blue?style=for-the-badge)
+![apps](https://img.shields.io/badge/apps-231-blue?style=for-the-badge)
 ![helmreleases](https://img.shields.io/badge/HelmReleases-218-326CE5?style=for-the-badge&logo=helm&logoColor=white)
 ![nodes](https://img.shields.io/badge/k8s_nodes-11-326CE5?style=for-the-badge&logo=kubernetes&logoColor=white)
 ![cnpg](https://img.shields.io/badge/Postgres_clusters-28-336791?style=for-the-badge&logo=postgresql&logoColor=white)

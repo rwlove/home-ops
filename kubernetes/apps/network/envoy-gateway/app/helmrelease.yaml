@@ -17,6 +17,13 @@ spec:
     config:
       envoyGateway:
         extensionApis:
+          # Backend: lets an HTTPRoute point at an endpoint that is not a
+          # Kubernetes Service (an FQDN or IP). Used by network/external-apps
+          # for off-cluster appliance UIs. Side effect to know about: with
+          # this on, ANY HTTPRoute may target an arbitrary endpoint (any FQDN
+          # or IP the proxy can reach). Accepted because only Flux writes
+          # routes (no user-writable HTTPRoute namespaces).
+          enableBackend: true
           enableEnvoyPatchPolicy: true
           # Lua is disabled by default and is gated behind this flag as of
           # Envoy Gateway 1.9.0. Required by the *-inject-theme-park
@@ -29,6 +36,18 @@ spec:
               type: GatewayNamespace
           type: Kubernetes
     deployment:
+      # The controller reads its ConfigMap (extensionApis.*) only at startup,
+      # and the chart carries no checksum annotation, so a values change alone
+      # leaves the old pod running with the old config. Reloader restarts it
+      # on a ConfigMap change from now on...
+      annotations:
+        reloader.stakater.com/auto: "true"
+      pod:
+        annotations:
+          # ...but Helm applies the ConfigMap before the Deployment gains the
+          # annotation above, so this one change needs a pod-template change
+          # to restart the controller with enableBackend. Harmless to keep.
+          home-ops.io/extension-apis: "backend"
       priorityClassName: system-cluster-critical
       envoyGateway:
         resources:

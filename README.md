@@ -66,7 +66,7 @@ Storage tiers are picked deliberately per workload — see [`storage-class.instr
 |------------------|-------------------------------------|-------------------------------------------------------|
 | **OS**           | CentOS Stream 10 (+ Ubuntu 24.04 on Spark) | Node operating system                          |
 | **Runtime**      | cri-o + crun (containerd on Spark)  | CRI + OCI runtime; Spark is the lone containerd node  |
-| **Kubernetes**   | v1.36.8                             | Control-plane and node version                        |
+| **Kubernetes**   | v1.37.4                             | Control-plane and node version                        |
 | **GPU**          | NVIDIA GPU Operator + Container Toolkit | P40 on worker7 (Pascal, 24 GB); GB10 on Spark (Grace-Blackwell, 128 GB unified) |
 | **GitOps**       | Flux2                               | Declarative cluster reconciliation                    |
 | **Automation**   | Renovate + GitHub Actions           | Dependency PRs, link checks, self-hosted runners     |

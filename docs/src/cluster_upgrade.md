@@ -3,17 +3,21 @@
 > **This is a retrospective.** Successive upgrades (1.34 → 1.34.7 patch
 > and 1.34 → 1.35 on 2026-05-02/03, then **1.35.4 → 1.36.4 on
 > 2026-08-22**, then 1.36.4 → 1.36.7 on 2026-12-08/09, then 1.36.7 → 1.36.8
-> on 2026-12-17) were all executed against the Phase 3 procedure below; the
-> cluster is now on **v1.36.8**
-> across all 11 nodes. Node names below are as they were at the time of
-> each run: on 2026-12-08/09 the beast VM worker7 became **worker4** and
-> worker8 (the P40 node) became **worker7**, and every node except spark
-> moved to CentOS Stream 10. The **next**
-> minor (1.37) is on HOLD — gated on Cilium 1.21.0 GA (~2027-02), since
-> Cilium 1.20.x never tests against k8s 1.37. Phase 3 (per-node
-> procedure) is the reusable part — apply it verbatim for future minor
-> bumps. The "Phase 0 preflight" checklist and "Failure modes" table are
-> the load-bearing references.
+> on 2026-12-17) were all executed against the Phase 3 procedure below.
+> **1.36.8 → 1.37.4 and etcd 3.6.8 → 3.7.5 ran on 2026-12-27** as one
+> unattended run of the ansible repo's `scripts/k8supgrade-chain.sh`
+> (`docs/cs10-program.md` there), which now drives every upgrade: the
+> windows, gates, Longhorn rebuild hold, Cilium/BGP check, package
+> convergence and the etcd stage. The cluster is now on **v1.37.4** with
+> **etcd 3.7.5** across all 11 nodes. Cilium 1.20.x is untested against
+> 1.37 upstream; it ran it before the Cilium 1.21.0 GA (peer clusters had
+> run 1.20.6 on 1.37/1.38 for weeks), with the per-node datapath gate as
+> the proof. Node names below are as they were at the time of each run:
+> on 2026-12-08/09 the beast VM worker7 became **worker4** and worker8 (the
+> P40 node) became **worker7**, and every node except spark moved to
+> CentOS Stream 10. Phase 3 (per-node procedure) is the reasoning behind
+> the runner's steps; the "Phase 0 preflight" checklist and "Failure modes"
+> table are the load-bearing references.
 
 This runbook covers an in-place rolling upgrade of the cluster, planned
 in May 2026 to bring all nodes to a single k8s 1.34 patch + cri-o 1.34,

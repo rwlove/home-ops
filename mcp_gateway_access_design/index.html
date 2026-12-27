@@ -2168,6 +2168,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#reading-denies-after-stage-4" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reading denies (after stage 4)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#known-gaps" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3202,6 +3213,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#reading-denies-after-stage-4" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reading denies (after stage 4)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#known-gaps" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3498,8 +3520,10 @@ CNP egress to <code>mcp-system:8080</code> was removed.</p>
 <p><strong>Limit:</strong> a virtual server filters <code>tools/list</code> only. The broker does not
 check it on <code>tools/call</code> (upstream <code>docs/design/security-architecture.md</code>), so
 a client that already knows a tool name outside its set can still call it.
-Per-tool call enforcement is stage 3, in dry-run since 2026-12-14 (see
-<a href="#call-time-authorization-stage-3">Call-time authorization</a>). Open WebUI
+Per-tool call enforcement is stage 3, shipped in dry-run 2026-12-14 and
+enforced since stage 4 on 2026-12-27 (see
+<a href="#call-time-authorization-stage-3">Call-time authorization</a>), so a call
+outside the set now gets 403. Open WebUI
 admins can also read the route's bearer token from the tool-server config,
 so treat the token as reaching every tool, writes included. The broker
 also falls back to the full catalog for a virtual server it doesn't know. The
@@ -3523,6 +3547,11 @@ gets a 403 on every consumer route. That's one enforced policy with one exact
 rule, next to the dry-run ones. mcp-conformance Check F proves the 403 on
 every route, every run. See
 <a href="#enforced-deny-ahead-of-stage-4">Enforced deny ahead of stage 4</a>.</p>
+<p><strong>2026-12-27: stage 4, call-time authorization enforced.</strong> The stage 3
+policies lost their <code>istio.io/dry-run</code> annotation after a 7-day soak with no
+real call denied. A <code>tools/call</code> outside the consumer's virtual server now
+gets 403 <code>RBAC: access denied</code>. Two alerts watch it. See
+<a href="#stage-4-what-flips">Stage 4: what flips</a>.</p>
 </blockquote>
 <p>Owner: home-ops
 Last updated: 2026-12-20</p>
@@ -3847,8 +3876,9 @@ route.</p>
 <h2 id="call-time-authorization-stage-3">Call-time authorization (stage 3)<a class="headerlink" href="#call-time-authorization-stage-3" title="Permanent link">&para;</a></h2>
 <p><strong>Why.</strong> A virtual server filters <code>tools/list</code> only. Any admitted token can
 still <code>tools/call</code> a tool outside its set if it knows the name. Stage 3 closes
-that gap on the call path. It ships in <strong>dry-run</strong>: Envoy records what it
-would deny and denies nothing. Stage 4 turns enforcement on after a clean soak.</p>
+that gap on the call path. It shipped in <strong>dry-run</strong> (Envoy recorded what it
+would deny and denied nothing) and stage 4 turned enforcement on after a clean
+soak, on 2026-12-27.</p>
 <p><strong>What.</strong> <code>kubernetes/apps/mcp-system/mcp-gateway/app/authorizationpolicy-tool-authz.yaml</code>
 holds Istio <code>AuthorizationPolicy</code> objects (<code>action: DENY</code>) that target the
 <code>mcp-gateway</code> Istio Gateway. <code>tools/gen-mcp-tool-authz.py</code> generates the file
@@ -3946,8 +3976,8 @@ are not matched.</p>
    unprefixed registration. More than one unprefixed registration, a
    duplicate prefix, a wildcard in a tool name or a tool nobody owns is an
    error.</li>
-<li>Writes the policies, prefix-stripped, with the <code>istio.io/dry-run</code>
-   annotation while <code>DRY_RUN = True</code>.</li>
+<li>Writes the policies, prefix-stripped. With <code>DRY_RUN = True</code> they carry
+   the <code>istio.io/dry-run</code> annotation; stage 4 set <code>DRY_RUN = False</code>.</li>
 </ol>
 <p><code>--check</code> fails when the committed file differs from a fresh render. The
 pre-commit hook <code>mcp-tool-authz</code> and the <code>Lint</code> workflow run it, so a
@@ -4001,10 +4031,15 @@ its deliberate shadow denies.</p>
 <p>Daily, in Grafana Explore (Tempo, last 24 hours, table view):</p>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>{ resource.service.name = "mcp-gateway-istio.mcp-system"
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>  &amp;&amp; span."istio.authorization.dry_run.deny_policy.result" = "denied"
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>  &amp;&amp; span.user_agent != "mcp-conformance-probe" }
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>| select(span."mcp.consumer", span."mcp.server", span."mcp.tool",
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>         span."istio.authorization.dry_run.deny_policy.name")
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>  &amp;&amp; span.user_agent != "mcp-conformance-probe"
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>  &amp;&amp; span."mcp.tool" !~ "get_v1_projects|get_flux_instance|get_timestamp" }
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>| select(span."mcp.consumer", span."mcp.server", span."mcp.tool",
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>         span."istio.authorization.dry_run.deny_policy.name")
 </span></code></pre></div>
+<p>The <code>mcp.tool</code> filter drops the Check E controls (<code>canary-tools.yaml</code>
+<code>authz_negative_controls</code>). Most of them do not carry the probe's user agent:
+the router re-sends them as <code>mcp-router</code> or with none, so the user-agent
+filter alone leaves them in (found in the 2026-12-27 review).</p>
 <p>Tempo's metrics-generator is off, so group the rows by hand (or with
 <code>grafana_search_tempo_traces</code>). The aggregate counter is in Prometheus:</p>
 <div class="language-promql highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="k">sum</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">pod</span><span class="o">)</span><span class="w"> </span><span class="o">(</span><span class="kr">increase</span><span class="o">(</span><span class="nv">envoy_http_rbac</span><span class="p">{</span><span class="nl">namespace</span><span class="o">=</span><span class="p">"</span><span class="s">mcp-system</span><span class="p">",</span><span class="w"> </span><span class="nl">job</span><span class="o">=</span><span class="p">"</span><span class="s">mcp-system/mcp-gateway-istio</span><span class="p">",</span><span class="w"> </span><span class="nl">authz_dry_run_result</span><span class="o">=</span><span class="p">"</span><span class="s">denied</span><span class="p">"}[</span><span class="s">24h</span><span class="p">]</span><span class="o">))</span>
@@ -4029,13 +4064,32 @@ series above zero proves the policy is attached at all.</p>
 <li><strong><code>prompts/get</code> or <code>resources/read</code> on a server outside the set.</strong> Allowed
   by no virtual server today; decide whether that consumer needs the server.</li>
 </ul>
-<p><strong>Proposed alerts (not added).</strong> In <code>mcp-system/observability</code>:
-<code>MCPGatewayAuthzPolicyDetached</code> when the <code>envoy_http_rbac</code> rate (both
-<code>authz_dry_run_result</code> values, one <code>job</code>) is 0 for 30 minutes while ext_proc
-traffic is above 0, and <code>MCPGatewayAuthzShadowDenies</code> when the <code>denied</code>
-series grows by more than 18 an hour (1.5 times the probe's share) for
-2 hours. After stage 4 the second one moves to the enforced <code>rbac.denied</code>
-counter.</p>
+<h3 id="reading-denies-after-stage-4">Reading denies (after stage 4)<a class="headerlink" href="#reading-denies-after-stage-4" title="Permanent link">&para;</a></h3>
+<p>Enforced denies count in the same metric with <code>authz_enforce_result</code>:</p>
+<div class="language-promql highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="k">sum</span><span class="o">(</span><span class="kr">increase</span><span class="o">(</span><span class="nv">envoy_http_rbac</span><span class="p">{</span><span class="nl">namespace</span><span class="o">=</span><span class="p">"</span><span class="s">mcp-system</span><span class="p">",</span><span class="w"> </span><span class="nl">job</span><span class="o">=</span><span class="p">"</span><span class="s">mcp-system/mcp-gateway-istio</span><span class="p">",</span><span class="w"> </span><span class="nl">authz_enforce_result</span><span class="o">=</span><span class="p">"</span><span class="s">denied</span><span class="p">"}[</span><span class="s">1h</span><span class="p">]</span><span class="o">))</span>
+</span></code></pre></div>
+<p>The conformance probe accounts for about 24 an hour: Check E's 3 controls
+plus Check F's 3 enforced-deny calls, every 15 minutes. Anything above that is
+a real refused call. Find it in Tempo as a 403 on the gateway span, with the
+same control-tool and <code>esphome_set_secret</code> exclusions:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>{ resource.service.name = "mcp-gateway-istio.mcp-system"
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>  &amp;&amp; span.http.status_code = "403"
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>  &amp;&amp; span."mcp.tool" !~ "get_v1_projects|get_flux_instance|get_timestamp|set_secret" }
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>| select(span."mcp.consumer", span."mcp.server", span."mcp.tool")
+</span></code></pre></div>
+<p>Read a row as in the soak list above: a missing virtual-server entry is
+fixed by adding the tool and regenerating.</p>
+<p><strong>Alerts</strong> (<code>mcp-system/observability/app/prometheusrule.yaml</code>, added with
+stage 4):</p>
+<ul>
+<li><code>MCPGatewayAuthzPolicyDetached</code> (critical): a gateway pod has ext_proc
+  traffic but no RBAC decisions for 30 minutes, held 15 minutes. The policy
+  is not attached there, so nothing is refused.</li>
+<li><code>MCPGatewayAuthzDenies</code> (warning): more than 36 enforced denies an hour
+  (1.5 times the probe's share) for 2 hours. The stage-3 proposal (more than
+  18 an hour of shadow denies) is replaced: the probe alone was already at
+  about 24 an hour.</li>
+</ul>
 <h3 id="known-gaps">Known gaps<a class="headerlink" href="#known-gaps" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Header trust.</strong> <code>x-mcp-consumer</code> is trusted because only the edge Envoy
@@ -4219,6 +4273,12 @@ the policy. It's an xDS push with no restart.</p>
    Check E's controls then expect a 403.</li>
 <li>Merge. Rollback is a revert of that PR, which puts the annotation back.</li>
 </ol>
+<p><em>Status: done 2026-12-27.</em> The soak review that morning found all three gates
+held: 4,433 shadow denies over 7 days, every one a conformance control or a
+Check F twin, none from a real kagent, laptop or Open WebUI call (each denied
+span read in Tempo); Check E as expected on every run that reported it; the
+filter order unchanged on both gateway pods. The flip shipped with the two
+alerts in <a href="#reading-denies-after-stage-4">Reading denies</a>.</p>
 <p>Risks at the flip: a consumer route that stops setting <code>X-Mcp-Consumer</code>
 locks that consumer out of every upstream call (the generator refuses such a
 route, but a hand edit to the live object would not be caught); an
@@ -4412,12 +4472,12 @@ the deployment shape is the hazard.</p>
 <p>The MCP Router extracts the tool name from the JSON-RPC body and sets
 <code>x-mcp-toolname</code> <strong>itself</strong> (the client cannot forge it). Authorino
 evaluates a predicate against the caller's token claims:</p>
-<div class="language-yaml highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nt">authorization</span><span class="p">:</span>
-</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span><span class="nt">tool-access-check</span><span class="p">:</span>
-</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">    </span><span class="nt">patternMatching</span><span class="p">:</span>
-</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">      </span><span class="nt">patterns</span><span class="p">:</span>
-</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">predicate</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">|</span>
-</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="w">            </span><span class="no">request.headers['x-mcp-toolname'] in (… caller's allowed tools …)</span>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nt">authorization</span><span class="p">:</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span><span class="nt">tool-access-check</span><span class="p">:</span>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">    </span><span class="nt">patternMatching</span><span class="p">:</span>
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">      </span><span class="nt">patterns</span><span class="p">:</span>
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">predicate</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">|</span>
+</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="w">            </span><span class="no">request.headers['x-mcp-toolname'] in (… caller's allowed tools …)</span>
 </span></code></pre></div>
 <p><code>tools/list</code> filtering is enforced by the same decision via an ES256-signed
 "wristband" (<code>x-authorised-tools</code>) that Authorino issues and the broker
@@ -4453,19 +4513,19 @@ call.</p>
 in an IdP role model. Authelia asserts <em>which</em> client via <code>azp</code>; Authorino
 decides <em>which tools</em>. This avoids standing up Keycloak-style client/role
 mapping for a handful of homelab consumers:</p>
-<div class="language-yaml highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1"># Illustrative — targetRef MUST be the dedicated gateway, never mcp/mcps.</span>
-</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="nt">authorization</span><span class="p">:</span>
-</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">  </span><span class="nt">tool-acl</span><span class="p">:</span>
-</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">    </span><span class="nt">opa</span><span class="p">:</span>
-</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">      </span><span class="nt">rego</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">|</span>
-</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="w">        </span><span class="no">client := input.auth.identity.azp</span>
-</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="w">        </span><span class="no">tool   := input.context.request.http.headers["x-mcp-toolname"]</span>
-</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="w">        </span><span class="no">allow  { startswith(tool, acl[client][_]) }</span>
-</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="w">        </span><span class="no">acl := {</span>
-</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="w">          </span><span class="no">"mcp-openwebui":     ["ha_get_", "music_assistant_", "paperless_get_", "memory_search"],</span>
-</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="w">          </span><span class="no">"mcp-claude-laptop": [""],   # unrestricted; the operator drives it</span>
-</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a><span class="w">          </span><span class="no">"mcp-external":      ["time_", "search_searxng_"],</span>
-</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a><span class="w">        </span><span class="no">}</span>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="c1"># Illustrative — targetRef MUST be the dedicated gateway, never mcp/mcps.</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="nt">authorization</span><span class="p">:</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span><span class="nt">tool-acl</span><span class="p">:</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">    </span><span class="nt">opa</span><span class="p">:</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">      </span><span class="nt">rego</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">|</span>
+</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">        </span><span class="no">client := input.auth.identity.azp</span>
+</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="w">        </span><span class="no">tool   := input.context.request.http.headers["x-mcp-toolname"]</span>
+</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="w">        </span><span class="no">allow  { startswith(tool, acl[client][_]) }</span>
+</span><span id="__span-5-9"><a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="w">        </span><span class="no">acl := {</span>
+</span><span id="__span-5-10"><a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="w">          </span><span class="no">"mcp-openwebui":     ["ha_get_", "music_assistant_", "paperless_get_", "memory_search"],</span>
+</span><span id="__span-5-11"><a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="w">          </span><span class="no">"mcp-claude-laptop": [""],   # unrestricted; the operator drives it</span>
+</span><span id="__span-5-12"><a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a><span class="w">          </span><span class="no">"mcp-external":      ["time_", "search_searxng_"],</span>
+</span><span id="__span-5-13"><a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a><span class="w">        </span><span class="no">}</span>
 </span></code></pre></div>
 <h3 id="why-this-is-probably-not-warranted-today">Why this is probably not warranted today<a class="headerlink" href="#why-this-is-probably-not-warranted-today" title="Permanent link">&para;</a></h3>
 <p>The postmortem's second lesson was that the effort was <strong>disproportionate</strong> —

@@ -92,6 +92,11 @@ spec:
       workerGroups:
         - name: default
           replicas: 1
+          # Worker env is read at pod start; roll the workers when the
+          # workflow secret changes (restricted-name list edits, token
+          # rotations) instead of waiting for an unrelated restart.
+          deploymentAnnotations: &workflow_secret_reload
+            secret.reloader.stakater.com/reload: windmill-workflows-secret
           tolerations: []
           nodeSelector: {}
           privileged: false
@@ -161,6 +166,7 @@ spec:
         # Native worker — runs Bash/PowerShell/etc. without nsjail.
         - name: native
           replicas: 1
+          deploymentAnnotations: *workflow_secret_reload
           privileged: false
           disableUnsharePid: true
           resources:

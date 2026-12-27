@@ -20,6 +20,10 @@ destroy:
 kubelet-resync node:
     cd .. && ./init/kubelet-resync.sh {{node}}
 
+[doc('Copy init/patches/ to every control-plane node (static-pod requests). Restarts nothing: kubeadm applies them when it next renders a manifest')]
+control-plane-patches-sync:
+    cd .. && : "${SECRET_DOMAIN:?SECRET_DOMAIN must be set}" && source ./init/nodes.sh && for n in "$MASTER_INIT" "${JOIN_MASTERS[@]}"; do echo "== $n"; sync_kubelet_patches "$n"; done
+
 [doc('Copy init/audit-policy.yaml to every control-plane node (the apiserver reads it at start; restart per node to apply)')]
 audit-policy-sync:
     cd .. && : "${SECRET_DOMAIN:?SECRET_DOMAIN must be set}" && source ./init/nodes.sh && for n in "$MASTER_INIT" "${JOIN_MASTERS[@]}"; do echo "== $n"; sync_audit_policy "$n"; done

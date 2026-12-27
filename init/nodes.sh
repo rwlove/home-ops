@@ -17,13 +17,21 @@ JOIN_MASTERS=(master2 master3)
 # cluster-wide values.
 SMALL_CONTROL_PLANE=(master3)
 
-# Make a node's /etc/kubernetes/patches match git: the small-control-plane
-# patches on SMALL_CONTROL_PLANE nodes, empty everywhere else. kubeadm reads
-# this directory on join (joinconfiguration-control-plane.yaml) and on every
-# re-sync (upgradeconfiguration.yaml). Needs SECRET_DOMAIN.
+# Make a node's /etc/kubernetes/patches match git: the control-plane patches
+# (static-pod resource requests, init/patches/control-plane/) on every
+# control-plane node, plus the small-control-plane kubelet patches on
+# SMALL_CONTROL_PLANE nodes, empty on workers. kubeadm reads this directory on
+# init (clusterconfiguration.yaml), join (joinconfiguration-control-plane.yaml)
+# and on every upgrade or re-sync (upgradeconfiguration.yaml). Copying files
+# changes nothing running: a static pod picks its patch up only when kubeadm
+# next renders its manifest (docs/src/control_plane_flags.md). Needs
+# SECRET_DOMAIN.
 sync_kubelet_patches() {
     local host="root@${1}.${SECRET_DOMAIN}"
     ssh "$host" "mkdir -p /etc/kubernetes/patches && find /etc/kubernetes/patches -maxdepth 1 -name '*.yaml' -delete"
+    if [[ " ${MASTER_INIT} ${JOIN_MASTERS[*]} " == *" ${1} "* ]]; then
+        scp -q ./init/patches/control-plane/*.yaml "${host}:/etc/kubernetes/patches/"
+    fi
     if [[ " ${SMALL_CONTROL_PLANE[*]} " == *" ${1} "* ]]; then
         scp -q ./init/patches/small-control-plane/*.yaml "${host}:/etc/kubernetes/patches/"
     fi

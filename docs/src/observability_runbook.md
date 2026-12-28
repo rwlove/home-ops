@@ -531,6 +531,25 @@ record timestamp is the event's own time, so a collector restart replays
 recent events as identical lines that Loki de-duplicates. Live, unfiltered
 watching (including Normal events) is still `tools/events.sh`.
 
+### Credentials in metric labels
+
+`MetricLabelCarriesCredentialPattern` (`warning`, `for: 15m`, evaluated
+every 5m; `kube-prometheus-stack/app/prometheusrule-metric-label-credentials.yaml`,
+unit-tested by the sibling `.test.yaml`) is the regression guard for #17658,
+where Frigate's per-process series put RTSP credentials in the `name` /
+`process` labels. It counts, per job, series whose `name`, `process`,
+`cmdline` or `groupname` label contains `rtsp(s)://` or a `user:pass@`
+userinfo. Each selector is a label-index lookup (~1 ms on ~700k series);
+never replace it with a `{__name__=~".+"}` scan (~1 s).
+
+The alert carries only the job and the label name. **Count only: never
+query or display the matching label values** (Grafana Explore, the
+Prometheus UI, `by (name)`); they may hold live credentials. To investigate,
+use `count by (job, __name__) ({<label>=~"<pattern>"})`, then fix the scrape
+with `metricRelabelings` (`drop` the series, or `labeldrop` the label, as in
+the Frigate ServiceMonitor) and rotate the credential if it was real. The
+alert clears about 5m after the series go stale.
+
 ### Loki ingestion stalled
 
 ```sh

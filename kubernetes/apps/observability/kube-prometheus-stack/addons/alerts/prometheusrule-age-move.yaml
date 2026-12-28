@@ -96,6 +96,33 @@ spec:
           annotations:
             summary: "{{ $labels.instance }} bulk storage volume is more than 85% full"
             description: "The bulk storage volume on {{ $labels.instance }} is {{ $value | printf \"%.1f\" }}% used. It takes bulk writes (the nightly age-move job moves aged files from brain to beast), and the generic HostOutOfDiskSpace rule only fires at 90% used. Review growth and free or extend space before it fills.\n  VALUE = {{ $value }}% used"
+        # Trend-based warning: the 85% rule above only sees where the volume is,
+        # not how fast it is filling. Fires when a linear fit over the last 7d
+        # predicts free space hitting zero within 30 days. for: 6h keeps it to a
+        # sustained trend, not a one-off bulk write (or an age-move burst).
+        # node_filesystem_* for /mnt/mass_storage only exists since 2026-12-09.
+        - alert: BulkStorageFillForecast
+          expr: |
+            predict_linear(node_filesystem_avail_bytes{instance=~"(brain|beast)\\..*:9100", mountpoint="/mnt/mass_storage"}[7d], 30 * 86400) < 0
+          for: 6h
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.instance }} bulk storage volume is predicted to fill within 30 days"
+            description: "A linear fit over the last 7 days projects the bulk storage volume on {{ $labels.instance }} to run out of space within 30 days. Review growth (on brain, age-move shifts files to beast, so check both hosts) and free or extend space.\n  VALUE = {{ $value | humanize1024 }}B projected free in 30d"
+        # beast also hosts the Longhorn backup target, so it gets an earlier
+        # static line than the 85% rule. Capped at 85% so only one of the two
+        # fires: above 85% BulkStorageFilling takes over.
+        - alert: BulkStorageBeastFilling
+          expr: |
+            100 * (1 - node_filesystem_avail_bytes{instance=~"beast\\..*:9100", mountpoint="/mnt/mass_storage"}
+                     / node_filesystem_size_bytes{instance=~"beast\\..*:9100", mountpoint="/mnt/mass_storage"}) > 80 <= 85
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.instance }} bulk storage volume is more than 80% full"
+            description: "The bulk storage volume on {{ $labels.instance }} is {{ $value | printf \"%.1f\" }}% used. This volume also holds the Longhorn backup target, so it gets an earlier warning than the 85% BulkStorageFilling rule.\n  VALUE = {{ $value }}% used"
         # Guard for the host-side prerequisite above: if a host's node-exporter
         # is up but no longer exports the volume (exporter config reverted, e.g.
         # by a reinstall), BulkStorageFilling and the generic disk/RAID rules go

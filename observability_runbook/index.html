@@ -2562,6 +2562,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#credentials-in-metric-labels" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Credentials in metric labels
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#loki-ingestion-stalled" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3273,6 +3284,17 @@
     <span class="md-ellipsis">
       
         Kubernetes Events (persisted history)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#credentials-in-metric-labels" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Credentials in metric labels
       
     </span>
   </a>
@@ -4058,6 +4080,22 @@ volume, repeat updates for one event are throttled to one per 5 minutes
 record timestamp is the event's own time, so a collector restart replays
 recent events as identical lines that Loki de-duplicates. Live, unfiltered
 watching (including Normal events) is still <code>tools/events.sh</code>.</p>
+<h3 id="credentials-in-metric-labels">Credentials in metric labels<a class="headerlink" href="#credentials-in-metric-labels" title="Permanent link">&para;</a></h3>
+<p><code>MetricLabelCarriesCredentialPattern</code> (<code>warning</code>, <code>for: 15m</code>, evaluated
+every 5m; <code>kube-prometheus-stack/app/prometheusrule-metric-label-credentials.yaml</code>,
+unit-tested by the sibling <code>.test.yaml</code>) is the regression guard for #17658,
+where Frigate's per-process series put RTSP credentials in the <code>name</code> /
+<code>process</code> labels. It counts, per job, series whose <code>name</code>, <code>process</code>,
+<code>cmdline</code> or <code>groupname</code> label contains <code>rtsp(s)://</code> or a <code>user:pass@</code>
+userinfo. Each selector is a label-index lookup (~1 ms on ~700k series);
+never replace it with a <code>{__name__=~".+"}</code> scan (~1 s).</p>
+<p>The alert carries only the job and the label name. <strong>Count only: never
+query or display the matching label values</strong> (Grafana Explore, the
+Prometheus UI, <code>by (name)</code>); they may hold live credentials. To investigate,
+use <code>count by (job, __name__) ({&lt;label&gt;=~"&lt;pattern&gt;"})</code>, then fix the scrape
+with <code>metricRelabelings</code> (<code>drop</code> the series, or <code>labeldrop</code> the label, as in
+the Frigate ServiceMonitor) and rotate the credential if it was real. The
+alert clears about 5m after the series go stale.</p>
 <h3 id="loki-ingestion-stalled">Loki ingestion stalled<a class="headerlink" href="#loki-ingestion-stalled" title="Permanent link">&para;</a></h3>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>loki
 </span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>logs<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>loki<span class="w"> </span>--tail<span class="o">=</span><span class="m">200</span>

@@ -3258,8 +3258,7 @@ also not available in any digest-pinned image already used in this repo.</p>
 </span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span><span class="nb">wait</span><span class="w"> </span>--for<span class="o">=</span><span class="nv">condition</span><span class="o">=</span><span class="nb">complete</span><span class="w"> </span>--timeout<span class="o">=</span>20m<span class="w"> </span>job/etcd-snapshot-pre-change-&lt;same-name&gt;
 </span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>logs<span class="w"> </span>job/etcd-snapshot-pre-change-&lt;same-name&gt;<span class="w"> </span>-c<span class="w"> </span>publish
 </span></code></pre></div>
-<p>Success looks like <code>published etcd-snapshot-&lt;UTC stamp&gt;-&lt;node&gt;.db.gz.cms (&lt;bytes&gt;
-bytes, sha256 ...)</code>. Confirm the file exists on brain:</p>
+<p>Success looks like <code>published etcd-snapshot-&lt;UTC stamp&gt;-&lt;node&gt;.db.gz.cms (&lt;bytes&gt; bytes, sha256 ...)</code>. Confirm the file exists on brain:</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>ssh<span class="w"> </span>root@brain<span class="w"> </span><span class="s1">'ls -lt /mnt/kubernetes/etcd-snapshots | head -5'</span>
 </span></code></pre></div>
 <p>Filenames carry a UTC stamp (<code>YYYYMMDDTHHMMSSZ</code>) and the node the snapshot was
@@ -3306,12 +3305,10 @@ master1 disk swap, and a host reinstall that carries an etcd member.</p>
 </span></code></pre></div>
 <p>Expect a hash, revision, key count and size, exit 0.
 5. <strong>Restore</strong> with an <code>etcdutl</code> on the same minor as the control plane's etcd
-   (<code>kubectl -n kube-system get pods -l component=etcd -o
-   jsonpath='{.items[0].spec.containers[0].image}'</code>; the CronJob image is held
+   (<code>kubectl -n kube-system get pods -l component=etcd -o jsonpath='{.items[0].spec.containers[0].image}'</code>; the CronJob image is held
    to that minor). It follows the standard etcd disaster recovery procedure: stop the
    kube-apiserver and etcd static pods on each control-plane node, move aside
-   <code>/var/lib/etcd</code>, then <code>etcdutl snapshot restore etcd.db --data-dir
-   /var/lib/etcd</code> (with the member name and <code>--initial-cluster</code> flags matching
+   <code>/var/lib/etcd</code>, then <code>etcdutl snapshot restore etcd.db --data-dir /var/lib/etcd</code> (with the member name and <code>--initial-cluster</code> flags matching
    <code>/etc/kubernetes/manifests/etcd.yaml</code>), and restart. A multi-member restore
    must use the same snapshot file on every member. Treat the decrypted
    <code>etcd.db</code> as Restricted: it holds all Secrets. Delete it when done.</p>

@@ -3274,8 +3274,7 @@ run <code>destroy-cluster.sh</code>.</p>
    vault must contain <code>1password/OP_CREDENTIALS_JSON</code>,
    <code>1password/OP_CONNECT_TOKEN</code>, and the <code>homelab</code> item with
    <code>SECRET_DOMAIN</code>, <code>EMAIL</code>, <code>NFS_HOST_*</code>.
-4. <strong>Note any suspended Flux resources</strong> — <code>flux get all -A | grep -i
-   suspend</code>. Suspended state is <em>not</em> in Git; you'll lose the
+4. <strong>Note any suspended Flux resources</strong> — <code>flux get all -A | grep -i suspend</code>. Suspended state is <em>not</em> in Git; you'll lose the
    suspension on rebuild and Flux will reconcile those apps. Decide
    per app whether that's OK.
 5. <strong>Check for in-flight <code>disable-&lt;app&gt;</code> commits</strong> on <code>main</code> (see
@@ -3388,19 +3387,16 @@ and locks the app out.</p>
 method, so Flux has to remove <code>initdb</code> in the same apply. It can only
 remove fields it owns. When <code>cluster.yaml</code> has no <code>bootstrap</code> block, or
 only a commented one, CNPG's defaulting webhook filled in <code>initdb</code> and no
-field manager owns it: a direct swap fails with <code>Only one bootstrap method
-can be specified at a time</code>. Do those clusters in two PRs:</p>
+field manager owns it: a direct swap fails with <code>Only one bootstrap method can be specified at a time</code>. Do those clusters in two PRs:</p>
 <ol>
-<li>Spell out <code>initdb</code> with the live values (<code>kubectl get cluster
-   postgres-&lt;app&gt; -o jsonpath='{.spec.bootstrap}'</code>) and add a temporary
+<li>Spell out <code>initdb</code> with the live values (<code>kubectl get cluster postgres-&lt;app&gt; -o jsonpath='{.spec.bootstrap}'</code>) and add a temporary
    <code>home-ops.io/bootstrap-claim</code> annotation. The annotation is the only
    real change: Flux skips an apply when nothing but <code>managedFields</code>
    would differ. After it reconciles, <code>kustomize-controller</code> owns
    <code>spec.bootstrap.initdb</code>.</li>
 <li>Replace <code>initdb</code> with <code>recovery</code> and drop the annotation.</li>
 </ol>
-<p>Check either step first with <code>kubectl apply --dry-run=server
---server-side --field-manager=kustomize-controller</code> on the rendered
+<p>Check either step first with <code>kubectl apply --dry-run=server --server-side --field-manager=kustomize-controller</code> on the rendered
 Cluster. A dry-run under any other field manager reports the same error
 even when Flux's apply would succeed.</p>
 <h3 id="per-cluster-recovery-gated-one-manual-step">Per-cluster recovery (gated: one manual step)<a class="headerlink" href="#per-cluster-recovery-gated-one-manual-step" title="Permanent link">&para;</a></h3>
@@ -3414,8 +3410,7 @@ even when Flux's apply would succeed.</p>
    and replays WAL up to the latest archived segment.</li>
 <li><strong>The gate.</strong> The restored instance would archive into the same
    <code>serverName</code> it restored from, and the archive check refuses that.
-   The bootstrap pod fails with <code>WAL archive check failed for server
-   postgres-&lt;app&gt;-backup-v18: Expected empty archive</code>, and the Cluster
+   The bootstrap pod fails with <code>WAL archive check failed for server postgres-&lt;app&gt;-backup-v18: Expected empty archive</code>, and the Cluster
    phase reads "unrecoverable and needs manual intervention". Nothing
    is lost and nothing needs deleting. This stop is deliberate: a
    person confirms the restore point before the new timeline starts
@@ -3428,8 +3423,7 @@ even when Flux's apply would succeed.</p>
    about a minute with no delete. Expect about 20 seconds of
    <code>00000002.history</code> archive retries just after start; they clear on
    their own.</li>
-<li>Cluster transitions through <code>Setting up primary</code> → <code>Cluster in
-   healthy state</code>. Replicas are then created normally on <code>ceph-block</code>.</li>
+<li>Cluster transitions through <code>Setting up primary</code> → <code>Cluster in healthy state</code>. Replicas are then created normally on <code>ceph-block</code>.</li>
 <li>Once the first base backup lands under the new <code>serverName</code>, repoint
    <code>externalClusters[].plugin.parameters.serverName</code> at it, so the next
    restore starts from the new archive.</li>
@@ -3471,8 +3465,7 @@ last known production count if you have one.</p>
 <ul>
 <li><strong><code>ObjectStore</code> not Ready</strong> → check the per-app secret synced
   (<code>kubectl -n databases get externalsecret</code>), and the Garage
-  endpoint resolves (<code>kubectl -n databases run -it --rm curl
-  --image=curlimages/curl -- curl -v http://garage.storage.svc.cluster.local:3900</code>).</li>
+  endpoint resolves (<code>kubectl -n databases run -it --rm curl --image=curlimages/curl -- curl -v http://garage.storage.svc.cluster.local:3900</code>).</li>
 <li><strong>Recovery job pulls nothing</strong> → bucket is empty or <code>serverName</code>
   doesn't match. Check the Garage WebUI for
   <code>s3://postgres-&lt;app&gt;-backup/&lt;serverName&gt;/base/</code>.</li>
@@ -3522,8 +3515,7 @@ NFS, <em>not</em> in CNPG. Recovery for those:</p>
 </span></code></pre></div>
 <ol>
 <li><strong>Watch one full backup cycle complete</strong> for each CNPG cluster
-   before considering the rebuild done. <code>kubectl -n databases get
-   backup</code> should show a new entry per cluster.</li>
+   before considering the rebuild done. <code>kubectl -n databases get backup</code> should show a new entry per cluster.</li>
 </ol>
 <h2 id="related-runbooks">Related runbooks<a class="headerlink" href="#related-runbooks" title="Permanent link">&para;</a></h2>
 <ul>

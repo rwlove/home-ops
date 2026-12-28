@@ -3622,8 +3622,7 @@ has zero primaries. Watch it land:</p>
 </span></code></pre></div>
 <p>Then drain the now-standby-holding node as normal.</p>
 <h3 id="synchronous-replication-self-healing-mode">Synchronous replication (self-healing mode)<a class="headerlink" href="#synchronous-replication-self-healing-mode" title="Permanent link">&para;</a></h3>
-<p>Every cluster sets <code>spec.postgresql.synchronous: {method: any, number: 1,
-dataDurability: preferred}</code>. A commit waits for one healthy standby to
+<p>Every cluster sets <code>spec.postgresql.synchronous: {method: any, number: 1, dataDurability: preferred}</code>. A commit waits for one healthy standby to
 confirm, so a failover promotes a replica that already holds every
 acknowledged commit (RPO ~ 0 while a standby is healthy). With
 <code>preferred</code>, only <em>healthy</em> standbys are listed in
@@ -3643,8 +3642,7 @@ unhealthy/healthy, so <code>SHOW synchronous_standby_names;</code> on the primar
 reflects live replica health, not a static string.</p>
 <h4 id="zone-aware-standby-selection-cnpg-131">Zone-aware standby selection (CNPG 1.31)<a class="headerlink" href="#zone-aware-standby-selection-cnpg-131" title="Permanent link">&para;</a></h4>
 <p>The shared <code>components/cnpg-app-database</code> Component patches every
-<code>Cluster</code> with <code>synchronous.podFailureDomainKeys:
-[topology.kubernetes.io/zone]</code>. The zone label is the physical chassis
+<code>Cluster</code> with <code>synchronous.podFailureDomainKeys: [topology.kubernetes.io/zone]</code>. The zone label is the physical chassis
 with a <code>zone-</code> prefix (<code>zone-worker1</code>, <code>zone-ms01</code>): every bare-metal node
 is its own zone, and the four worker VMs on the big storage host share
 <code>zone-beast</code>. The prefix is required, because Rook rejects a value that
@@ -3676,8 +3674,7 @@ entry in the cluster's own <code>kustomization.yaml</code> to opt one cluster ou
 (Components apply before the parent's patches). The JSON6902 <code>add</code> fails
 the build for a <code>Cluster</code> with no <code>synchronous</code> stanza. That's deliberate:
 it stops an emitted stanza that lacks the required <code>method</code>/<code>number</code>.</p>
-<p>That async fallback is what the <code>CNPGNoSyncStandby</code> alert (warning, <code>for:
-30m</code>) catches: a primary reporting zero synchronous standbys. A replica
+<p>That async fallback is what the <code>CNPGNoSyncStandby</code> alert (warning, <code>for: 30m</code>) catches: a primary reporting zero synchronous standbys. A replica
 restart, switchover or node drain stays under the window. When it fires,
 <code>kubectl cnpg -n databases status postgres-&lt;app&gt;</code> shows why the standbys
 are missing or not streaming.</p>
@@ -3693,8 +3690,7 @@ part beyond watching it happen and understanding what you're seeing:</p>
 the operator waits 30s after losing contact with the primary before
 declaring failover — this absorbs a brief network blip or kubelet
 restart without triggering an unnecessary promotion. If the primary
-comes back inside that window, nothing happens. <code>primaryUpdateStrategy:
-unsupervised</code> means the operator won't wait for your manual go-ahead
+comes back inside that window, nothing happens. <code>primaryUpdateStrategy: unsupervised</code> means the operator won't wait for your manual go-ahead
 during a <strong>rolling image update</strong> either — see Lifecycle below.</p>
 <p>After any failover (planned or not), verify the old primary rejoined
 as a healthy standby rather than getting stuck:</p>
@@ -3752,8 +3748,7 @@ and system ID, so post-upgrade WAL and base backups land under a new
 </span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="c1"># Per-cluster backup history</span>
 </span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>databases<span class="w"> </span>get<span class="w"> </span>backups.postgresql.cnpg.io<span class="w"> </span>-l<span class="w"> </span>cnpg.io/cluster<span class="o">=</span>postgres-&lt;app&gt;
 </span></code></pre></div>
-<p>Every <code>ScheduledBackup</code> in this fleet runs <code>@weekly</code> — expect <code>LAST
-BACKUP</code> to read up to ~7 days, never much more. If a cluster's most
+<p>Every <code>ScheduledBackup</code> in this fleet runs <code>@weekly</code> — expect <code>LAST BACKUP</code> to read up to ~7 days, never much more. If a cluster's most
 recent <code>Backup</code> object shows <code>PHASE: failed</code>, check its <code>.status.error</code>
 field and the operator pod's logs
 (<code>kubectl -n cnpg-system logs deploy/cloudnative-pg</code>).</p>
@@ -3767,8 +3762,7 @@ rather than advancing per successful backup — a known plugin-vs-native
 metric mismatch (tracked in the <code>cloudnative-pg-rules</code>
 <code>PrometheusRule</code> comments, upstream home-ops#12075). The
 <code>BackupStale</code> alert in that same rule file works around it by
-watching <code>cnpg_cluster_condition_last_transition_time{type=
-"LastBackupSucceeded"}</code> instead, with an 8-day threshold (one full
+watching <code>cnpg_cluster_condition_last_transition_time{type= "LastBackupSucceeded"}</code> instead, with an 8-day threshold (one full
 week + a day of grace, since every cluster is on a weekly cadence)
 — replicate that query if you're spot-checking staleness by hand.</p>
 <p>The <strong>live</strong> per-cluster backup-recency gauge for plugin-method
@@ -3827,8 +3821,7 @@ pruned from Garage by the <code>ObjectStore</code>'s retention policy.</p>
 <code>kubernetes/apps/databases/cloudnative-pg/catalog/</code> (<code>postgresql</code>,
 <code>postgresql-vchord</code>, <code>postgis</code>; delivered by the <code>cloudnative-pg-catalog</code> Flux
 Kustomization). Every <code>cluster.yaml</code> references one with
-<code>spec.imageCatalogRef: {apiGroup: postgresql.cnpg.io, kind:
-ClusterImageCatalog, name: &lt;family&gt;, major: 18}</code> instead of <code>imageName</code>.
+<code>spec.imageCatalogRef: {apiGroup: postgresql.cnpg.io, kind: ClusterImageCatalog, name: &lt;family&gt;, major: 18}</code> instead of <code>imageName</code>.
 CNPG resolves the catalog entry to <code>status.image</code> and rolls a pod only
 when that string differs from the pod's image, so a catalog edit rolls
 <strong>every</strong> cluster on that family at once — the same fleet-wide blast
@@ -3856,12 +3849,10 @@ major</strong> (per-current-major rules in <code>.github/renovate/packageRules.j
 A major (17 -&gt; 18) or a distro change (bullseye bare tag -&gt;
 <code>-standard-trixie</code>) is always a manual, planned PR; CNPG does not allow
 changing OS distro and major in the same hop.</p>
-<p>The PostGIS image has its own rule (<code>cnpg-postgis-18</code>, <code>automerge:
-false</code> including digest-only rebuilds, because each one rolls the
+<p>The PostGIS image has its own rule (<code>cnpg-postgis-18</code>, <code>automerge: false</code> including digest-only rebuilds, because each one rolls the
 cluster). Its tag's PostGIS version/distro is the versioning
 <code>compatibility</code> part, so Renovate only ever offers PG <strong>minor</strong> bumps on
-the same PostGIS. A PostGIS bump needs <code>SELECT
-postgis_extensions_upgrade()</code>. VectorChord comes from an image volume
+the same PostGIS. A PostGIS bump needs <code>SELECT postgis_extensions_upgrade()</code>. VectorChord comes from an image volume
 now; see <a href="#vectorchord-as-an-image-volume">VectorChord as an image volume</a>. Check each
 catalog's current <code>image</code>, don't copy a version string
 across all clusters blind.</p>
@@ -3908,16 +3899,12 @@ after CNPG finishes rolling the instances:</p>
   the same tag can move the bundled pgvector (<code>18.7-standard-trixie</code>
   went 0.8.7 -&gt; 1.0.0 without a tag change). After the roll, compare
   <code>SELECT extversion FROM pg_extension WHERE extname = 'vector'</code> with
-  <code>SELECT default_version FROM pg_available_extensions WHERE name =
-  'vector'</code> in <code>immich</code>, and run <code>ALTER EXTENSION vector UPDATE;</code> if
+  <code>SELECT default_version FROM pg_available_extensions WHERE name = 'vector'</code> in <code>immich</code>, and run <code>ALTER EXTENSION vector UPDATE;</code> if
   they differ. The digest pin keeps every instance on the same pgvector
   build; with a bare tag and <code>IfNotPresent</code> pulls, nodes can diverge.</li>
 <li><strong>VectorChord version</strong> (<code>vchord-scratch</code> tag). In each database
   that has it, <code>ALTER EXTENSION vchord UPDATE;</code> then <code>REINDEX</code> every
-  vchordrq index (an old index errors <code>bad version number ... please use
-  REINDEX</code> until rebuilt): immich <code>REINDEX INDEX face_index; REINDEX
-  INDEX clip_index;</code> (~1 min), langgraph-memory <code>REINDEX INDEX
-  kg.kg_obs_embedding_hnsw;</code>.</li>
+  vchordrq index (an old index errors <code>bad version number ... please use REINDEX</code> until rebuilt): immich <code>REINDEX INDEX face_index; REINDEX INDEX clip_index;</code> (~1 min), langgraph-memory <code>REINDEX INDEX kg.kg_obs_embedding_hnsw;</code>.</li>
 </ul>
 <p>Vector searches from <code>psql</code> need <code>SET vchordrq.probes = '1';</code> first
 (the indexes are built with <code>lists = [1]</code>); immich sets this itself.</p>
@@ -3925,8 +3912,7 @@ after CNPG finishes rolling the instances:</p>
 <p>Moving a bundled-VectorChord cluster onto <code>postgresql-vchord</code> also
 changes the distro, so glibc goes 2.36 -&gt; 2.41 and the <code>en_US</code>
 collation version changes. The window below is the immich one. Check
-the locale first (<code>SELECT datname, datlocprovider, datcollate FROM
-pg_database</code>): khoj and langgraph-memory (moved 2026-12-21) use the
+the locale first (<code>SELECT datname, datlocprovider, datcollate FROM pg_database</code>): khoj and langgraph-memory (moved 2026-12-21) use the
 <code>C</code> locale throughout, whose sort order doesn't depend on glibc, so
 they needed no client stop, REINDEX or collation refresh. Only steps
 1, 3, 7 and 8 applied, and the apps saw just the switchover.
@@ -3977,9 +3963,7 @@ indexes pass amcheck. The window:</p>
    only the collatable btree indexes (1.6s in the rehearsal) is enough
    for the collation change, but with the app down the full rebuild is
    cheap. An optional check that leaves nothing behind:
-   <code>BEGIN; CREATE EXTENSION amcheck; SELECT bt_index_check(c.oid) FROM
-   pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am a ON
-   a.oid = c.relam WHERE a.amname = 'btree' AND c.relkind = 'i'; ROLLBACK;</code>
+   <code>BEGIN; CREATE EXTENSION amcheck; SELECT bt_index_check(c.oid) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am a ON a.oid = c.relam WHERE a.amname = 'btree' AND c.relkind = 'i'; ROLLBACK;</code>
 6. Start the clients: resume both HelmReleases, <strong>then scale both
    StatefulSets back to 1 by hand</strong>. These HelmReleases have no drift
    detection, so a resume does not undo the step-2 scale. Check that a
@@ -4002,8 +3986,7 @@ indexes pass amcheck. The window:</p>
   from WAL and doesn't.</li>
 </ul>
 <h3 id="onboarding-a-new-cluster--seed-the-first-backup">Onboarding a new cluster — seed the first backup<a class="headerlink" href="#onboarding-a-new-cluster--seed-the-first-backup" title="Permanent link">&para;</a></h3>
-<p>The shared <code>cnpg-app-database</code> component does <strong>not</strong> set <code>immediate:
-true</code> on the <code>ScheduledBackup</code> (it used to; the immediate backup raced
+<p>The shared <code>cnpg-app-database</code> component does <strong>not</strong> set <code>immediate: true</code> on the <code>ScheduledBackup</code> (it used to; the immediate backup raced
 the <code>ExternalSecret</code> sync and failed on first run every time). So a new
 cluster has no base backup until its first <code>@weekly</code> slot — seed one by
 hand once the cluster reports Ready, so it's protected immediately and
@@ -4157,8 +4140,7 @@ above.</p>
   VectorChord image volume — verify the
   live <code>status.image</code> before a coordinated bump. Immich accepts
   PostgreSQL &gt;= 14 &lt; 20 and VectorChord &gt;= 0.3 &lt; 2.0
-  (docs.immich.app/administration/postgres-standalone); <code>immich-admin
-  schema-check</code> may report false drift for two trigger functions when an
+  (docs.immich.app/administration/postgres-standalone); <code>immich-admin schema-check</code> may report false drift for two trigger functions when an
   extension-member <code>pg_type</code> OID collides with a function OID (immich
   sql-tools joins <code>pg_depend</code> without <code>classid</code>); it is cosmetic.</li>
 <li>No <code>Pooler</code> exists anywhere in this fleet; apps connect straight to

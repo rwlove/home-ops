@@ -25,6 +25,16 @@ monthly-backup}: enabled`). A Volume CR with only non-backup labels (e.g. just
 `weekly-filesystem-trim`, or named labels copied over from a PV) silently drops
 out of auto-`default` and is never backed up.
 
+Finally it requires the three sizes of one static volume to agree: the PVC
+`spec.resources.requests.storage`, the PV `spec.capacity.storage` and the
+Longhorn `Volume` CR `spec.size` (bytes as a string, or a quantity). Growing a
+volume means moving all three together; if the GitOps Volume CR is left behind,
+the longhorn-volumes Kustomization fails (the webhook refuses the implied
+shrink) and blocks everything behind it (romm, #17680, stopped the 2026-12-27
+k8s upgrade at a Flux gate). The Volume CR is optional here: a PV with no
+Volume CR in the repo still has its PVC and PV compared. Longhorn never
+shrinks, so the fix is always to grow the smaller side.
+
 Usage:
     tools/lint-longhorn-static.py [PATH ...]
 
@@ -34,6 +44,7 @@ files. Exits 0 if all Longhorn PVCs are static, 1 if any bind dynamically.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -106,6 +117,116 @@ def _lint_volume(path: Path, doc: dict) -> list[str]:
         f"{BACKUP_GROUP_PREFIX}default: enabled. See "
         f".agents/instructions/storage-class.instructions.md."
     ]
+
+
+_UNITS = {
+    "": 1,
+    "k": 10**3, "M": 10**6, "G": 10**9, "T": 10**12, "P": 10**15, "E": 10**18,
+    "Ki": 2**10, "Mi": 2**20, "Gi": 2**30, "Ti": 2**40, "Pi": 2**50, "Ei": 2**60,
+}
+_QTY = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]*)\s*$")
+
+
+def parse_quantity(value: object) -> int | None:
+    """Normalize a k8s quantity (int, "32212254720", "30Gi", "30G", "512Mi")
+    to bytes. Returns None when it is not a quantity we understand."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if not isinstance(value, str):
+        return None
+    m = _QTY.match(value)
+    if not m or m.group(2) not in _UNITS:
+        return None
+    return int(float(m.group(1)) * _UNITS[m.group(2)])
+
+
+def _meta(doc: dict) -> dict:
+    return doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+
+
+def _get(doc: dict, *keys: str) -> object:
+    cur: object = doc
+    for k in keys:
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(k)
+    return cur
+
+
+def collect_sizes(files: list[Path]):
+    """Gather Longhorn Volume CR sizes, Longhorn-CSI PVs and PVCs that pin a
+    volumeName, across `files`.
+
+    Returns (volumes, pvs, pvcs):
+      volumes: {volume name: (path, bytes)}
+      pvs:     {pv name: (path, bytes, csi volumeHandle)}
+      pvcs:    {volumeName: [(path, "ns/name", bytes)]}
+    """
+    volumes: dict[str, tuple[Path, int]] = {}
+    pvs: dict[str, tuple[Path, int, str]] = {}
+    pvcs: dict[str, list[tuple[Path, str, int]]] = {}
+    # The same file can arrive as a relative and an absolute path (the repo
+    # scan unioned with explicit PATHs); read each once.
+    unique = {p.resolve(): p for p in files}
+    for path in unique.values():
+        for doc in _iter_yaml_docs(path):
+            if not isinstance(doc, dict):
+                continue
+            name = _meta(doc).get("name")
+            if not isinstance(name, str):
+                continue
+            kind = doc.get("kind")
+            if kind == "Volume" and str(doc.get("apiVersion", "")).startswith("longhorn.io/"):
+                size = parse_quantity(_get(doc, "spec", "size"))
+                if size is not None:
+                    volumes[name] = (path, size)
+            elif kind == "PersistentVolume":
+                if _get(doc, "spec", "csi", "driver") != LONGHORN_PROVISIONER:
+                    continue
+                size = parse_quantity(_get(doc, "spec", "capacity", "storage"))
+                handle = _get(doc, "spec", "csi", "volumeHandle")
+                if size is not None and isinstance(handle, str):
+                    pvs[name] = (path, size, handle)
+            elif kind == "PersistentVolumeClaim":
+                vn = _get(doc, "spec", "volumeName")
+                size = parse_quantity(_get(doc, "spec", "resources", "requests", "storage"))
+                if isinstance(vn, str) and size is not None:
+                    ns = _meta(doc).get("namespace", "<no-ns>")
+                    pvcs.setdefault(vn, []).append((path, f"{ns}/{name}", size))
+    return volumes, pvs, pvcs
+
+
+def _fmt(size: int) -> str:
+    gi = size / 2**30
+    return f"{size} ({gi:g}Gi)" if size % 2**20 == 0 else str(size)
+
+
+def lint_sizes(volumes, pvs, pvcs) -> list[str]:
+    """PVC request, PV capacity and Volume CR size of one static volume must
+    agree. Only Longhorn-CSI PVs are checked; the Volume CR is optional."""
+    errors: list[str] = []
+    for pv_name, (pv_path, pv_size, handle) in sorted(pvs.items()):
+        sizes = [(f"PV {pv_name} capacity", pv_size, pv_path)]
+        if handle in volumes:
+            v_path, v_size = volumes[handle]
+            sizes.append((f"Volume CR {handle} spec.size", v_size, v_path))
+        for c_path, c_name, c_size in pvcs.get(pv_name, []):
+            sizes.append((f"PVC {c_name} request", c_size, c_path))
+        if len({s for _, s, _ in sizes}) <= 1:
+            continue
+        top = max(s for _, s, _ in sizes)
+        detail = "; ".join(f"{label} = {_fmt(s)} [{p}]" for label, s, p in sizes)
+        behind = [label for label, s, _ in sizes if s < top]
+        errors.append(
+            f"Longhorn volume {handle}: sizes disagree: {detail}. Grow "
+            f"{', '.join(behind)} to {_fmt(top)} so all three move together "
+            f"(Longhorn refuses a shrink, and a Volume CR left behind fails "
+            f"the longhorn-volumes Kustomization). See "
+            f".agents/instructions/storage-class.instructions.md."
+        )
+    return errors
 
 
 def lint_file(path: Path, longhorn_scs: set[str]) -> list[str]:
@@ -188,11 +309,14 @@ def main(argv: list[str]) -> int:
     all_errors: list[str] = []
     for f in files:
         all_errors.extend(lint_file(f, longhorn_scs))
+    # Sizes are cross-file (PVC, PV and Volume CR live in different dirs), so
+    # collect them repo-wide like the StorageClasses, plus any explicit paths.
+    all_errors.extend(lint_sizes(*collect_sizes(sc_scan_roots)))
 
     if all_errors:
         print(
-            "ERROR: Longhorn storage lint failed (dynamic PVC or Volume CR without "
-            "a backup group) — route storage config to the storage-operator:",
+            "ERROR: Longhorn storage lint failed (dynamic PVC, Volume CR without "
+            "a backup group, or PVC/PV/Volume CR size mismatch) — route storage config to the storage-operator:",
             file=sys.stderr,
         )
         for msg in all_errors:

@@ -230,3 +230,34 @@ tests:
             exp_annotations:
               summary: Longhorn disk d3 on n1 is unhealthy.
               description: "Longhorn reports disk d3 on n1 as unhealthy (SMART health check not passed) for 30m. Cross-check the smartctl-exporter alerts for the same node and plan to move its replicas off."
+
+  # --- size mismatch: PV 30Gi vs volume 20Gi fires after 1h; v-ok is equal.
+  - interval: 1m
+    input_series:
+      - series: 'kube_persistentvolume_capacity_bytes{persistentvolume="pv-drift"}'
+        values: "32212254720x90"
+      - series: 'kube_persistentvolume_info{persistentvolume="pv-drift",csi_driver="driver.longhorn.io",csi_volume_handle="v-drift"}'
+        values: "1x90"
+      - series: 'longhorn_volume_capacity_bytes{volume="v-drift",pvc="p",pvc_namespace="n"}'
+        values: "21474836480x90"
+      - series: 'kube_persistentvolume_capacity_bytes{persistentvolume="pv-ok"}'
+        values: "10737418240x90"
+      - series: 'kube_persistentvolume_info{persistentvolume="pv-ok",csi_driver="driver.longhorn.io",csi_volume_handle="v-ok"}'
+        values: "1x90"
+      - series: 'longhorn_volume_capacity_bytes{volume="v-ok",pvc="p2",pvc_namespace="n"}'
+        values: "10737418240x90"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LonghornVolumeSizeMismatch
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: LonghornVolumeSizeMismatch
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              persistentvolume: pv-drift
+              csi_volume_handle: v-drift
+              volume: v-drift
+            exp_annotations:
+              summary: Longhorn volume v-drift PV capacity and volume size differ.
+              description: "Longhorn volume v-drift has a PV capacity that differs from its Longhorn volume size for 1h. Likely the PV/PVC were grown without the GitOps Volume CR (or the reverse). Longhorn refuses a shrink, so grow the smaller side to match in Git; compare `kubectl get pv pv-drift` with `kubectl -n longhorn-system get volumes.longhorn.io v-drift`."

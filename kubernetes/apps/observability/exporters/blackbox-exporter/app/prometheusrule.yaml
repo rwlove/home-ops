@@ -146,7 +146,7 @@ spec:
     #     the wildcard cert-manager held 3 days ago, so the daily sync timer
     #     has failed for at least 3 days. Compares two expiries, so it holds
     #     for any Let's Encrypt lifetime (90, 64 or 45 days).
-    #   - OmadaCertExpiringSoon (critical): under 7 days. The fixed
+    #   - OmadaCertExpiringSoon (warning): under 7 days. The fixed
     #     last-resort floor; the sync script itself refuses to install a cert
     #     with less than 7 days left.
     #   - OmadaCertProbeFailing (warning): no successful handshake for an
@@ -157,9 +157,8 @@ spec:
     #     within 10m; this one exists because it also covers the guest-portal
     #     listener and says what stops being watched.
     #
-    # The expiry floor is critical, the sync-stale warning is not: by then the
-    # admin UI and the HTTPS captive portal (Wi-Fi guests) are about to break,
-    # though not routing, and the warning has had days to be noticed.
+    # No critical tier: Omada's own TLS expiring breaks the admin UI and the
+    # captive portal, not routing, and the warning repeats every 6h.
     #
     # Both listeners serve the Let's Encrypt wildcard. If omada-cert-sync
     # stops landing and the controller falls back to a self-signed cert,
@@ -216,7 +215,7 @@ spec:
               < 7 * 86400
           for: 1h
           labels:
-            severity: critical
+            severity: warning
         # max_over_time == 0 over 1h: with a 30m probe that is two failed
         # probes in a row. One missed handshake (a controller restart takes
         # 1-2 minutes) never fires; a dead listener does, after 1h30m to 2h.

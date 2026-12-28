@@ -169,7 +169,7 @@ Brain's node-exporter doesn't export systemd unit state, so a failed unit
 shows up only in `systemctl --failed` and the journal. The cluster-side
 backstop is a blackbox probe plus `OmadaCertSyncStale` (served cert older
 than the wildcard cert-manager held 3 days ago), `OmadaCertExpiringSoon`
-(under 7 days, critical) and `OmadaCertProbeFailing` alerts. They are **pending #17625**: until that
+(under 7 days) and `OmadaCertProbeFailing` alerts. They are **pending #17625**: until that
 merges, the journal is the only signal.
 
 ## Manual rollback

@@ -864,7 +864,7 @@ alerted on any certificate's expiry:
 | `TLSCertExpiryImminent` | a served cert (apiserver or gateway) is under 7 days | critical |
 | `TLSCertProbeFailing` | a TLS probe has had no successful handshake for an hour, or reports nothing | warning |
 | `OmadaCertSyncStale` | the cert the Omada controller on brain serves (admin UI or guest portal) is older than the wildcard cert-manager held 3 days ago, so `omada-cert-sync` on brain has stopped copying renewals | warning |
-| `OmadaCertExpiringSoon` | the cert Omada serves is under 7 days (last-resort floor) | critical |
+| `OmadaCertExpiringSoon` | the cert Omada serves is under 7 days (last-resort floor) | warning |
 | `OmadaCertProbeFailing` | the Omada TLS probe has had no successful handshake for an hour, or reports nothing | warning |
 
 The gateway and Omada have no days-left warning. cert-manager renews at 2/3
@@ -876,8 +876,9 @@ cycle or sits a day from it. So the alerts key on state instead:
 renewal failed), `TLSGatewayCertStale` and `OmadaCertSyncStale` (what is served
 trails what cert-manager held 6h / 3 days ago: renewed but not loaded or
 synced). Each compares two expiries, so none depends on the lifetime. The one
-fixed floor is 7 days, critical (`CertManagerCertExpiringSoon`,
-`TLSCertExpiryImminent`, `OmadaCertExpiringSoon`); at a 45-day lifetime it
+fixed floor is 7 days: critical for `CertManagerCertExpiringSoon` and
+`TLSCertExpiryImminent`, warning for `OmadaCertExpiringSoon` (Omada has no
+critical tier); at a 45-day lifetime it
 leaves 8 days after the renewal point. The `kubeadm` 30-day warning is
 unchanged: those certs aren't cert-manager's.
 

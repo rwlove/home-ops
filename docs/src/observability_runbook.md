@@ -974,6 +974,7 @@ CR today.
 | No logs for an app in Loki | Agent → aggregator → Loki pipeline, in that order (see Loki section) |
 | No traces for an app in Tempo | App emitting OTLP at all? Then collector `memory_limiter`, then CNP egress (see Tempo section) |
 | A `CertManager*` or `TLSCert*` alert | See "Certificate expiry" above: Certificate → Order → Challenge for cert-manager certs, `kubeadm certs` for the apiserver |
+| `PrMcpRestrictedFilterEmpty` / `PrMcpRestrictedFilterSkipped` | The pr-mcp restricted-name filter (`prmcp_restricted_filter_*` gauges). Empty: required but no list loaded, check the `pr-mcp-restricted-names` ExternalSecret. Skipped: a malformed `re:` entry was dropped and is not enforced, fix the regex in the `data-classification` 1Password item and run `just k8s dataclass-sync`; `just k8s dataclass-sync --check` shows the live count (counts only). See [`pr_mcp_restricted_name_filter.md`](pr_mcp_restricted_name_filter.md) |
 | Grafana dashboard renders blank/broken after a ConfigMap edit | Confirm the dashboard JSON is valid and the `grafana_folder` annotation matches an existing provider path — a downloaded dashboard with no matching `dashboardProviders` entry crashes the init container, not just the panel |
 
 ## What this is NOT

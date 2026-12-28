@@ -17,7 +17,8 @@
 # Sync (default): validate the list and scan this checkout with it (a list
 # that would fail CI on main is refused), then set the repo secret, the count
 # variable and the local file. --check: compare entry counts only, change
-# nothing. Names are never printed: values travel through env and stdin only.
+# nothing; it also reports the pr-mcp skipped-entry count from Prometheus
+# (expected 0; a skipped malformed `re:` entry is not enforced). Names are never printed: values travel through env and stdin only.
 #
 # Usage: tools/dataclass-sync.sh [--check|--dry-run]
 #        (or: just k8s dataclass-sync [--check|--dry-run])
@@ -72,6 +73,17 @@ if [[ $MODE == check ]]; then
   report "local file" "$( [[ -r $LOCAL_FILE ]] && count <"$LOCAL_FILE" || echo missing)"
   report "pr-mcp filter (loaded entries)" "$(kubectl get --raw "$PROM_PATH?query=max(prmcp_restricted_filter_entries)" 2>/dev/null \
     | jq -r '.data.result[0].value[1] // "no-data"' 2>/dev/null || echo unreachable)"
+  # Malformed `re:` entries pr-mcp skipped at start (not enforced). Expected 0.
+  # no-data = the pr-mcp image that exports the gauge has not shipped yet or
+  # Prometheus has no series: informational, not drift.
+  skipped=$(kubectl get --raw "$PROM_PATH?query=max(prmcp_restricted_filter_skipped)" 2>/dev/null \
+    | jq -r '.data.result[0].value[1] // "no-data"' 2>/dev/null || echo unreachable)
+  case $skipped in
+    0) mark=ok ;;
+    no-data | unreachable) mark=n/a ;;
+    *) mark=DRIFT; drift=1 ;;
+  esac
+  printf '  %-34s %-6s %s\n' "pr-mcp filter (skipped entries)" "$skipped" "$mark"
   echo "  (Windmill restricted-name-audit returns its loaded entry count in each run's result.)"
   exit $drift
 fi

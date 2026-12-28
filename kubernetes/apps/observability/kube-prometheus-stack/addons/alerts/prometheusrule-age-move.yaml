@@ -111,11 +111,12 @@ spec:
             summary: "{{ $labels.instance }} bulk storage volume is predicted to fill within 30 days"
             description: "A linear fit over the last 7 days projects the bulk storage volume on {{ $labels.instance }} to run out of space within 30 days. Review growth (on brain, age-move shifts files to beast, so check both hosts) and free or extend space.\n  VALUE = {{ $value | humanize1024 }}B projected free in 30d"
         # beast also hosts the Longhorn backup target, so it gets an earlier
-        # static line than the 85% rule.
+        # static line than the 85% rule. Capped at 85% so only one of the two
+        # fires: above 85% BulkStorageFilling takes over.
         - alert: BulkStorageBeastFilling
           expr: |
             100 * (1 - node_filesystem_avail_bytes{instance=~"beast\\..*:9100", mountpoint="/mnt/mass_storage"}
-                     / node_filesystem_size_bytes{instance=~"beast\\..*:9100", mountpoint="/mnt/mass_storage"}) > 80
+                     / node_filesystem_size_bytes{instance=~"beast\\..*:9100", mountpoint="/mnt/mass_storage"}) > 80 <= 85
           for: 1h
           labels:
             severity: warning

@@ -14,6 +14,10 @@ node-shell node:
     kubectl debug node/{{ node }} -n kube-system -it --image='mirror.gcr.io/alpine:latest' --profile sysadmin
     kubectl delete pod -n kube-system -l app.kubernetes.io/managed-by=kubectl-debug
 
+[doc('Power on a switched-off node with Wake-on-LAN, sent from a peer node; [--dry-run|--force] <node>')]
+wake-node *args:
+    cd "{{ justfile_directory() }}" && tools/wake-node.sh {{ args }}
+
 [doc('Drop a netshoot pod for ad-hoc network debugging')]
 netshoot:
     kubectl run -it --rm netshoot --image=ghcr.io/nicolaka/netshoot --restart=Never -- /bin/bash

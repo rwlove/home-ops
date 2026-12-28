@@ -241,6 +241,26 @@ ssh root@${NFS_HOST_0} 'nfsiostat 1 5'
 
 Background reading: <https://www.redhat.com/en/blog/using-nfsstat-nfsiostat>.
 
+## Powered-off node (Wake-on-LAN)
+
+A node that was shut down (`systemctl poweroff`, or a power-loss setting that
+leaves it off) can be powered on remotely without touching its button:
+
+```bash
+just k8s wake-node --dry-run worker1   # resolve the MAC and the sending peer
+just k8s wake-node worker1             # send the magic packet
+```
+
+The recipe reads the node's NIC MAC from Prometheus (`node_network_info`, last
+30 days, so the node does not need to be up), then sends the packet with
+busybox `ether-wake` from a `kubectl debug node/<peer>` pod on another Ready
+node. It refuses a peer that is not on the target's L2 segment, because the
+broadcast does not cross a router.
+
+The target needs Wake on LAN enabled in its BIOS and its NIC armed
+(`ethtool <if>` shows `Wake-on: g`). The ThinkCentre M910x BIOS baseline sets
+both. A woken M910x was back on the network about 40 s after the packet.
+
 ## External access (out-of-band)
 
 If the cluster is fully borked and you need to reach a node from outside the LAN,

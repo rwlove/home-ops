@@ -210,6 +210,31 @@ spec:
               Reloader restarts the pod and the log should show
               `restricted-name filter: ACTIVE`.
 
+        # --- pr-mcp skipped a malformed `re:` entry. The filter drops an
+        # entry it cannot compile (counted, never raised), so the entry is
+        # not enforced and the only other trace is the startup log. The
+        # gauge is set once at pod start. Absent until the pr-mcp image
+        # that exports prmcp_restricted_filter_skipped ships (an absent
+        # series does not fire). `for: 10m` rides out a rollout where the
+        # new pod is scraped before its predecessor's series goes stale.
+        # See docs/src/pr_mcp_restricted_name_filter.md. ---
+        - alert: PrMcpRestrictedFilterSkipped
+          expr: |
+            prmcp_restricted_filter_skipped{namespace="mcp-system"} > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "pr-mcp skipped a malformed restricted-name entry — it is not enforced"
+            description: >-
+              pr-mcp skipped {{ $value }} malformed `re:` entry(ies) in the
+              restricted-name list, so those entries are not enforced by the
+              pre-post filter. Fix the regex(es) in the 1Password item
+              `data-classification` (field `restricted_app_names`); run
+              `just k8s dataclass-sync` to push the corrected list, and
+              Reloader restarts the pod when the Secret changes. Do not
+              paste the entries into a ticket or PR.
+
         # --- High-error-rate alert via normalized recording rule.
         # Adding a backend = adding its mcp.recording.<x>.rules group;
         # this alert automatically fans out across all backends

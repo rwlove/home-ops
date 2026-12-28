@@ -78,7 +78,12 @@ counts across all of them (including this pod's
   `PrMcpRestrictedFilterEmpty` (required but nothing loaded, 5m), from the
   pod's `prmcp_restricted_filter_*` gauges. `MCPBackendScrapeFailed`
   (`backend: pr`) fires if those gauges stop being scraped.
-- A malformed `re:` entry is skipped and counted, never raised.
+- A malformed `re:` entry is skipped and counted, never raised. The count is
+  exported as `prmcp_restricted_filter_skipped` (set at pod start), and
+  `PrMcpRestrictedFilterSkipped` fires if it stays above 0 for 10m, because a
+  skipped entry is not enforced. `just k8s dataclass-sync --check` reports the
+  same count (expected 0). The gauge ships in a pr-mcp image newer than
+  v0.3.0-1; until the pin moves, the series is absent and the alert cannot fire.
 
 ## Rollout and end-to-end verification
 

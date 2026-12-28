@@ -1,0 +1,64 @@
+---
+# promtool unit tests for prometheusrule.yaml (PrMcpRestrictedFilterSkipped).
+# Not a Kubernetes manifest: deliberately absent from kustomization.yaml.
+#
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+# Locally, from the repo root (needs yq + docker or podman):
+#
+#   tools/test-prometheusrules.sh kubernetes/apps/mcp-system
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # The gauge is 0 (clean list): nothing fires.
+  - name: clean list fires nothing
+    interval: 1m
+    input_series:
+      - series: 'prmcp_restricted_filter_skipped{namespace="mcp-system", pod="pr-mcp-0"}'
+        values: "0x60"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PrMcpRestrictedFilterSkipped
+        exp_alerts: []
+
+  # Two entries skipped: pending for 10m, firing after.
+  - name: skipped entries fire after 10m
+    interval: 1m
+    input_series:
+      - series: 'prmcp_restricted_filter_skipped{namespace="mcp-system", pod="pr-mcp-0"}'
+        values: "2x60"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: PrMcpRestrictedFilterSkipped
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: PrMcpRestrictedFilterSkipped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: mcp-system
+              pod: pr-mcp-0
+            exp_annotations:
+              summary: "pr-mcp skipped a malformed restricted-name entry — it is not enforced"
+              description: >-
+                pr-mcp skipped 2 malformed `re:` entry(ies) in the
+                restricted-name list, so those entries are not enforced by the
+                pre-post filter. Fix the regex(es) in the 1Password item
+                `data-classification` (field `restricted_app_names`); run
+                `just k8s dataclass-sync` to push the corrected list, and
+                Reloader restarts the pod when the Secret changes. Do not
+                paste the entries into a ticket or PR.
+
+  # Image not yet shipped: the series is absent, so nothing fires.
+  - name: absent metric fires nothing
+    interval: 1m
+    input_series:
+      - series: 'prmcp_restricted_filter_entries{namespace="mcp-system", pod="pr-mcp-0"}'
+        values: "26x60"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PrMcpRestrictedFilterSkipped
+        exp_alerts: []

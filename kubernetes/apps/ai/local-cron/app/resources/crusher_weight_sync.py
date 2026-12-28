@@ -22,6 +22,10 @@ stream reset — EOF / connection reset / deadline / 5xx), it retries the reconc
 ONCE before gating; upsert_weight is date-idempotent so the retry can't
 double-write. A tool-level logical error is never retried — it surfaces.
 
+Exit status: 0 on every designed path (silent, sent, skipped agent, unparsed
+sentinel) EXCEPT errors>0 that survives the retry: that exits 3 (after the
+email), so the Job reports Failed. See EXIT_SYNC_ERRORS.
+
 Data classification: all reasoning runs on the LOCAL kagent model; every weight
 value stays in-cluster. The only thing leaving is the short correction summary
 notify-mcp relays to Robert (a Robert-locked private sink). Stdlib only.
@@ -93,6 +97,14 @@ _TRANSIENT_RE = re.compile(
     r"upstream connect error|\bunavailable\b|\b50[0234]\b",
     re.IGNORECASE,
 )
+
+
+# Exit status when the reconcile ended with errors>0 AFTER the one transient
+# retry. Distinct from 1 (an uncaught exception) so the CronJob's
+# podFailurePolicy can fail the Job immediately on this code without a second
+# pod re-running the agent: the email is already sent by the time we exit, and
+# a re-run would send it again. Keep in sync with cronjob-crusher-weight-sync.yaml.
+EXIT_SYNC_ERRORS = 3
 
 
 def log(m):
@@ -213,6 +225,13 @@ def main():
     else:
         log("routine run (creates=%d skips=%d, no updates/errors) — silent" % (creates, skips))
         log("CRUSHER_WEIGHT_SYNC_RESULT=silent")
+    # Persistent errors (still errors>0 after the transient retry above) fail
+    # the Job so KubeJobFailed / Job status catches them, not only the email.
+    # Decided LAST: the email is already out. A transient blip that the retry
+    # cleared has errors==0 here and exits 0.
+    if errors > 0:
+        log("CRUSHER_WEIGHT_SYNC_RESULT=failed errors=%d — exiting %d" % (errors, EXIT_SYNC_ERRORS))
+        return EXIT_SYNC_ERRORS
     return 0
 
 

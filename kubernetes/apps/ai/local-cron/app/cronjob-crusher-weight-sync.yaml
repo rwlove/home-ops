@@ -42,9 +42,19 @@ spec:
       # ONE real retry, in a FRESH pod (restartPolicy: Never below). OnFailure +
       # backoffLimit 1 meant ZERO effective retries: the Job failed as soon as
       # the container restarted and deleted the pod (see warren-plan-refresh).
-      # Safe: the runner exits 0 on every designed path, its email is non-fatal
-      # and last, and upsert_weight is date-idempotent.
+      # Safe: upsert_weight is date-idempotent and the email is non-fatal and
+      # last. The runner exits 3 when errors>0 survives its own transient retry
+      # (email already sent); podFailurePolicy below fails the Job on that code
+      # at once, so the retry pod never re-runs the agent or re-sends the email.
+      # backoffLimit 1 stays for infra failures (eviction, OOM, node loss).
       backoffLimit: 1
+      podFailurePolicy:
+        rules:
+          - action: FailJob
+            onExitCodes:
+              containerName: weight-sync
+              operator: In
+              values: [3]
       # > the client's worst-case A2A budget so the client's graceful timeout
       # fires first and exits 0 (silent), rather than the Job deadline killing
       # it. Each attempt may make ONE extra agent call on a transient transport

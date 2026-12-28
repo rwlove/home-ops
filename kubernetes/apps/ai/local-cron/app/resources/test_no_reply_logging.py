@@ -88,6 +88,44 @@ class CrusherWeightSync(unittest.TestCase):
         self.assertNotIn(MARK, out)
         self.assertIn("CRUSHER_WEIGHT_SYNC_RESULT=sent", out)
 
+    def test_persistent_errors_exit_nonzero_after_email(self):
+        # Logical error (no transient marker): no retry, email sent, exit 3.
+        sent = []
+        with mock.patch.object(a2a_client, "call_agent",
+                               return_value=("bad value %s\n%s" % (MARK, self.SENT % (0, 2)), "completed")) as ca, \
+             mock.patch.object(crusher_weight_sync, "notify_email",
+                               side_effect=lambda *a: sent.append(a) or 200), \
+             mock.patch.object(crusher_weight_sync.time, "sleep"):
+            rc, out = run_main(crusher_weight_sync)
+        self.assertEqual(rc, crusher_weight_sync.EXIT_SYNC_ERRORS)
+        self.assertEqual(rc, 3)
+        self.assertEqual(ca.call_count, 1)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("CRUSHER_WEIGHT_SYNC_RESULT=failed errors=2", out)
+        self.assertNotIn(MARK, out)
+
+    def test_transient_error_cleared_by_retry_exits_zero(self):
+        rc, _ = self._run("connection reset\n" + self.SENT % (0, 1), self.SENT % (0, 0))
+        self.assertEqual(rc, 0)
+
+    def test_transient_error_persisting_after_retry_exits_nonzero(self):
+        rc, out = self._run("connection reset\n" + self.SENT % (0, 1),
+                            "connection reset\n" + self.SENT % (0, 1))
+        self.assertEqual(rc, 3)
+        self.assertIn("parsed-after-retry", out)
+
+    def test_error_exit_even_if_email_delivery_fails(self):
+        with mock.patch.object(a2a_client, "call_agent",
+                               return_value=("bad\n" + self.SENT % (0, 1), "completed")), \
+             mock.patch.object(crusher_weight_sync, "notify_email", side_effect=OSError("x")):
+            rc, out = run_main(crusher_weight_sync)
+        self.assertEqual(rc, 3)
+        self.assertIn("delivery-failed", out)
+
+    def test_updates_without_errors_exit_zero(self):
+        rc, _ = self._run(self.SENT % (1, 0))
+        self.assertEqual(rc, 0)
+
     def test_no_sentinel(self):
         _, out = self._run("unparseable %s" % MARK)
         self.assertNotIn(MARK, out)

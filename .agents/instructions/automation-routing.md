@@ -33,6 +33,10 @@ The pattern is installed from git by the private ansible repo (role
 weekly Flux GitOps audit: the `gitops-operator` persona plus
 fluxcd/agent-skills, Saturday 09:00 ET, a problems-only email and at most 3
 draft PRs. It runs on the workstation, not in the cluster.
+The second is the weekly reference-repo review (role
+`desktop/reference_repo_review`, skill `.agents/skills/reference-repo-review.md`):
+Saturday 03:30 ET, report emailed at 05:00 ET, and at most one draft PR
+that updates `.agents/reference-repos.yaml`.
 
 Recipe for any Claude-tier recurring job:
 

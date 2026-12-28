@@ -27,8 +27,9 @@ container start. The quadlet drop-in
 `/etc/containers/systemd/omada.container.d/10-cert.conf` bind-mounts
 `/opt/omada/cert` at `/cert` read-only.
 
-`cert-manager` renews the wildcard ~30 days before its 90-day expiry and
-rewrites the Secret. The daily timer fetches it, validates it (cert/key
+`cert-manager` renews the wildcard at 2/3 of its lifetime (~30 days before
+a 90-day expiry; 21 and 15 days as Let's Encrypt shortens to 64 and 45 days)
+and rewrites the Secret. The daily timer fetches it, validates it (cert/key
 match, covers both hostnames, > 7 days left), and compares fingerprints.
 On the renewal day it installs the new pair into `/opt/omada/cert`,
 restarts `omada.service`, and waits until both `127.0.0.1:8043` and
@@ -166,8 +167,9 @@ Exit codes: **0** ok or no-op, **1** needs attention (the unit shows failed),
 
 Brain's node-exporter doesn't export systemd unit state, so a failed unit
 shows up only in `systemctl --failed` and the journal. The cluster-side
-backstop is a blackbox probe plus `OmadaCertExpiringSoon` /
-`OmadaCertProbeFailing` alerts. They are **pending #17625**: until that
+backstop is a blackbox probe plus `OmadaCertSyncStale` (served cert older
+than the wildcard cert-manager held 3 days ago), `OmadaCertExpiringSoon`
+(under 7 days) and `OmadaCertProbeFailing` alerts. They are **pending #17625**: until that
 merges, the journal is the only signal.
 
 ## Manual rollback

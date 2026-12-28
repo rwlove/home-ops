@@ -859,16 +859,28 @@ alerted on any certificate's expiry:
 | `CertManagerCertExpiringSoon` | a Certificate expires in under 7 days | critical |
 | `CertManagerCertNotReady` | a Certificate has been Ready≠True for 30m | warning |
 | `CertManagerAbsent` | no healthy controller scrape for 30m, so none of the above can fire | warning |
-| `TLSCertExpiringSoon` | a served cert is under 30 days (apiserver) or under 14 days (gateway), down to 7 days | warning |
-| `TLSCertExpiryImminent` | a served cert is under 7 days | critical |
+| `TLSCertExpiringSoon` | a kubeadm apiserver cert is under 30 days, down to 7 days | warning |
+| `TLSGatewayCertStale` | a gateway serves a cert older than the one cert-manager has held for 6h (renewed, but not loaded) | warning |
+| `TLSCertExpiryImminent` | a served cert (apiserver or gateway) is under 7 days | critical |
 | `TLSCertProbeFailing` | a TLS probe has had no successful handshake for an hour, or reports nothing | warning |
-| `OmadaCertExpiringSoon` | the cert the Omada controller on brain serves (admin UI or guest portal) is under 14 days, so `omada-cert-sync` on brain has stopped copying renewals | warning |
+| `OmadaCertSyncStale` | the cert the Omada controller on brain serves (admin UI or guest portal) is older than the wildcard cert-manager held 3 days ago, so `omada-cert-sync` on brain has stopped copying renewals | warning |
+| `OmadaCertExpiringSoon` | the cert Omada serves is under 7 days (last-resort floor) | warning |
 | `OmadaCertProbeFailing` | the Omada TLS probe has had no successful handshake for an hour, or reports nothing | warning |
 
-The gateway's served-cert warning is 14 days, not 30, because cert-manager
-renews at 1/3 of a cert's lifetime: Let's Encrypt moves to 64-day certs on
-2027-02-10, which renew at about 21 days left. `CertManagerCertRenewalOverdue`
-is the early warning for a failed renewal.
+The gateway and Omada have no days-left warning. cert-manager renews at 2/3
+of a cert's lifetime, and Let's Encrypt is shortening lifetimes: 90 days now,
+64 from 2027-02-10, 45 later, which renew at about 30, 21 and 15 days left. Any
+fixed line between 7 days and the renewal point either false-fires on a normal
+cycle or sits a day from it. So the alerts key on state instead:
+`CertManagerCertRenewalOverdue` (the cert's own renewal time has passed by 6h:
+renewal failed), `TLSGatewayCertStale` and `OmadaCertSyncStale` (what is served
+trails what cert-manager held 6h / 3 days ago: renewed but not loaded or
+synced). Each compares two expiries, so none depends on the lifetime. The one
+fixed floor is 7 days: critical for `CertManagerCertExpiringSoon` and
+`TLSCertExpiryImminent`, warning for `OmadaCertExpiringSoon` (Omada has no
+critical tier); at a 45-day lifetime it
+leaves 8 days after the renewal point. The `kubeadm` 30-day warning is
+unchanged: those certs aren't cert-manager's.
 
 What to do:
 
@@ -889,7 +901,7 @@ What to do:
   it (check Hubble drops from `blackbox-exporter`). The apiserver targets are
   a static list kept equal to kube-prometheus-stack's
   `kubeApiServer.endpoints`; update both when a control plane changes.
-- **`OmadaCertExpiringSoon`:** Omada runs on brain, off-cluster, and gets its
+- **`OmadaCertSyncStale` / `OmadaCertExpiringSoon`:** Omada runs on brain, off-cluster, and gets its
   cert from the `omada-cert-sync` systemd timer, which is not Flux-managed.
   On brain, `systemctl status omada-cert-sync.timer omada-cert-sync.service`
   and `journalctl -u omada-cert-sync.service`; then confirm cert-manager
@@ -973,8 +985,8 @@ CR today.
 | A real alert seems to have been missed | Check `ALERTS{alertstate="firing"}` against Pushover history, then walk the routing tree + active `Silence` CRs — don't assume delivery failure |
 | No logs for an app in Loki | Agent → aggregator → Loki pipeline, in that order (see Loki section) |
 | No traces for an app in Tempo | App emitting OTLP at all? Then collector `memory_limiter`, then CNP egress (see Tempo section) |
-| A `CertManager*` or `TLSCert*` alert | See "Certificate expiry" above: Certificate → Order → Challenge for cert-manager certs, `kubeadm certs` for the apiserver |
 | `PrMcpRestrictedFilterEmpty` / `PrMcpRestrictedFilterSkipped` | The pr-mcp restricted-name filter (`prmcp_restricted_filter_*` gauges). Empty: required but no list loaded, check the `pr-mcp-restricted-names` ExternalSecret. Skipped: a malformed `re:` entry was dropped and is not enforced, fix the regex in the `data-classification` 1Password item and run `just k8s dataclass-sync`; `just k8s dataclass-sync --check` shows the live count (counts only). See [`pr_mcp_restricted_name_filter.md`](pr_mcp_restricted_name_filter.md) |
+| A `CertManager*`, `TLSCert*`, `TLSGatewayCertStale` or `OmadaCert*` alert | See "Certificate expiry" above: Certificate → Order → Challenge for cert-manager certs, `kubeadm certs` for the apiserver |
 | Grafana dashboard renders blank/broken after a ConfigMap edit | Confirm the dashboard JSON is valid and the `grafana_folder` annotation matches an existing provider path — a downloaded dashboard with no matching `dashboardProviders` entry crashes the init container, not just the panel |
 
 ## What this is NOT

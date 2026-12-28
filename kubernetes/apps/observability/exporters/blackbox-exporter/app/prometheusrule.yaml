@@ -11,29 +11,36 @@ spec:
     # (probes.yaml). Until 2026-12-05 nothing probed TLS at all.
     #
     #   - TLSCertExpiringSoon (warning): kubeadm apiserver certs under 30
-    #     days, the gateway wildcard under 14 days.
-    #   - TLSCertExpiryImminent (critical): any of them under 7 days.
+    #     days, down to 7 days.
+    #   - TLSCertExpiryImminent (critical): any of them under 7 days. This is
+    #     the one fixed last-resort floor for the gateway wildcard.
+    #   - TLSGatewayCertStale (warning): a gateway serves an older cert than
+    #     cert-manager has held for 6h, so a renewed cert isn't being loaded.
     #   - TLSCertProbeFailing (warning): no successful handshake for an hour,
     #     or a Probe not reporting at all. A broken probe must not read as
     #     "nothing is expiring".
     #
-    # The two expiry alerts cover disjoint ranges, so a cert under 7 days
-    # pages once. They are separate alertnames on purpose: the Alertmanager
-    # inhibit rule matches alertname+namespace only, so one shared name would
-    # let a critical on one target mute the warning on every other target.
+    # TLSCertExpiringSoon and TLSCertExpiryImminent cover disjoint ranges, so
+    # a cert under 7 days pages once. They are separate alertnames on purpose:
+    # the Alertmanager inhibit rule matches alertname+namespace only, so one
+    # shared name would let a critical on one target mute the warning on
+    # every other target.
     #
-    # Why the gateway warns at 14 days, not 30: its cert is cert-manager's,
-    # renewed at 1/3 of its lifetime. Let's Encrypt certs drop from 90 to 64
-    # days on 2027-02-10 (renewal at about 21 days left), so a 30-day line
-    # would fire for about 9 days every cycle. CertManagerCertRenewalOverdue
-    # (cert-manager/app/prometheusrule.yaml) is the early warning for a
-    # failed renewal. 14 days is the backstop for a cert that renewed but
-    # isn't being served.
+    # Why the gateway has no days-left warning: its cert is cert-manager's,
+    # renewed at 2/3 of its lifetime, and Let's Encrypt is shortening
+    # lifetimes (90 days now, 64 from 2027-02-10, 45 later). Renewal then
+    # leaves about 30, 21 and 15 days, so any fixed line above 7 days is
+    # either too close to the renewal point (false alarm on a late retry) or
+    # would fire for part of every cycle. A failed renewal is
+    # CertManagerCertRenewalOverdue (cert-manager/app/prometheusrule.yaml),
+    # which keys on each cert's own renewal time. A renewed cert that the
+    # gateways aren't serving is TLSGatewayCertStale, which compares against
+    # what cert-manager held 6h ago, so it needs no lifetime either.
     #
-    # min_over_time, not the latest sample: if one gateway pod still serves
-    # the old cert after a renewal, the alert holds instead of flipping with
-    # the load balancer, and a missed scrape doesn't reset `for:`. After a
-    # fix, the alert clears within the 1h window.
+    # min_over_time, not the latest sample, on the expiry alerts: a missed
+    # scrape doesn't reset `for:` and a wedged target holds the alert instead
+    # of flipping with the load balancer. After a fix, the alert clears within
+    # the 1h window.
     #
     # Unit tests: prometheusrule.test.yaml.
     - name: tls-cert-expiry
@@ -44,31 +51,43 @@ spec:
             description: |-
               {{ $labels.instance }} ({{ $labels.job }}) serves a certificate that expires in
               {{ $value | humanizeDuration }}.
-              {{- if eq $labels.job "probe/observability/tls-gateways" }}
-              This is the cert-manager gateway wildcard and it should have renewed already.
-              Check CertManagerCertRenewalOverdue and `kubectl -n network describe certificate`.
-              If cert-manager shows the new cert, a gateway pod hasn't loaded the Secret:
-              restart that Envoy deployment.
-              {{- else }}
               This is a kubeadm cert, renewed only by a kubeadm upgrade or by
               `kubeadm certs renew all` on that control plane followed by a restart of
               its static pods. etcd and the other kubeadm certs on that node expire at
               the same time. `kubeadm certs check-expiration` on the node lists them.
-              {{- end }}
           expr: |-
-            (
-              min_over_time(probe_ssl_earliest_cert_expiry{job="probe/observability/tls-kube-apiserver"}[1h]) - time()
-                < 30 * 86400
-              or
-              min_over_time(probe_ssl_earliest_cert_expiry{job="probe/observability/tls-gateways"}[1h]) - time()
-                < 14 * 86400
-            )
+            min_over_time(probe_ssl_earliest_cert_expiry{job="probe/observability/tls-kube-apiserver"}[1h]) - time()
+              < 30 * 86400
             and
-            (
-              min_over_time(probe_ssl_earliest_cert_expiry{job=~"probe/observability/tls-(kube-apiserver|gateways)"}[1h]) - time()
-                >= 7 * 86400
-            )
+            min_over_time(probe_ssl_earliest_cert_expiry{job="probe/observability/tls-kube-apiserver"}[1h]) - time()
+              >= 7 * 86400
           for: 1h
+          labels:
+            severity: warning
+        # The served expiry is older than the one cert-manager held 6h ago, so
+        # a renewal landed in the Secret at least 6h ago and this gateway
+        # still serves the old cert (an Envoy SDS wedge, or a pod that didn't
+        # reload). Instant probe value per target, not min_over_time: a
+        # min_over_time window would hold the alert for an hour after a
+        # normal, seconds-long reload and trip `for:` on every renewal. The
+        # scalar is empty (the rule silent) if cert-manager's metric is gone;
+        # CertManagerAbsent covers that. Lifetime-independent: it compares two
+        # expiries, not a number of days.
+        - alert: TLSGatewayCertStale
+          annotations:
+            summary: Gateway {{ $labels.instance }} serves a cert cert-manager has already replaced
+            description: |-
+              {{ $labels.instance }} ({{ $labels.job }}) serves a certificate that expires
+              {{ $value | humanizeDuration }} before the one cert-manager has held for at
+              least 6h. The renewal worked, but this gateway pod hasn't loaded the new
+              Secret. Check `kubectl -n network describe certificate` for the current
+              notAfter, then restart that Envoy deployment. Left alone, every HTTPS route
+              behind it breaks at expiry (TLSCertExpiryImminent pages at 7 days).
+          expr: |-
+            scalar(max(certmanager_certificate_expiration_timestamp_seconds{job="cert-manager", exported_namespace="network", issuer_name="letsencrypt-production"} offset 6h))
+              - probe_ssl_earliest_cert_expiry{job="probe/observability/tls-gateways"}
+              > 3600
+          for: 30m
           labels:
             severity: warning
         - alert: TLSCertExpiryImminent
@@ -123,10 +142,13 @@ spec:
     # 2m probe, this one a 2h window of a 30m probe, and the description is
     # about the sync timer, not kubeadm or an Envoy gateway.
     #
-    #   - OmadaCertExpiringSoon (warning): under 14 days. cert-manager renews
-    #     with 30 days left (about 21 after Let's Encrypt's 64-day certs on
-    #     2027-02-10) and the timer runs daily, so under 14 days means the
-    #     sync has been failing for at least a week.
+    #   - OmadaCertSyncStale (warning): Omada still serves a cert older than
+    #     the wildcard cert-manager held 3 days ago, so the daily sync timer
+    #     has failed for at least 3 days. Compares two expiries, so it holds
+    #     for any Let's Encrypt lifetime (90, 64 or 45 days).
+    #   - OmadaCertExpiringSoon (warning): under 7 days. The fixed
+    #     last-resort floor; the sync script itself refuses to install a cert
+    #     with less than 7 days left.
     #   - OmadaCertProbeFailing (warning): no successful handshake for an
     #     hour. A down listener must not read as "nothing is expiring". The
     #     probe verifies the chain and name (module tls_omada_verify), so a
@@ -146,25 +168,51 @@ spec:
     # Unit tests: prometheusrule.test.yaml.
     - name: tls-omada-cert-expiry
       rules:
-        # min_over_time over 2h: the probe runs every 30m, so Prometheus's 5m
-        # lookback would leave the instant value stale most of the time. After
-        # a fix the alert clears within the 2h window.
+        # max_over_time over 2h: the probe runs every 30m, so Prometheus's 5m
+        # lookback would leave the instant value stale most of the time, and
+        # max (not min) takes the newest cert seen, so the alert clears on the
+        # first probe after the sync lands. `offset 3d` is cert-manager's
+        # expiry from 3 days ago: served older than that means a renewal has
+        # sat in the Secret for 3+ days with no sync (the timer is daily).
+        # A renewal 1 day ago leaves both sides equal and never fires, however
+        # long the lifetime. Empty if cert-manager's metric has no history
+        # (CertManagerAbsent covers that).
+        - alert: OmadaCertSyncStale
+          annotations:
+            summary: Omada on {{ $labels.instance }} serves a cert cert-manager replaced 3+ days ago
+            description: |-
+              The Omada controller on brain serves a certificate on {{ $labels.instance }}
+              that expires {{ $value | humanizeDuration }} before the wildcard
+              cert-manager has held for at least 3 days, so the omada-cert-sync timer
+              on brain has been failing since the renewal.
+              On brain: `systemctl status omada-cert-sync.timer omada-cert-sync.service` and
+              `journalctl -u omada-cert-sync.service`. The usual causes are a cluster-side
+              token or CA that no longer works, or a path that changed with a controller
+              migration (kubernetes/apps/network/omada-cert-sync/brain/README.md). If the
+              sync works but the served cert is old, the controller was not restarted.
+          expr: |-
+            scalar(max(certmanager_certificate_expiration_timestamp_seconds{job="cert-manager", exported_namespace="network", issuer_name="letsencrypt-production"} offset 3d))
+              - max_over_time(probe_ssl_earliest_cert_expiry{job="probe/observability/tls-omada"}[2h])
+              > 3600
+          for: 1h
+          labels:
+            severity: warning
+        # Hard floor, independent of lifetime and of cert-manager's metrics.
         - alert: OmadaCertExpiringSoon
           annotations:
             summary: Omada cert on {{ $labels.instance }} expires in {{ $value | humanizeDuration }}
             description: |-
               The Omada controller on brain serves a certificate on {{ $labels.instance }}
-              that expires in {{ $value | humanizeDuration }}. It should have been replaced
-              at about 30 days left, so the omada-cert-sync timer on brain has been failing.
+              that expires in {{ $value | humanizeDuration }}. The admin UI and the HTTPS
+              captive portal fail TLS at expiry. It should have been replaced at renewal
+              (15 to 30 days left), so the omada-cert-sync timer on brain has been failing.
               On brain: `systemctl status omada-cert-sync.timer omada-cert-sync.service` and
-              `journalctl -u omada-cert-sync.service`. The usual causes are a cluster-side
-              token or CA that no longer works, or a path that changed with a controller
-              migration (kubernetes/apps/network/omada-cert-sync/brain/README.md). Also check
+              `journalctl -u omada-cert-sync.service`; see OmadaCertSyncStale and
+              kubernetes/apps/network/omada-cert-sync/brain/README.md. Also check
               that cert-manager renewed the wildcard: `kubectl -n network describe certificate`.
-              If the sync works but the served cert is old, the controller was not restarted.
           expr: |-
             min_over_time(probe_ssl_earliest_cert_expiry{job="probe/observability/tls-omada"}[2h]) - time()
-              < 14 * 86400
+              < 7 * 86400
           for: 1h
           labels:
             severity: warning

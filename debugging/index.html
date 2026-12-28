@@ -2758,6 +2758,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#powered-off-node-wake-on-lan" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Powered-off node (Wake-on-LAN)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#external-access-out-of-band" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3094,6 +3105,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#powered-off-node-wake-on-lan" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Powered-off node (Wake-on-LAN)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#external-access-out-of-band" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3346,6 +3368,20 @@
 </span><span id="__span-11-10"><a id="__codelineno-11-10" name="__codelineno-11-10" href="#__codelineno-11-10"></a>ssh<span class="w"> </span>root@<span class="si">${</span><span class="nv">NFS_HOST_0</span><span class="si">}</span><span class="w"> </span><span class="s1">'nfsiostat 1 5'</span>
 </span></code></pre></div>
 <p>Background reading: <a href="https://www.redhat.com/en/blog/using-nfsstat-nfsiostat">https://www.redhat.com/en/blog/using-nfsstat-nfsiostat</a>.</p>
+<h2 id="powered-off-node-wake-on-lan">Powered-off node (Wake-on-LAN)<a class="headerlink" href="#powered-off-node-wake-on-lan" title="Permanent link">&para;</a></h2>
+<p>A node that was shut down (<code>systemctl poweroff</code>, or a power-loss setting that
+leaves it off) can be powered on remotely without touching its button:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>just<span class="w"> </span>k8s<span class="w"> </span>wake-node<span class="w"> </span>--dry-run<span class="w"> </span>worker1<span class="w">   </span><span class="c1"># resolve the MAC and the sending peer</span>
+</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>just<span class="w"> </span>k8s<span class="w"> </span>wake-node<span class="w"> </span>worker1<span class="w">             </span><span class="c1"># send the magic packet</span>
+</span></code></pre></div>
+<p>The recipe reads the node's NIC MAC from Prometheus (<code>node_network_info</code>, last
+30 days, so the node does not need to be up), then sends the packet with
+busybox <code>ether-wake</code> from a <code>kubectl debug node/&lt;peer&gt;</code> pod on another Ready
+node. It refuses a peer that is not on the target's L2 segment, because the
+broadcast does not cross a router.</p>
+<p>The target needs Wake on LAN enabled in its BIOS and its NIC armed
+(<code>ethtool &lt;if&gt;</code> shows <code>Wake-on: g</code>). The ThinkCentre M910x BIOS baseline sets
+both. A woken M910x was back on the network about 40 s after the packet.</p>
 <h2 id="external-access-out-of-band">External access (out-of-band)<a class="headerlink" href="#external-access-out-of-band" title="Permanent link">&para;</a></h2>
 <p>If the cluster is fully borked and you need to reach a node from outside the LAN,
 there is an out-of-band path through the home router that doesn't depend on

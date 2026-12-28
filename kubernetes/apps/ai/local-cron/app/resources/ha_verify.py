@@ -80,6 +80,15 @@ and the 2026-11-27 production email of the smart-home triage):
    is not a down claim is DROPPED when every device behind it has a numeric
    battery level of at least BATTERY_OK_PCT.
 
+9. ACKNOWLEDGED-KNOWN ENTITIES (2026-12-28, Rob's standing rule of 2026-12-27:
+   don't report the reolink-frontdoor outage or the wled-bush alert). The env
+   var HA_VERIFY_ACKNOWLEDGED_ENTITIES (comma-separated entity_ids, set on
+   cronjob-smart-home-triage.yaml) lists entities Rob has acknowledged. A chunk
+   is DROPPED when it names at least one entity_id and EVERY entity it names is
+   on the list; a chunk that also names an unlisted entity is kept untouched.
+   Exact entity_id match, no prefixes. Unset or empty = no-op. This runs first
+   and needs no HA access, so it still applies when HA is unreachable.
+
 recheck_verdict() is the deterministic re-check for triage_run's transient
 recheck: "present" when the named entities are still down, or none of them
 changed since the sweep; "cleared" when a down claim's entities all recovered;
@@ -412,6 +421,34 @@ def _strip_dismissals(chunk, facts):
     return stripped.rstrip() + " " + flag
 
 
+def _acknowledged_entities():
+    """The operator-acknowledged entity_ids from HA_VERIFY_ACKNOWLEDGED_ENTITIES
+    (comma-separated, case-insensitive). Empty set when unset."""
+    raw = os.environ.get("HA_VERIFY_ACKNOWLEDGED_ENTITIES", "")
+    return frozenset(e.strip().lower() for e in raw.split(",") if e.strip())
+
+
+def _drop_acknowledged(body, log=None):
+    """Drop every chunk whose named entity_ids are ALL acknowledged. Returns the
+    body unchanged when nothing matched (byte-for-byte), else the remaining
+    chunks joined (possibly empty -- the caller's send-gate then goes silent
+    exactly as for an ALL CLEAR)."""
+    ack = _acknowledged_entities()
+    if not ack:
+        return body
+    kept, dropped = [], False
+    for chunk in longhorn_verify._split_chunks(body):
+        named = set(_ENTITY.findall(chunk))
+        if named and named <= ack:
+            dropped = True
+            if log:
+                log("ha-verify: dropped chunk -- acknowledged-known entity %s"
+                    % ", ".join(sorted(named)))
+            continue
+        kept.append(chunk)
+    return "\n\n".join(kept).rstrip() if dropped else body
+
+
 def _check_chunk(chunk, facts, now):
     """Return (new_chunk_or_None, reason). None = drop the chunk."""
     reasons = []
@@ -518,6 +555,7 @@ def verify(body, log=None, render=None, now=None, history=None):
     `history(ids, start, end)` reads the recorder; it defaults to the live API
     only when `render` does too."""
     try:
+        body = _drop_acknowledged(body, log=log)
         ids = _lookup_ids(body)
         if ids:
             if render is None:

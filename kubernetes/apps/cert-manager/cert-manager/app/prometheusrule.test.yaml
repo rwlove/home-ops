@@ -213,3 +213,83 @@ tests:
                 it's missing, certificate renewal and expiry alerts can't fire,
                 and if the controller itself is down nothing renews. Check
                 `kubectl -n cert-manager get pods` and the controller logs.
+
+  # Let's Encrypt lifetimes 90d (now), 64d (from 2027-02-10) and 45d (later):
+  # cert-manager renews at 2/3 of the lifetime, so the time left at the
+  # renewal point is 30d, about 21d and 15d. The overdue rule keys on each
+  # cert's own renewal time, not on days left, so one threshold serves all
+  # three. The 90d case is "failed renewal fires the overdue warning" above
+  # (expiry 30d out); these two are the shorter lifetimes. Renewal time is
+  # t=0 as there, expiry 21d and 15d out: fires after 6h15m while still
+  # above the 7d hand-off, and the critical stays silent.
+  - name: failed renewal fires at the renewal point (64d lifetime)
+    interval: 1m
+    input_series:
+      - series: 'up{job="cert-manager", namespace="cert-manager"}'
+        values: "1x420"
+      - series: 'certmanager_certificate_renewal_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard"}'
+        values: "0x420"
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard"}'
+        values: "1843200x420"
+    alert_rule_test:
+      - eval_time: 6h10m
+        alertname: CertManagerCertRenewalOverdue
+        exp_alerts: []
+      - eval_time: 6h30m
+        alertname: CertManagerCertRenewalOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              exported_namespace: network
+              name: gateway-wildcard
+            exp_annotations:
+              summary: Certificate network/gateway-wildcard failed to renew
+              description: |-
+                network/gateway-wildcard passed its renewal time
+                6h 30m 0s ago and still hasn't renewed, so issuance
+                is failing. The current cert is still valid. Check
+                `kubectl -n network describe certificate gateway-wildcard`,
+                then its CertificateRequest, Order and Challenge (`kubectl get
+                certificaterequest,order,challenge -n network`). For
+                Let's Encrypt, look for ACME errors (429 = rate limit) and Hubble
+                POLICY_DENIED drops from cert-manager to the ACME, Cloudflare or DoH
+                endpoints in cert-manager/app/cnp-allow.yaml.
+      - eval_time: 6h30m
+        alertname: CertManagerCertExpiringSoon
+        exp_alerts: []
+
+  - name: failed renewal fires at the renewal point (45d lifetime)
+    interval: 1m
+    input_series:
+      - series: 'up{job="cert-manager", namespace="cert-manager"}'
+        values: "1x420"
+      - series: 'certmanager_certificate_renewal_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard"}'
+        values: "0x420"
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard"}'
+        values: "1296000x420"
+    alert_rule_test:
+      - eval_time: 6h10m
+        alertname: CertManagerCertRenewalOverdue
+        exp_alerts: []
+      - eval_time: 6h30m
+        alertname: CertManagerCertRenewalOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              exported_namespace: network
+              name: gateway-wildcard
+            exp_annotations:
+              summary: Certificate network/gateway-wildcard failed to renew
+              description: |-
+                network/gateway-wildcard passed its renewal time
+                6h 30m 0s ago and still hasn't renewed, so issuance
+                is failing. The current cert is still valid. Check
+                `kubectl -n network describe certificate gateway-wildcard`,
+                then its CertificateRequest, Order and Challenge (`kubectl get
+                certificaterequest,order,challenge -n network`). For
+                Let's Encrypt, look for ACME errors (429 = rate limit) and Hubble
+                POLICY_DENIED drops from cert-manager to the ACME, Cloudflare or DoH
+                endpoints in cert-manager/app/cnp-allow.yaml.
+      - eval_time: 6h30m
+        alertname: CertManagerCertExpiringSoon
+        exp_alerts: []

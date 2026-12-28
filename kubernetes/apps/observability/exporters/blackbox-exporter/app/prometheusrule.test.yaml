@@ -1,7 +1,7 @@
 ---
 # promtool unit tests for prometheusrule.yaml (TLSCertExpiringSoon,
-# TLSCertExpiryImminent, TLSCertProbeFailing, OmadaCertExpiringSoon,
-# OmadaCertProbeFailing). Not a Kubernetes manifest:
+# TLSCertExpiryImminent, TLSGatewayCertStale, TLSCertProbeFailing,
+# OmadaCertSyncStale, OmadaCertExpiringSoon, OmadaCertProbeFailing). Not a Kubernetes manifest:
 # deliberately absent from kustomization.yaml.
 #
 # Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
@@ -48,7 +48,8 @@ tests:
         exp_alerts: []
 
   # master1's apiserver cert at 20d: warning after `for: 1h` (not at 50m).
-  # A gateway at 20d does NOT warn: its line is 14d.
+  # A gateway at 20d does NOT warn: it has no days-left warning, only the 7d
+  # floor and TLSGatewayCertStale.
   - name: kubeadm cert under 30 days warns, gateway at 20 days does not
     interval: 1m
     input_series:
@@ -83,15 +84,46 @@ tests:
         alertname: TLSCertExpiryImminent
         exp_alerts: []
 
-  # Gateway cert at 10d: warns (gateway branch of the description).
-  - name: gateway cert under 14 days warns
-    interval: 1m
+  # Gateway cert at 10d with cert-manager reporting the same cert: no
+  # days-left warning and no stale alert. The gateway has only the 7d floor.
+  - name: gateway at 10 days with cert-manager in sync fires nothing
+    interval: 2m
     input_series:
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard", issuer_name="letsencrypt-production"}'
+        values: "864000x300"
       - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-gateways", instance="10.45.0.12:443", namespace="observability"}'
-        values: "864000x180"
+        values: "864000x300"
     alert_rule_test:
-      - eval_time: 2h
+      - eval_time: 8h
         alertname: TLSCertExpiringSoon
+        exp_alerts: []
+      - eval_time: 8h
+        alertname: TLSGatewayCertStale
+        exp_alerts: []
+      - eval_time: 8h
+        alertname: TLSCertExpiryImminent
+        exp_alerts: []
+
+  # Lifetime 90d: cert-manager renews at t=1h (new expiry 90d out) and the
+  # gateway pod keeps serving the old cert. The alert needs cert-manager's
+  # value from 6h ago to be the new cert, so it is true from t=7h and fires
+  # after `for: 30m`: not at 7h20m, yes at 8h.
+  - name: gateway serving a replaced cert fires after 6h (90d lifetime)
+    interval: 2m
+    input_series:
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard", issuer_name="letsencrypt-production"}'
+        values: "3456000x29 7779600x250"
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-gateways", instance="10.45.0.12:443", namespace="observability"}'
+        values: "3456000x280"
+    alert_rule_test:
+      - eval_time: 6h50m
+        alertname: TLSGatewayCertStale
+        exp_alerts: []
+      - eval_time: 7h20m
+        alertname: TLSGatewayCertStale
+        exp_alerts: []
+      - eval_time: 8h
+        alertname: TLSGatewayCertStale
         exp_alerts:
           - exp_labels:
               severity: warning
@@ -99,43 +131,114 @@ tests:
               instance: 10.45.0.12:443
               namespace: observability
             exp_annotations:
-              summary: TLS cert on 10.45.0.12:443 expires in 9d 22h 0m 0s
+              summary: Gateway 10.45.0.12:443 serves a cert cert-manager has already replaced
               description: |-
-                10.45.0.12:443 (probe/observability/tls-gateways) serves a certificate that expires in
-                9d 22h 0m 0s.
-                This is the cert-manager gateway wildcard and it should have renewed already.
-                Check CertManagerCertRenewalOverdue and `kubectl -n network describe certificate`.
-                If cert-manager shows the new cert, a gateway pod hasn't loaded the Secret:
-                restart that Envoy deployment.
-
-  # A gateway pod serves the old 10d cert until t=2h, then the renewed one.
-  # min_over_time holds the warning while the old cert is in the 1h window
-  # (still firing at 2h30m) and clears once it leaves (3h05m).
-  - name: warning holds while the old cert is in the window, then clears
-    interval: 1m
-    input_series:
-      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-gateways", instance="10.45.0.13:443", namespace="observability"}'
-        values: "864000x120 6912000x120"
-    alert_rule_test:
-      - eval_time: 2h30m
+                10.45.0.12:443 (probe/observability/tls-gateways) serves a certificate that expires
+                50d 1h 0m 0s before the one cert-manager has held for at
+                least 6h. The renewal worked, but this gateway pod hasn't loaded the new
+                Secret. Check `kubectl -n network describe certificate` for the current
+                notAfter, then restart that Envoy deployment. Left alone, every HTTPS route
+                behind it breaks at expiry (TLSCertExpiryImminent pages at 7 days).
+      - eval_time: 8h
         alertname: TLSCertExpiringSoon
+        exp_alerts: []
+
+  # Lifetime 64d: cert-manager renews at t=1h (new expiry 64d out) and the
+  # gateway pod keeps serving the old cert. The alert needs cert-manager's
+  # value from 6h ago to be the new cert, so it is true from t=7h and fires
+  # after `for: 30m`: not at 7h20m, yes at 8h.
+  - name: gateway serving a replaced cert fires after 6h (64d lifetime)
+    interval: 2m
+    input_series:
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard", issuer_name="letsencrypt-production"}'
+        values: "3456000x29 5533200x250"
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-gateways", instance="10.45.0.12:443", namespace="observability"}'
+        values: "3456000x280"
+    alert_rule_test:
+      - eval_time: 6h50m
+        alertname: TLSGatewayCertStale
+        exp_alerts: []
+      - eval_time: 7h20m
+        alertname: TLSGatewayCertStale
+        exp_alerts: []
+      - eval_time: 8h
+        alertname: TLSGatewayCertStale
         exp_alerts:
           - exp_labels:
               severity: warning
               job: probe/observability/tls-gateways
-              instance: 10.45.0.13:443
+              instance: 10.45.0.12:443
               namespace: observability
             exp_annotations:
-              summary: TLS cert on 10.45.0.13:443 expires in 9d 21h 30m 0s
+              summary: Gateway 10.45.0.12:443 serves a cert cert-manager has already replaced
               description: |-
-                10.45.0.13:443 (probe/observability/tls-gateways) serves a certificate that expires in
-                9d 21h 30m 0s.
-                This is the cert-manager gateway wildcard and it should have renewed already.
-                Check CertManagerCertRenewalOverdue and `kubectl -n network describe certificate`.
-                If cert-manager shows the new cert, a gateway pod hasn't loaded the Secret:
-                restart that Envoy deployment.
-      - eval_time: 3h05m
+                10.45.0.12:443 (probe/observability/tls-gateways) serves a certificate that expires
+                24d 1h 0m 0s before the one cert-manager has held for at
+                least 6h. The renewal worked, but this gateway pod hasn't loaded the new
+                Secret. Check `kubectl -n network describe certificate` for the current
+                notAfter, then restart that Envoy deployment. Left alone, every HTTPS route
+                behind it breaks at expiry (TLSCertExpiryImminent pages at 7 days).
+      - eval_time: 8h
         alertname: TLSCertExpiringSoon
+        exp_alerts: []
+
+  # Lifetime 45d: cert-manager renews at t=1h (new expiry 45d out) and the
+  # gateway pod keeps serving the old cert. The alert needs cert-manager's
+  # value from 6h ago to be the new cert, so it is true from t=7h and fires
+  # after `for: 30m`: not at 7h20m, yes at 8h.
+  - name: gateway serving a replaced cert fires after 6h (45d lifetime)
+    interval: 2m
+    input_series:
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard", issuer_name="letsencrypt-production"}'
+        values: "3456000x29 3891600x250"
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-gateways", instance="10.45.0.12:443", namespace="observability"}'
+        values: "3456000x280"
+    alert_rule_test:
+      - eval_time: 6h50m
+        alertname: TLSGatewayCertStale
+        exp_alerts: []
+      - eval_time: 7h20m
+        alertname: TLSGatewayCertStale
+        exp_alerts: []
+      - eval_time: 8h
+        alertname: TLSGatewayCertStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: probe/observability/tls-gateways
+              instance: 10.45.0.12:443
+              namespace: observability
+            exp_annotations:
+              summary: Gateway 10.45.0.12:443 serves a cert cert-manager has already replaced
+              description: |-
+                10.45.0.12:443 (probe/observability/tls-gateways) serves a certificate that expires
+                5d 1h 0m 0s before the one cert-manager has held for at
+                least 6h. The renewal worked, but this gateway pod hasn't loaded the new
+                Secret. Check `kubectl -n network describe certificate` for the current
+                notAfter, then restart that Envoy deployment. Left alone, every HTTPS route
+                behind it breaks at expiry (TLSCertExpiryImminent pages at 7 days).
+      - eval_time: 8h
+        alertname: TLSCertExpiringSoon
+        exp_alerts: []
+
+  # The gateway reloads 20m after the renewal: both sides hold the new cert
+  # long before the 6h offset catches up, so a normal rollout never fires.
+  - name: prompt gateway reload after renewal never fires
+    interval: 2m
+    input_series:
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard", issuer_name="letsencrypt-production"}'
+        values: "3456000x29 3889200x600"
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-gateways", instance="10.45.0.12:443", namespace="observability"}'
+        values: "3456000x39 3889200x600"
+    alert_rule_test:
+      - eval_time: 7h
+        alertname: TLSGatewayCertStale
+        exp_alerts: []
+      - eval_time: 8h
+        alertname: TLSGatewayCertStale
+        exp_alerts: []
+      - eval_time: 20h
+        alertname: TLSGatewayCertStale
         exp_alerts: []
 
   # master2 at 5d: critical only (the warning range stops at 7d).
@@ -269,15 +372,16 @@ tests:
         alertname: OmadaCertProbeFailing
         exp_alerts: []
 
-  # UI cert at 10d warns after `for: 1h` (not at 50m); the portal at 20d
-  # does not. 13 days is the sync failing for a week after a 30d renewal.
-  - name: omada cert under 14 days warns, 20 days does not
+  # UI cert at 5d fires the critical floor after `for: 1h` (not at 50m); the
+  # portal at 10d does not (the old 14d warning is gone: it sat 1 day from a
+  # 45-day lifetime's renewal point).
+  - name: omada cert under 7 days fires critical, 10 days does not
     interval: 30m
     input_series:
       - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-omada", instance="omada.example.test:8043", namespace="observability"}'
-        values: "864000x12"
+        values: "432000x12"
       - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-omada", instance="10.10.30.1:8843", namespace="observability"}'
-        values: "1728000x12"
+        values: "864000x12"
       - series: 'probe_success{job="probe/observability/tls-omada", instance="omada.example.test:8043", namespace="observability"}'
         values: "1x12"
       - series: 'probe_success{job="probe/observability/tls-omada", instance="10.10.30.1:8843", namespace="observability"}'
@@ -290,22 +394,170 @@ tests:
         alertname: OmadaCertExpiringSoon
         exp_alerts:
           - exp_labels:
+              severity: critical
+              job: probe/observability/tls-omada
+              instance: omada.example.test:8043
+              namespace: observability
+            exp_annotations:
+              summary: Omada cert on omada.example.test:8043 expires in 4d 21h 0m 0s
+              description: |-
+                The Omada controller on brain serves a certificate on omada.example.test:8043
+                that expires in 4d 21h 0m 0s. The admin UI and the HTTPS
+                captive portal fail TLS at expiry. It should have been replaced at renewal
+                (15 to 30 days left), so the omada-cert-sync timer on brain has been failing.
+                On brain: `systemctl status omada-cert-sync.timer omada-cert-sync.service` and
+                `journalctl -u omada-cert-sync.service`; see OmadaCertSyncStale and
+                kubernetes/apps/network/omada-cert-sync/brain/README.md. Also check
+                that cert-manager renewed the wildcard: `kubectl -n network describe certificate`.
+
+  # Lifetime 90d: cert-manager renews at day 1 (new expiry 91d out) and the
+  # Omada sync never lands. The alert compares with cert-manager's value 3d
+  # ago, so it is true from day 4 and fires after `for: 1h`: not on day 3,
+  # not at 4d00h30m, yes at 4d03h.
+  - name: omada sync failing for 3 days fires (90d lifetime)
+    interval: 2m
+    input_series:
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard", issuer_name="letsencrypt-production"}'
+        values: "3456000x719 7862400x3000"
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-omada", instance="omada.example.test:8043", namespace="observability"}'
+        values: "3456000x3100"
+    alert_rule_test:
+      - eval_time: 3d
+        alertname: OmadaCertSyncStale
+        exp_alerts: []
+      - eval_time: 4d30m
+        alertname: OmadaCertSyncStale
+        exp_alerts: []
+      - eval_time: 4d3h
+        alertname: OmadaCertSyncStale
+        exp_alerts:
+          - exp_labels:
               severity: warning
               job: probe/observability/tls-omada
               instance: omada.example.test:8043
               namespace: observability
             exp_annotations:
-              summary: Omada cert on omada.example.test:8043 expires in 9d 21h 0m 0s
+              summary: Omada on omada.example.test:8043 serves a cert cert-manager replaced 3+ days ago
               description: |-
                 The Omada controller on brain serves a certificate on omada.example.test:8043
-                that expires in 9d 21h 0m 0s. It should have been replaced
-                at about 30 days left, so the omada-cert-sync timer on brain has been failing.
+                that expires 51d 0h 0m 0s before the wildcard
+                cert-manager has held for at least 3 days, so the omada-cert-sync timer
+                on brain has been failing since the renewal.
                 On brain: `systemctl status omada-cert-sync.timer omada-cert-sync.service` and
                 `journalctl -u omada-cert-sync.service`. The usual causes are a cluster-side
                 token or CA that no longer works, or a path that changed with a controller
-                migration (kubernetes/apps/network/omada-cert-sync/brain/README.md). Also check
-                that cert-manager renewed the wildcard: `kubectl -n network describe certificate`.
-                If the sync works but the served cert is old, the controller was not restarted.
+                migration (kubernetes/apps/network/omada-cert-sync/brain/README.md). If the
+                sync works but the served cert is old, the controller was not restarted.
+      - eval_time: 4d3h
+        alertname: OmadaCertExpiringSoon
+        exp_alerts: []
+
+  # Lifetime 64d: cert-manager renews at day 1 (new expiry 65d out) and the
+  # Omada sync never lands. The alert compares with cert-manager's value 3d
+  # ago, so it is true from day 4 and fires after `for: 1h`: not on day 3,
+  # not at 4d00h30m, yes at 4d03h.
+  - name: omada sync failing for 3 days fires (64d lifetime)
+    interval: 2m
+    input_series:
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard", issuer_name="letsencrypt-production"}'
+        values: "3456000x719 5616000x3000"
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-omada", instance="omada.example.test:8043", namespace="observability"}'
+        values: "3456000x3100"
+    alert_rule_test:
+      - eval_time: 3d
+        alertname: OmadaCertSyncStale
+        exp_alerts: []
+      - eval_time: 4d30m
+        alertname: OmadaCertSyncStale
+        exp_alerts: []
+      - eval_time: 4d3h
+        alertname: OmadaCertSyncStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: probe/observability/tls-omada
+              instance: omada.example.test:8043
+              namespace: observability
+            exp_annotations:
+              summary: Omada on omada.example.test:8043 serves a cert cert-manager replaced 3+ days ago
+              description: |-
+                The Omada controller on brain serves a certificate on omada.example.test:8043
+                that expires 25d 0h 0m 0s before the wildcard
+                cert-manager has held for at least 3 days, so the omada-cert-sync timer
+                on brain has been failing since the renewal.
+                On brain: `systemctl status omada-cert-sync.timer omada-cert-sync.service` and
+                `journalctl -u omada-cert-sync.service`. The usual causes are a cluster-side
+                token or CA that no longer works, or a path that changed with a controller
+                migration (kubernetes/apps/network/omada-cert-sync/brain/README.md). If the
+                sync works but the served cert is old, the controller was not restarted.
+      - eval_time: 4d3h
+        alertname: OmadaCertExpiringSoon
+        exp_alerts: []
+
+  # Lifetime 45d: cert-manager renews at day 1 (new expiry 46d out) and the
+  # Omada sync never lands. The alert compares with cert-manager's value 3d
+  # ago, so it is true from day 4 and fires after `for: 1h`: not on day 3,
+  # not at 4d00h30m, yes at 4d03h.
+  - name: omada sync failing for 3 days fires (45d lifetime)
+    interval: 2m
+    input_series:
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard", issuer_name="letsencrypt-production"}'
+        values: "3456000x719 3974400x3000"
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-omada", instance="omada.example.test:8043", namespace="observability"}'
+        values: "3456000x3100"
+    alert_rule_test:
+      - eval_time: 3d
+        alertname: OmadaCertSyncStale
+        exp_alerts: []
+      - eval_time: 4d30m
+        alertname: OmadaCertSyncStale
+        exp_alerts: []
+      - eval_time: 4d3h
+        alertname: OmadaCertSyncStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: probe/observability/tls-omada
+              instance: omada.example.test:8043
+              namespace: observability
+            exp_annotations:
+              summary: Omada on omada.example.test:8043 serves a cert cert-manager replaced 3+ days ago
+              description: |-
+                The Omada controller on brain serves a certificate on omada.example.test:8043
+                that expires 6d 0h 0m 0s before the wildcard
+                cert-manager has held for at least 3 days, so the omada-cert-sync timer
+                on brain has been failing since the renewal.
+                On brain: `systemctl status omada-cert-sync.timer omada-cert-sync.service` and
+                `journalctl -u omada-cert-sync.service`. The usual causes are a cluster-side
+                token or CA that no longer works, or a path that changed with a controller
+                migration (kubernetes/apps/network/omada-cert-sync/brain/README.md). If the
+                sync works but the served cert is old, the controller was not restarted.
+      - eval_time: 4d3h
+        alertname: OmadaCertExpiringSoon
+        exp_alerts: []
+
+  # Renewal at day 1, the daily sync lands at day 2 (a day late, once): both
+  # sides agree long before the 3d offset catches up. Lifetimes 90, 64 and
+  # 45 days, so the 45d cert's 15d-left renewal point cannot trip anything.
+  - name: omada sync landing within 3 days never fires (90, 64 and 45 day lifetimes)
+    interval: 2m
+    input_series:
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{job="cert-manager", namespace="cert-manager", exported_namespace="network", name="gateway-wildcard", issuer_name="letsencrypt-production"}'
+        values: "3456000x719 3888000x3000"
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-omada", instance="omada.example.test:8043", namespace="observability"}'
+        values: "3456000x1439 3888000x2200"
+      - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-omada", instance="10.10.30.1:8843", namespace="observability"}'
+        values: "3456000x2159 3888000x1500"
+    alert_rule_test:
+      - eval_time: 3d
+        alertname: OmadaCertSyncStale
+        exp_alerts: []
+      - eval_time: 4d3h
+        alertname: OmadaCertSyncStale
+        exp_alerts: []
+      - eval_time: 5d
+        alertname: OmadaCertSyncStale
+        exp_alerts: []
 
   # Samples every 30m, 5m staleness: the instant vector is empty between
   # scrapes, so plain absent() would be true ~25 of every 30 minutes. The rule
@@ -396,28 +648,27 @@ tests:
     interval: 30m
     input_series:
       - series: 'probe_ssl_earliest_cert_expiry{job="probe/observability/tls-omada", instance="omada.example.test:8043", namespace="observability"}'
-        values: "864000x6 7776000x12"
+        values: "432000x6 7776000x12"
     alert_rule_test:
       - eval_time: 2h
         alertname: OmadaCertExpiringSoon
         exp_alerts:
           - exp_labels:
-              severity: warning
+              severity: critical
               job: probe/observability/tls-omada
               instance: omada.example.test:8043
               namespace: observability
             exp_annotations:
-              summary: Omada cert on omada.example.test:8043 expires in 9d 22h 0m 0s
+              summary: Omada cert on omada.example.test:8043 expires in 4d 22h 0m 0s
               description: |-
                 The Omada controller on brain serves a certificate on omada.example.test:8043
-                that expires in 9d 22h 0m 0s. It should have been replaced
-                at about 30 days left, so the omada-cert-sync timer on brain has been failing.
+                that expires in 4d 22h 0m 0s. The admin UI and the HTTPS
+                captive portal fail TLS at expiry. It should have been replaced at renewal
+                (15 to 30 days left), so the omada-cert-sync timer on brain has been failing.
                 On brain: `systemctl status omada-cert-sync.timer omada-cert-sync.service` and
-                `journalctl -u omada-cert-sync.service`. The usual causes are a cluster-side
-                token or CA that no longer works, or a path that changed with a controller
-                migration (kubernetes/apps/network/omada-cert-sync/brain/README.md). Also check
+                `journalctl -u omada-cert-sync.service`; see OmadaCertSyncStale and
+                kubernetes/apps/network/omada-cert-sync/brain/README.md. Also check
                 that cert-manager renewed the wildcard: `kubectl -n network describe certificate`.
-                If the sync works but the served cert is old, the controller was not restarted.
       - eval_time: 7h
         alertname: OmadaCertExpiringSoon
         exp_alerts: []

@@ -770,6 +770,109 @@ NOT_CLAIMS = [
     "forwarder.",
 ]
 
+
+# The 2026-11-30 live e2e: on-demand vLLM StatefulSets are replicas: 0 in Git.
+EMAIL_ZR = (
+    "PROBLEM:\n\n"
+    "- **HTTPRoute `vllm-coder-spark` has no ready endpoints** — the backend "
+    "Service has zero endpoints, so requests will fail.\n\n"
+    "**Proposed fix:** check the vllm-coder-spark pods and restart them.\n\n"
+    "- **Certificate `foo-tls` expires in 6 days** — renewal is stuck."
+)
+
+
+def _zr_prom(sts=None, deploy=None, services=None, fail=False):
+    sts = {"vllm-coder-spark": [0.0], "vllm-llm4decompile-spark": [0.0]} \
+        if sts is None else sts
+    deploy = {"web": [2.0]} if deploy is None else deploy
+    services = ["vllm-coder-spark", "vllm-llm4decompile-spark", "web"] \
+        if services is None else services
+
+    def q(expr):
+        if fail:
+            raise OSError("prometheus down")
+        if expr == cilium_verify.Q_ZR_STS:
+            return [({"statefulset": n}, v) for n, vs in sts.items()
+                    for v in vs]
+        if expr == cilium_verify.Q_ZR_DEPLOY:
+            return [({"deployment": n}, v) for n, vs in deploy.items()
+                    for v in vs]
+        if expr == cilium_verify.Q_ZR_SERVICES:
+            return [({"service": n}, 1.0) for n in services]
+        raise AssertionError(expr)
+    return q
+
+
+class ZeroReplicaRoutes(unittest.TestCase):
+    def test_zero_replica_claim_and_fix_dropped_rest_kept(self):
+        out = cilium_verify.suppress_false_zero_replica_routes(
+            EMAIL_ZR, query=_zr_prom())
+        self.assertNotIn("no ready endpoints", out)
+        self.assertNotIn("Proposed fix", out)
+        self.assertIn("foo-tls", out)
+
+    def test_replicas_above_zero_kept(self):
+        out = cilium_verify.suppress_false_zero_replica_routes(
+            EMAIL_ZR, query=_zr_prom(sts={"vllm-coder-spark": [1.0]}))
+        self.assertEqual(out, EMAIL_ZR)
+
+    def test_mixed_namespaces_kept(self):
+        out = cilium_verify.suppress_false_zero_replica_routes(
+            EMAIL_ZR, query=_zr_prom(sts={"vllm-coder-spark": [0.0, 1.0]}))
+        self.assertEqual(out, EMAIL_ZR)
+
+    def test_one_named_workload_running_keeps_chunk(self):
+        body = ("PROBLEM:\n- HTTPRoutes `vllm-coder-spark` and `web` have no "
+                "ready endpoints")
+        out = cilium_verify.suppress_false_zero_replica_routes(
+            body, query=_zr_prom())
+        self.assertEqual(out, body)
+
+    def test_unknown_workload_kept(self):
+        body = "PROBLEM:\n- HTTPRoute `mystery-app` has no ready endpoints"
+        out = cilium_verify.suppress_false_zero_replica_routes(
+            body, query=_zr_prom())
+        self.assertEqual(out, body)
+
+    def test_named_service_without_workload_kept(self):
+        body = ("PROBLEM:\n- HTTPRoute `vllm-coder-spark` -> Service "
+                "`edge-proxy` has no ready endpoints")
+        out = cilium_verify.suppress_false_zero_replica_routes(
+            body, query=_zr_prom(services=["vllm-coder-spark", "edge-proxy"]))
+        self.assertEqual(out, body)
+
+    def test_lookup_failure_kept(self):
+        out = cilium_verify.suppress_false_zero_replica_routes(
+            EMAIL_ZR, query=_zr_prom(fail=True))
+        self.assertEqual(out, EMAIL_ZR)
+
+    def test_empty_vectors_kept(self):
+        out = cilium_verify.suppress_false_zero_replica_routes(
+            EMAIL_ZR, query=_zr_prom(sts={}, deploy={}, services=[]))
+        self.assertEqual(out, EMAIL_ZR)
+
+    def test_no_prom_url_kept(self):
+        os.environ.pop("PROM_URL", None)
+        out = cilium_verify.suppress_false_zero_replica_routes(EMAIL_ZR)
+        self.assertEqual(out, EMAIL_ZR)
+
+    def test_not_candidates(self):
+        for c in ("HTTPRoute vllm-coder-spark is Accepted",
+                  "Service vllm-coder-spark has no ready endpoints",
+                  "Deployment web has no ready replicas"):
+            self.assertFalse(cilium_verify.is_zero_replica_candidate(c), c)
+
+    def test_gate_body_wired(self):
+        os.environ["CILIUM_VERIFY_ZERO_REPLICAS"] = "true"
+        os.environ["PROM_URL"] = "http://127.0.0.1:9"  # unreachable -> keep
+        try:
+            out = triage_run.gate_body(EMAIL_ZR)
+        finally:
+            os.environ.pop("CILIUM_VERIFY_ZERO_REPLICAS")
+            os.environ.pop("PROM_URL")
+        self.assertIn("no ready endpoints", out)
+
+
 if __name__ == "__main__":
     unittest.main()
 

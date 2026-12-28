@@ -157,7 +157,13 @@ persona):
   (by name or management IP) averaged under 80% CPU and memory over the last
   30 minutes of `omada_device_{cpu,mem}_percentage`. Switch management CPUs
   burst to ~90% for minutes many times a day, and the agent reads one live
-  sample. Tests:
+  sample. A claimed "HTTPRoute has no ready endpoints" is dropped with its fix
+  (`CILIUM_VERIFY_ZERO_REPLICAS`) when every workload the chunk names has
+  desired replicas 0 in `kube_statefulset_replicas` /
+  `kube_deployment_spec_replicas` (the on-demand vLLM StatefulSets are
+  `replicas: 0` in Git by design). Service and workload are joined by name; a
+  named Service with no same-named workload, any workload with replicas > 0,
+  an empty result or a failed query keeps the claim. Tests:
   `python3 -m unittest test_cilium_verify` from `resources/`.
 - `observability-triage` / `observability-doer` — `resources/observability_verify.py`
   rewrites a "Kustomizations failing/pending" claim to its real root(s) when

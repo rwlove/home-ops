@@ -11,11 +11,31 @@ spec:
   provider:
     type: Kubernetes
     kubernetes:
+      # Each Gateway's proxy Deployment gets its own PDB: a drain evicts one
+      # replica only once the other is Ready. Without it, one drain could take
+      # out both replicas of a Gateway, and with it every hostname on it.
+      envoyPDB:
+        minAvailable: 1
       envoyDeployment:
         replicas: 2
         # Backs both the internal and external Gateway proxy fleets.
         pod:
           priorityClassName: system-cluster-critical
+          # Keep a Gateway's two replicas on different nodes, so one node
+          # reboot (drained or not) never takes both. matchLabelKeys scopes
+          # the spread to one Gateway (this config backs both) and to the
+          # current ReplicaSet (so a rollout's surge pods don't skew it).
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: ScheduleAnyway
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: envoy
+                  app.kubernetes.io/component: proxy
+              matchLabelKeys:
+                - gateway.envoyproxy.io/owning-gateway-name
+                - pod-template-hash
         container:
           imageRepository: mirror.gcr.io/envoyproxy/envoy
           resources:

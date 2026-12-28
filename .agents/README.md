@@ -53,6 +53,7 @@ skills can discover them.
 | `pre-submit.md` | Author-time checklist gating agent-authored PRs before push. |
 | `provision-cnpg-garage-backup.md` | Wire a CNPG cluster's Barman ObjectStore + ScheduledBackup to Garage. |
 | `pr-review.md` | Apply the repo's PR review standards to a Renovate or manual PR. |
+| `reference-repo-review.md` | Weekly review of the reference home-ops repos in `.agents/reference-repos.yaml`: keep the list healthy, mine their recent changes, suggest new apps. Runs on a workstation timer. |
 | `upstream-watcher.md` | Re-check `workaround`-labeled issues against upstream; open removal PRs when upstream catches up. |
 
 ## Conventions

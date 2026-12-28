@@ -1,0 +1,175 @@
+---
+# Reference home-ops repos: public personal Kubernetes GitOps repos we compare
+# this cluster against (conventions, upgrade timing, workarounds, new apps).
+#
+# Maintained by the reference-repo-review skill
+# (.agents/skills/reference-repo-review.md). Its weekly run proposes changes to
+# this file as a draft PR: a repo that has gone stale or no longer fits is
+# moved to `rejected` with the reason, and a better-fitting active repo takes
+# its place.
+#
+# Fields:
+#   repo:    owner/name on GitHub
+#   tier:    core (designated by Rob; removed only if archived, deleted or
+#            retired from Kubernetes) | extended (comparison set)
+#   stack:   what makes it comparable (OS, runtime, storage, ingress, apps)
+#   added:   date it joined the list
+#   why:     what we look to it for
+#
+# Health bar for a listed repo: at least one commit by a person (not Renovate
+# or another bot) on the default branch in the last 60 days, an open-PR backlog
+# under 60, and still a Flux-based Kubernetes GitOps repo. Bot-only activity
+# does not count: Renovate keeps an abandoned repo looking busy.
+
+# What this cluster runs, for judging closeness. A replacement should match
+# more of this than the repo it replaces.
+our_stack:
+  os: CentOS Stream 10 (not Talos, and not moving to Talos)
+  runtime: CRI-O with SELinux
+  bootstrap: kubeadm
+  gitops: Flux (Flux Operator), Renovate
+  cni: Cilium (kube-proxy replacement, DSR, BGP)
+  ingress: Envoy Gateway + Authelia ext-auth, cloudflared
+  storage: Rook Ceph, Longhorn, Garage (S3), NFS
+  databases: CloudNativePG with Barman to Garage
+  secrets: external-secrets + 1Password
+  observability: kube-prometheus-stack, Loki, Grafana
+  ai: kagent, LiteLLM, vLLM / Ollama on local GPUs, MCP gateway
+  apps: Home Assistant, Frigate, Immich, Music Assistant, Paperless-ngx
+
+repos:
+  # --- core (designated reference repos) ---
+  - repo: onedr0p/home-ops
+    tier: core
+    stack: Talos, Flux, Rook, Envoy, CNPG; founder of home-operations
+    added: 2026-07-06
+    why: the template this repo follows; containerized Home Assistant
+  - repo: bjw-s-labs/home-ops
+    tier: core
+    stack: Talos, Flux, per-app Cilium network policies
+    added: 2026-07-06
+    why: maintains app-template, the chart most HelmReleases here use
+  - repo: buroa/home-ops
+    tier: core
+    stack: Talos, Flux; home-operations containers contributor
+    added: 2026-07-06
+    why: early adopter of new Flux and Kubernetes versions
+  - repo: billimek/k8s-gitops
+    tier: core
+    stack: Talos, Flux, home-operations Home Assistant image
+    added: 2026-07-06
+    why: first to root-cause several Home Assistant image breakages
+
+  # --- extended: not Talos (closest OS / runtime peers) ---
+  - repo: angelnu/k8s-gitops
+    tier: extended
+    stack: OKD on CentOS Stream 10 VMs, Flux, Longhorn, Envoy, CNPG, Home Assistant
+    added: 2026-12-27
+    why: closest OS match (CentOS Stream 10)
+  - repo: gandazgul/k8s-infrastructure
+    tier: extended
+    stack: Fedora + kubeadm + CRI-O, Flux; hostPath storage
+    added: 2026-12-27
+    why: only other kubeadm + CRI-O peer
+  - repo: zariel/home-ops
+    tier: extended
+    stack: kubeadm + containerd, BGP-routed Cilium, Rook, Envoy, CNPG, 1Password, Home Assistant
+    added: 2026-12-27
+    why: closest datapath and bootstrap match; first on new Kubernetes minors
+  - repo: anthr76/infra
+    tier: extended
+    stack: NixOS (formerly Fedora CoreOS), Flux
+    added: 2026-12-27
+    why: non-Talos host management
+  - repo: ahgraber/homelab-gitops-k3s
+    tier: extended
+    stack: k3s, Flux
+    added: 2026-12-27
+    why: non-Talos, active
+  - repo: wrmilling/k3s-gitops
+    tier: extended
+    stack: k3s, Flux
+    added: 2026-12-27
+    why: non-Talos, active
+  - repo: pascaliske/infrastructure
+    tier: extended
+    stack: non-Talos, Flux
+    added: 2026-12-27
+    why: non-Talos, active
+  - repo: gabe565/home-ops
+    tier: extended
+    stack: non-Talos, Flux
+    added: 2026-12-27
+    why: non-Talos; watch its open-PR backlog
+  - repo: martinohmann/home-ops
+    tier: extended
+    stack: non-Talos, Flux
+    added: 2026-12-27
+    why: non-Talos; lower cadence
+
+  # --- extended: Talos, closest app / storage stack ---
+  - repo: szinn/k8s-homelab
+    tier: extended
+    stack: Talos, Flux
+    added: 2026-12-27
+    why: close overall stack
+  - repo: joryirving/home-ops
+    tier: extended
+    stack: Talos, Garage + Rook, GPU workloads, AI PR review
+    added: 2026-12-27
+    why: Garage + Rook + GPU match
+  - repo: xunholy/k8s-gitops
+    tier: extended
+    stack: Talos, Istio
+    added: 2026-12-27
+    why: Istio usage (we run Istio for mcp-system)
+  - repo: drag0n141/home-ops
+    tier: extended
+    stack: Talos, Frigate, Authelia, Garage
+    added: 2026-12-27
+    why: Frigate + Authelia + Garage match
+  - repo: adampetrovic/home-ops
+    tier: extended
+    stack: Talos, Frigate, Authelia, Garage, 1Password
+    added: 2026-12-27
+    why: Frigate + Authelia + Garage + 1Password match
+  - repo: mchestr/home-cluster
+    tier: extended
+    stack: Talos, Home Assistant, Frigate
+    added: 2026-12-27
+    why: Home Assistant + Frigate match
+  - repo: kashalls/infrastructure
+    tier: extended
+    stack: Talos, Flux
+    added: 2026-12-27
+    why: close overall stack
+  - repo: auricom/home-ops
+    tier: extended
+    stack: Talos, Authelia
+    added: 2026-12-27
+    why: Authelia match
+  - repo: mirceanton/home-ops
+    tier: extended
+    stack: Talos, heavy MCP / AI tooling
+    added: 2026-12-27
+    why: MCP and AI agent patterns
+
+# Repos considered and turned down. The review never re-adds one of these
+# unless the reason no longer holds (say so in the PR).
+rejected:
+  - {repo: toboshii/home-ops, reason: stale on the 2026-12-27 check (owner commits), date: 2026-12-27}
+  - {repo: carpenike/k8s-gitops, reason: stale on the 2026-12-27 check (owner commits), date: 2026-12-27}
+  - {repo: dfroberg/cluster, reason: stale on the 2026-12-27 check (owner commits), date: 2026-12-27}
+  - {repo: jr0dd/home-ops, reason: stale on the 2026-12-27 check (owner commits), date: 2026-12-27}
+  - {repo: budimanjojo/home-cluster, reason: open-PR backlog over 70, date: 2026-12-27}
+  - {repo: JJGadgets/Biohazard, reason: open-PR backlog over 70, date: 2026-12-27}
+  - {repo: frecklelabs/k8s, reason: open-PR backlog over 70, date: 2026-12-27}
+  - {repo: h3mmy/bloopySphere, reason: open-PR backlog over 70, date: 2026-12-27}
+  - {repo: GizmoTickler/home-ops, reason: retired Kubernetes, date: 2026-12-27}
+  - {repo: kubehenge/kubehenge, reason: a product, not a home-ops repo, date: 2026-12-27}
+  - {repo: a-h-i/autark8s, reason: a product, not a home-ops repo, date: 2026-12-27}
+  - {repo: khuedoan/homelab, reason: Argo CD, not Flux, date: 2026-12-27}
+  - {repo: sholdee/home-ops, reason: Argo CD, not Flux, date: 2026-12-27}
+  - {repo: pando85/homelab, reason: Argo CD, not Flux, date: 2026-12-27}
+  - {repo: spirkaa/infra, reason: Argo CD, not Flux, date: 2026-12-27}
+  - {repo: cterence/homelab-gitops, reason: Argo CD, not Flux, date: 2026-12-27}

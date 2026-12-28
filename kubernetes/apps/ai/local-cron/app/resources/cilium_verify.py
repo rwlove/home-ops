@@ -2,9 +2,10 @@
 """Deterministic backstops for the network-triage watcher: flow-table
 exhaustion claims (CILIUM_VERIFY_FLOWS), BGP-authentication claims
 (CILIUM_VERIFY_BGP), BGP received-routes claims (CILIUM_VERIFY_BGP_ROUTES),
-BGP advertised-routes claims (CILIUM_VERIFY_BGP_ADVERTISED) and Omada device
-CPU/memory claims (OMADA_VERIFY_LOAD), the latter four at the bottom of this
-file.
+BGP advertised-routes claims (CILIUM_VERIFY_BGP_ADVERTISED), Omada device
+CPU/memory claims (OMADA_VERIFY_LOAD) and "HTTPRoute has no ready endpoints"
+claims for workloads scaled to zero by design (CILIUM_VERIFY_ZERO_REPLICAS),
+the latter five at the bottom of this file.
 
 Opt-in (CILIUM_VERIFY_FLOWS=true, set only on cronjob-network-triage.yaml):
 before the shared triage_run.py send-gate emails a PROBLEM body, any chunk that
@@ -758,5 +759,114 @@ def suppress_false_device_load(body, log=None, query=None):
     except Exception as e:  # noqa: BLE001
         if log:
             log("cilium-verify: omada load suppress failed (%s) -- passing "
+                "body through unchanged" % e)
+        return body
+
+
+# --- "HTTPRoute has no ready endpoints" for replicas:0 workloads ------------
+# (CILIUM_VERIFY_ZERO_REPLICAS=true)
+#
+# On-demand workloads (the vLLM StatefulSets) are `replicas: 0` in Git by
+# design, so their Service has no endpoints and the HTTPRoute in front of it
+# reports no ready backend. The agent pages that as an outage (2026-11-30 live
+# e2e: vllm-coder-spark, vllm-llm4decompile-spark).
+#
+# Ground truth: kube-state-metrics desired replicas. A chunk is dropped only
+# when it (a) claims a route/backend has no endpoints, (b) names at least one
+# workload, matched by name (the Service and its workload share a name in this
+# repo), and (c) EVERY workload it names has desired replicas == 0 in every
+# namespace it exists in. Keeps the chunk when: a named workload has any
+# replicas > 0; a named workload's series disagree across namespaces; the chunk
+# names a Service that has no same-named workload (the join is not provable);
+# the chunk names no known workload; or either query fails or comes back empty.
+_ZR_ROUTE = re.compile(r"(?i)http[ \t_-]*route|\broutes?\b|\bbackends?\b")
+_ZR_NO_ENDPOINTS = re.compile(
+    r"(?i)\bno[ \t]+(?:\w+[ \t]+)?(?:endpoints?|backends?|upstreams?)\b|"
+    r"\b(?:zero|0)[ \t]+(?:ready[ \t]+|healthy[ \t]+)?(?:endpoints?|backends?)\b|"
+    r"\bendpoints?[ \t]+(?:are[ \t]+|is[ \t]+)?(?:empty|none|missing|0)\b|"
+    r"\bempty[ \t]+endpoints?\b|\bnot[ \t]+ready\b.{0,20}\bendpoints?\b"
+)
+Q_ZR_STS = "kube_statefulset_replicas"
+Q_ZR_DEPLOY = "kube_deployment_spec_replicas"
+Q_ZR_SERVICES = "kube_service_info"
+
+
+def is_zero_replica_candidate(chunk):
+    chunk = _plain(chunk)
+    return bool(_ZR_ROUTE.search(chunk) and _ZR_NO_ENDPOINTS.search(chunk))
+
+
+def _zr_names(series, label):
+    """{name: [replicas, ...]} for one kube-state-metrics series list."""
+    out = {}
+    for labels, v in series:
+        n = labels.get(label)
+        if n:
+            out.setdefault(n, []).append(v)
+    return out
+
+
+def _zr_workloads(q):
+    """({workload: [desired replicas per namespace/kind]}, {service names}).
+    Raises on a failed query; an empty workload map is returned as-is so the
+    caller can keep the chunk."""
+    wl = {}
+    for expr, label in ((Q_ZR_STS, "statefulset"), (Q_ZR_DEPLOY, "deployment")):
+        for n, vals in _zr_names(q(expr), label).items():
+            wl.setdefault(n, []).extend(vals)
+    services = set(_zr_names(q(Q_ZR_SERVICES), "service"))
+    return wl, services
+
+
+def _mentions(chunk, name):
+    return bool(re.search(r"(?i)(?<![\w-])%s(?![\w-])" % re.escape(name), chunk))
+
+
+def _zero_replicas_confirmed(chunk, wl, services):
+    named = [n for n in wl if _mentions(chunk, n)]
+    if not named:
+        return False
+    # A named Service with no same-named workload: can't prove the join.
+    if any(_mentions(chunk, s) and s not in wl for s in services
+           if len(s) > 3 and "-" in s):
+        return False
+    return all(wl[n] and all(v == 0 for v in wl[n]) for n in named)
+
+
+def suppress_false_zero_replica_routes(body, log=None, query=None):
+    """Drop every chunk claiming an HTTPRoute/backend has no ready endpoints,
+    plus the fix chunk that follows it, when every workload it names is scaled
+    to zero in desired state. On ANY failure the body is returned UNCHANGED."""
+    try:
+        prom_url = os.environ.get("PROM_URL", "").rstrip("/")
+        if not prom_url and query is None:
+            return body
+        chunks = longhorn_verify._split_chunks(body)
+        if not any(is_zero_replica_candidate(c) for c in chunks):
+            return body
+        q = query or (lambda expr: _query_series(prom_url, expr))
+        try:
+            wl, services = _zr_workloads(q)
+        except Exception as e:  # noqa: BLE001 -- any fetch/parse failure: don't confirm
+            if log:
+                log("cilium-verify: prometheus replicas query failed (%s) "
+                    "-- not confirmed" % e)
+            return body
+
+        def is_false(c):
+            return (is_zero_replica_candidate(c)
+                    and _zero_replicas_confirmed(c, wl, services))
+
+        kept, dropped = _drop_claims(chunks, is_false)
+        if log:
+            log("cilium-verify: no-endpoints claims vs desired replicas "
+                "(%d workloads known) -> dropped %d claim/fix chunk(s)"
+                % (len(wl), dropped))
+        if not dropped:
+            return body
+        return "\n\n".join(kept).rstrip()
+    except Exception as e:  # noqa: BLE001
+        if log:
+            log("cilium-verify: zero-replica suppress failed (%s) -- passing "
                 "body through unchanged" % e)
         return body

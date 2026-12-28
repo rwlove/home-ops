@@ -342,7 +342,15 @@ needs `activeDeadlineSeconds` raised by the delay plus one re-check call
 - `arnold-queue-check` — training queue check
 - `cooter-recall` — NHTSA recall watch for the fleet · `cooter-reminder-digest`
 - `crusher-review` — weekly health-trend review · `crusher-weight-sync` — daily
-  PUMP→Medikeep weight reconcile
+  PUMP→Medikeep weight reconcile. Exit status is 0 on every designed path
+  except `errors>0` in the `WEIGHT_SYNC` sentinel that survives the one
+  transient-transport retry: that exits **3**, after the email is sent, so the
+  Job reports Failed (`KubeJobFailed`) instead of Complete. A blip the retry
+  clears exits 0. The CronJob's `podFailurePolicy` fails the Job on exit code 3
+  immediately, so `backoffLimit: 1` (kept for eviction/OOM/node loss) never
+  starts a second pod that would re-run the agent and re-send the email. Tests:
+  `test_no_reply_logging` (`CrusherWeightSync`). Before this (2026-11-13) a
+  failed sync showed only in the email, never in Job status.
 - `radar-morning-brief` — daily chief-of-staff brief: the Vikunja Fleet Todos
   backlog (lead content, via vikunja-mcp), this week's concierge calendar, and
   open PRs as a footer. Today's items sit under `### Today`; each later day
@@ -489,6 +497,12 @@ Copy `cronjob-renovate-pr-digest.yaml`, then:
   Set `backoffLimit: 1` only if a second attempt cannot repeat a side effect
   (the email is the last step, or the write is idempotent), and size
   `activeDeadlineSeconds` for both attempts. Otherwise set `backoffLimit: 0`.
+- A runner that exits non-zero on a *designed* failure (after its email) must
+  use a dedicated exit code and a `podFailurePolicy` `FailJob` rule for it, or
+  `backoffLimit: 0`; otherwise the retry pod re-runs the whole script and
+  re-sends the email. Measure 30 days of the runner's result lines in Loki
+  first: a job that would fail routinely turns this into a `KubeJobFailed`
+  flood (alert only on sustained failure).
 - Log one line before any long blocking call (an agent invoke), so Vector
   ships something even if the pod is killed mid-call.
 - Summarize on **Ollama**, never Claude — that is the whole point of this

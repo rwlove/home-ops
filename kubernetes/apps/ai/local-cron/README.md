@@ -198,7 +198,18 @@ persona):
   entities (propane, front-door camera) only keep their dismissal: they are
   reportable under conditions the agent checks. `ha_verify.recheck_verdict`
   answers the transient recheck from live HA state (below). **Adding a
-  known-noise entity means updating both the prompt and the allowlist.** HA unreachable → body passes through unchanged. Tests:
+  known-noise entity means updating both the prompt and the allowlist.**
+  **Acknowledged entities:** `HA_VERIFY_ACKNOWLEDGED_ENTITIES` (comma-separated
+  entity_ids, set on the CronJob; currently `camera.reolink_frontdoor` and
+  `light.wled_bush`, Robert's standing rule of 2026-12-27) drops any finding
+  chunk whose named entities are *all* on the list (exact match; a chunk that
+  also names an unlisted entity is kept) and logs `ha-verify: dropped chunk --
+  acknowledged-known entity <id>`. If nothing is left the run goes silent
+  exactly as an ALL CLEAR (the empty-finding gate). It runs before any HA
+  lookup, so it also applies when HA is unreachable. It only affects this
+  email: the blackbox probe alerts for these devices are separate
+  (Prometheus/Alertmanager) and untouched. Unset/empty = no-op; remove an
+  entry when Robert wants it reported again. HA unreachable → body passes through unchanged. Tests:
   `cd resources && PYTHONPATH=. python3 -m unittest test_ha_verify` (stdlib
   only; not shipped in the ConfigMap).
 - `smart-home-triage` context bound — the agent prompt includes the

@@ -3,7 +3,9 @@
 local-cron ConfigMap. Fixtures are built from the 2026-11-27 smart-home triage
 email."""
 import datetime
+import os
 import unittest
+from unittest import mock
 
 import ha_verify
 
@@ -482,6 +484,86 @@ class RecorderOutageStart(unittest.TestCase):
         self.assertNotIn("()", out)
         self.assertNotIn("~30 hours (", out)
         self.assertIn("Proposal: power-cycle the fixture.", out)
+
+
+class AcknowledgedEntities(unittest.TestCase):
+    """HA_VERIFY_ACKNOWLEDGED_ENTITIES: chunks naming only acknowledged
+    entities are dropped (2026-12-28)."""
+    ACK = "camera.reolink_frontdoor, light.wled_bush"
+    CAM = "- camera.reolink_frontdoor unavailable since 2026-12-27 08:00 ET."
+    WLED = "- light.wled_bush unavailable; WLED unreachable."
+    TREE = "- %s unavailable since 2026-11-27 03:13 ET." % TREE_SW
+
+    def setUp(self):
+        self._old = os.environ.get("HA_VERIFY_ACKNOWLEDGED_ENTITIES")
+        os.environ["HA_VERIFY_ACKNOWLEDGED_ENTITIES"] = self.ACK
+        self.logs = []
+
+    def tearDown(self):
+        if self._old is None:
+            os.environ.pop("HA_VERIFY_ACKNOWLEDGED_ENTITIES", None)
+        else:
+            os.environ["HA_VERIFY_ACKNOWLEDGED_ENTITIES"] = self._old
+
+    def _verify(self, body):
+        return ha_verify.verify(
+            body, log=self.logs.append, now=NOW,
+            render=_renderer(_row("camera.reolink_frontdoor"),
+                             _row("light.wled_bush"), _row(TREE_SW)))
+
+    def test_listed_only_chunk_dropped_and_logged(self):
+        out = self._verify("PROBLEM:\n\n%s\n\n%s" % (self.CAM, self.TREE))
+        self.assertNotIn("reolink_frontdoor", out)
+        self.assertIn(TREE_SW, out)
+        self.assertIn("ha-verify: dropped chunk -- acknowledged-known entity "
+                      "camera.reolink_frontdoor", self.logs)
+
+    def test_mixed_chunk_kept(self):
+        mixed = ("- camera.reolink_frontdoor and %s both unavailable." % TREE_SW)
+        out = self._verify("PROBLEM:\n\n" + mixed)
+        self.assertIn("camera.reolink_frontdoor", out)
+        self.assertIn(TREE_SW, out)
+        self.assertFalse([l for l in self.logs if "acknowledged" in l])
+
+    def test_empty_list_is_noop(self):
+        os.environ["HA_VERIFY_ACKNOWLEDGED_ENTITIES"] = ""
+        body = "PROBLEM:\n\n%s\n\n%s" % (self.CAM, self.WLED)
+        out = ha_verify.verify(body, log=self.logs.append, now=NOW,
+                               render=_renderer())
+        self.assertIn("reolink_frontdoor", out)
+        self.assertIn("wled_bush", out)
+        self.assertFalse([l for l in self.logs if "acknowledged" in l])
+
+    def test_all_dropped_is_silent(self):
+        out = self._verify("PROBLEM:\n\n%s\n\n%s" % (self.CAM, self.WLED))
+        self.assertNotIn("reolink_frontdoor", out)
+        self.assertNotIn("wled_bush", out)
+        # Same send-gate path as an ALL CLEAR: nothing actionable left.
+        for k in ("AGENT_URL", "AGENT", "AGENT_NAME", "TITLE", "PROMPT"):
+            os.environ.setdefault(k, "test")  # triage_run reads these at import
+        import triage_run
+        self.assertTrue(triage_run.is_empty_finding(out))
+        # And through the real gate (HA unreachable: filter still applies).
+        with mock.patch.dict(os.environ, {"HA_VERIFY": "true"}):
+            os.environ.pop("HA_TOKEN", None)
+            gated = triage_run.gate_body(
+                "PROBLEM:\n\n%s\n\n%s" % (self.CAM, self.WLED))
+        self.assertTrue(triage_run.is_empty_finding(gated))
+
+    def test_all_dropped_single_chunk_is_empty(self):
+        out = self._verify("PROBLEM: " + self.CAM)
+        self.assertEqual(out.strip(), "")
+
+    def test_works_without_ha_token(self):
+        os.environ.pop("HA_TOKEN", None)
+        out = ha_verify.verify("PROBLEM:\n\n%s\n\n%s" % (self.WLED, self.TREE),
+                               log=self.logs.append)
+        self.assertNotIn("wled_bush", out)
+        self.assertIn(TREE_SW, out)
+
+    def test_exact_match_only(self):
+        out = self._verify("PROBLEM:\n\n- light.wled_bush_2 unavailable.")
+        self.assertIn("light.wled_bush_2", out)
 
 
 if __name__ == "__main__":

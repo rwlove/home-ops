@@ -600,6 +600,7 @@ Longhorn volume raised nothing. What watches what:
 | Drive still gaining bad blocks (2+ in 24h); the guard for a known-worn drive that `SmartDeviceBadSectorsPresent` has gone quiet on, if it starts degrading again | `SmartDeviceBadSectorsGrowing` | smartctl-exporter, serial-aware | warning |
 | Longhorn volume faulted, degraded, or degraded for 24h | `LonghornVolumeFaulted`, `LonghornVolumeDegraded`, `LonghornVolumeDegradedPersistent` | Longhorn manager metrics | critical, warning |
 | Longhorn node or manager down, disk not ready, unschedulable, unhealthy | `LonghornNodeNotReady`, `LonghornNodeDown`, `LonghornDiskNotReady`, `LonghornDiskUnschedulable`, `LonghornDiskUnhealthy` | Longhorn manager metrics | critical, warning |
+| Static Longhorn PV capacity differs from its Longhorn volume size for 1h (a grow that skipped the GitOps Volume CR, #17680); grow the smaller side, never shrink | `LonghornVolumeSizeMismatch` | kube-state-metrics + Longhorn manager metrics | warning |
 
 Rule files: `kubernetes/apps/observability/loki/app/configmap.yaml` (group
 `host-hardware-errors`), `kubernetes/apps/kube-system/node-problem-detector/app/`,

@@ -192,3 +192,34 @@ spec:
           for: 30m
           labels:
             severity: warning
+        # A static Longhorn PV's capacity must equal its Longhorn Volume's
+        # size. They drift when a grow edits the PVC/PV but not the GitOps
+        # Volume CR (romm, #17680): longhorn-volumes then fails on the
+        # refused shrink and blocks every Kustomization behind it. The repo
+        # lint (tools/lint-longhorn-static.py) catches this at PR time; this
+        # catches a live volume resized by hand or a lint-bypassing change.
+        # Join: the PV's csi_volume_handle is the Longhorn volume name.
+        # Measured 2026-12-28: 43 Longhorn PVs, 43 equal, 0 unequal, and
+        # kube_persistentvolume_info count equals longhorn_volume_capacity_bytes
+        # count, so no volume drops out of the join.
+        - alert: LonghornVolumeSizeMismatch
+          annotations:
+            description: >-
+              Longhorn volume {{ $labels.volume }} has a PV capacity that differs from its
+              Longhorn volume size for 1h. Likely the PV/PVC were grown without the GitOps
+              Volume CR (or the reverse). Longhorn refuses a shrink, so grow the smaller side
+              to match in Git; compare `kubectl get pv {{ $labels.persistentvolume }}` with
+              `kubectl -n longhorn-system get volumes.longhorn.io {{ $labels.volume }}`.
+            summary: Longhorn volume {{ $labels.volume }} PV capacity and volume size differ.
+          expr: |
+            label_replace(
+              kube_persistentvolume_capacity_bytes
+              * on (persistentvolume) group_left (csi_volume_handle)
+                kube_persistentvolume_info{csi_driver="driver.longhorn.io"},
+              "volume", "$1", "csi_volume_handle", "(.*)"
+            )
+            != on (volume) group_left ()
+            max by (volume) (longhorn_volume_capacity_bytes)
+          for: 1h
+          labels:
+            severity: warning

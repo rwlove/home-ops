@@ -83,6 +83,22 @@ class FindAndApplyPin(unittest.TestCase):
             self.assertEqual(doer_pipeline.find_and_apply("set_cron", "weekly-backups", "0 1 * * 5"), REL)
         self.assertIn("  retain: 4  # doer: pinned\n", self._read(path))
 
+    def test_pinned_for_clause_raises(self):
+        # set_for edits the `for:` line of a PrometheusRule alert: the pin holds there too.
+        d = tempfile.mkdtemp()
+        rel = "kubernetes/apps/observability/rule.yaml"
+        path = os.path.join(d, rel)
+        os.makedirs(os.path.dirname(path))
+        rule = ("---\napiVersion: monitoring.coreos.com/v1\nkind: PrometheusRule\n"
+                "spec:\n  groups:\n    - name: g\n      rules:\n        - alert: A\n"
+                "          expr: up == 0\n          for: 2m  # doer: pinned\n")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(rule)
+        with mock.patch.object(doer_pipeline, "CLONE", d):
+            with self.assertRaises(doer_pipeline.Pinned):
+                doer_pipeline.find_and_apply("set_for", "A", "5m")
+        self.assertEqual(self._read(path), rule)
+
     def test_other_comment_is_not_a_pin(self):
         d, path = self._clone("")
         with open(path, "w", encoding="utf-8") as f:

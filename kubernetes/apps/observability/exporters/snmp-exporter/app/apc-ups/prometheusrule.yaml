@@ -87,12 +87,61 @@ spec:
             summary: NUT daemon is down on the UPS primary.
           # The systemd collector of node-exporter on the router host (brain).
           # A unit that is not installed has no series, so this stays quiet until
-          # the NUT primary is deployed and then covers it. The secondaries'
-          # nut-monitor is not covered: node-exporter on the k8s nodes does not
-          # run the systemd collector.
+          # the NUT primary is deployed and then covers it. The secondaries are
+          # covered by NutClientNotLoggedIn below: node-exporter on the k8s nodes
+          # does not run the systemd collector.
           expr: >-
             node_systemd_unit_state{job="node-exporter", instance="brain.thesteamedcrab.com:9100", name=~"nut-(server|monitor)\\.service", state="active"} == 0
           for: 10m
+          labels:
+            severity: warning
+        - alert: NutClientNotLoggedIn
+          annotations:
+            description: >-
+              {{ $labels.instance }} is not logged in to the NUT primary for
+              {{ $labels.ups }}. On a low-battery event it will not shut down
+              gracefully: it loses power with the UPS. Its upsmon has died, or
+              it cannot reach upsd on the router host (see
+              nut_client_upsd_answering and nut_client_upsmon_running).
+              Runbook: Power outage, shutdown design.
+            summary: A NUT secondary is not logged in to the UPS primary.
+          # Written every minute by nut-client-metrics (ansible role
+          # server/nut_client) into node-exporter's textfile directory on each
+          # NUT secondary. A dead upsmon drops its connection, so this one alert
+          # covers it as well as a network or firewall break. The process, not
+          # the systemd unit, is what counts: nut-monitor's main process is a
+          # forked child systemd may not see exit.
+          expr: nut_client_logged_in == 0
+          for: 15m
+          labels:
+            severity: warning
+        - alert: NutClientMetricsStale
+          annotations:
+            description: >-
+              nut-client-metrics on {{ $labels.instance }} has not written for
+              over 10 min, so NutClientNotLoggedIn cannot see that host. Check
+              `systemctl status nut-client-metrics.timer` there.
+            summary: A NUT secondary's health check has stopped running.
+          # A host that is down drops out of the scrape (NodeExporterTargetDown),
+          # so its series vanish instead of going stale; this catches a dead timer.
+          expr: time() - nut_client_check_timestamp_seconds > 600
+          for: 10m
+          labels:
+            severity: warning
+        - alert: NutClientMissing
+          annotations:
+            description: >-
+              {{ $labels.instance }} is a NUT secondary and its node-exporter is
+              up, but it exports no nut_client metrics, so neither NUT client
+              alert can see it. Run the ansible playbook playbooks/nut-client.yaml
+              for that host, or check its textfile directory.
+            summary: A NUT secondary is not reporting its health.
+          # The two rules above need the series to exist. The secondaries are the
+          # ansible nut_clients group; keep this list in step with it.
+          expr: >-
+            up{job="node-exporter", instance=~"(beast|master1|master2|worker1|worker2|worker3|security-storage|spark)\\.thesteamedcrab\\.com:9100"} == 1
+            unless on(instance) nut_client_check_timestamp_seconds
+          for: 30m
           labels:
             severity: warning
         - alert: UPSLowBattery

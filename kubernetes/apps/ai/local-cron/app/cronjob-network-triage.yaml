@@ -131,6 +131,15 @@ spec:
                 - name: OMADA_VERIFY_LOAD
                   value: "true"
                 # Deterministic backstop (resources/cilium_verify.py): a claimed
+                # "0 (wireless/wired) clients" is dropped with its fix when the
+                # omada-exporter's site-wide client count for that mode stayed
+                # > 0 for the last 30m. omada_getGlobalDashboardOverview omits
+                # client data but still returns its client fields as 0
+                # (2026-12-29: "0 wireless clients" vs 40 live). A chunk naming
+                # a specific Omada device, or reporting a device fault, is kept.
+                - name: OMADA_VERIFY_CLIENTS
+                  value: "true"
+                # Deterministic backstop (resources/cilium_verify.py): a claimed
                 # "HTTPRoute has no ready endpoints" is dropped with its fix when
                 # every workload the chunk names has desired replicas == 0 in
                 # kube-state-metrics (on-demand vLLM StatefulSets are replicas: 0
@@ -172,6 +181,9 @@ spec:
                     routing fault), the likely cause, and the single next
                     step you would propose (flag anything that points at
                     physical/core infra as human-only).
+                    omada_getGlobalDashboardOverview carries no client data
+                    (its client counts always read 0); take client counts from
+                    the omada_client_connected_total Prometheus metric.
                     A possibly transient finding goes under RECHECK:, not PROBLEM:.
               resources:
                 requests:

@@ -140,6 +140,12 @@ class TodoLines(unittest.TestCase):
         today, _, _ = rb.todo_lines([t], WED, WED_END)
         self.assertEqual(today, ["overdue — No tag here (robert-action) · network-operator"])
 
+    def test_claim_label_is_not_the_owner(self):
+        t = task(1, "Claimed", "2026-11-30T14:00:00Z", 2,
+                 ["network-operator", "claimed-by:network-operator@nomad/591863a3"])
+        today, _, _ = rb.todo_lines([t], WED, WED_END)
+        self.assertEqual(today, ["overdue — Claimed (P2) · network-operator"])
+
     def test_no_owner_invented(self):
         today, _, _ = rb.todo_lines([task(1, "Orphan", "2026-11-30T14:00:00Z")], WED, WED_END)
         self.assertEqual(today, ["overdue — Orphan"])

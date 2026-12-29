@@ -385,6 +385,9 @@ _CANNED_TODOS_UNREACHABLE = (
 )
 # Labels that carry no ownership. Every other label on a task is its persona.
 _NON_OWNER_LABELS = {"robert-action", "followup-reviewed"}
+# vikunja.py's claim lock (claimed-by:<persona>@<host>/<session>) is not an
+# owner either; it sorts ahead of most persona names, so it would win.
+_CLAIM_PREFIX = "claimed-by:"
 # Today's fallback list (only when nothing is due today or overdue).
 FALLBACK_CAP = 5
 
@@ -460,7 +463,8 @@ def _task_item(task, badges=None, prefix=""):
         title = "[%s](%s)" % (title.replace("[", "(").replace("]", ")"), url)
     labels = _task_labels(task)
     if not owner:
-        owner = next(iter(sorted(labels - _NON_OWNER_LABELS)), "")
+        owner = next(iter(sorted(lb for lb in labels - _NON_OWNER_LABELS
+                                 if not lb.startswith(_CLAIM_PREFIX))), "")
     meta = []
     if task.get("priority"):
         meta.append("P%d" % task["priority"])

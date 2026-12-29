@@ -1187,6 +1187,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Graceful node shutdown">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#rolling-this-out-to-running-nodes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rolling this out to running nodes
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -2961,6 +2978,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Graceful node shutdown">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#rolling-this-out-to-running-nodes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rolling this out to running nodes
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -3130,9 +3164,9 @@ rebuild silently drops the tuning.</p>
 <td>With serial pulls, one multi-GB image blocked every other pod start on the node (p99 pull 440–1593s on several workers)</td>
 </tr>
 <tr>
-<td><code>shutdownGracePeriod</code> / <code>shutdownGracePeriodCriticalPods</code></td>
-<td>120s / 30s</td>
-<td>Graceful node shutdown: regular pods get 90s, then critical pods 30s, on reboot or UPS poweroff</td>
+<td><code>shutdownGracePeriodByPodPriority</code></td>
+<td>60s / 45s / 20s / 20s by priority band (145s total)</td>
+<td>Graceful node shutdown ordered by pod priority: apps stop first, databases next, storage last (see <a href="#graceful-node-shutdown">Graceful node shutdown</a>). Replaces the flat 120s / 30s pair</td>
 </tr>
 <tr>
 <td><code>systemReserved</code> / <code>kubeReserved</code></td>
@@ -3162,17 +3196,93 @@ rebuild silently drops the tuning.</p>
 had their memory requests lowered (#16341, #16343, #16345) so every node's
 requests fit the smaller allocatable.</p>
 <h3 id="graceful-node-shutdown">Graceful node shutdown<a class="headerlink" href="#graceful-node-shutdown" title="Permanent link">&para;</a></h3>
-<p>The kubelet writes <code>/etc/systemd/logind.conf.d/99-kubelet.conf</code>
-(<code>InhibitDelayMaxSec=120</code>) and takes a <code>delay</code> inhibitor lock on
-<code>shutdown</code>. Verify on a node:</p>
+<p>On a systemd shutdown (<code>systemctl poweroff</code>/<code>reboot</code>, an ACPI power button,
+the NUT shutdown on a UPS low-battery event) the kubelet holds a logind
+<code>delay</code> inhibitor lock and stops pods in bands by priority, lowest band
+first. Each band gets its own grace period; a pod lands in the highest band
+whose <code>priority</code> it meets.</p>
+<table>
+<thead>
+<tr>
+<th>Band (priority from)</th>
+<th>Grace</th>
+<th>What lives here</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>60s</td>
+<td>Pods with no PriorityClass: most apps, exporters, the Rook operator and crash collectors</td>
+</tr>
+<tr>
+<td>100000</td>
+<td>45s</td>
+<td><code>databases-cluster-critical</code> (100030, every CNPG cluster), <code>home-</code>/<code>media-cluster-critical</code>, <code>ai-gpu-critical</code> (100010 to 100040)</td>
+</tr>
+<tr>
+<td>1000000000</td>
+<td>20s</td>
+<td><code>longhorn-critical</code> (1e9: Longhorn managers and instance managers)</td>
+</tr>
+<tr>
+<td>2000000000</td>
+<td>20s</td>
+<td><code>system-cluster-critical</code> (2e9) and <code>system-node-critical</code> (2000001000): Ceph mons, mgrs and OSDs, Cilium, kube-system, cert-manager, Flux, observability agents</td>
+</tr>
+</tbody>
+</table>
+<p>Total 145s, worst case: the kubelet works through the bands in order, and
+a band ends early once its pods have exited. Apps stop first, then
+databases together with the home, media and GPU tiers, then Longhorn, then
+Ceph and the system pods. Storage goes last, so every app and database has
+finished writing to a volume before its backend goes away. If you add a
+PriorityClass, put it in a band on purpose: a class between 1e5 and 1e9
+lands in the databases band.</p>
+<p><code>shutdownGracePeriodByPodPriority</code> and the flat <code>shutdownGracePeriod</code> /
+<code>shutdownGracePeriodCriticalPods</code> are mutually exclusive: the kubelet
+(v1.37, <code>GracefulNodeShutdownBasedOnPodPriority</code>, on by default) refuses to
+start if both are set. Roll out by removing the flat pair and adding the
+list in one ConfigMap edit.</p>
+<p>The kubelet writes <code>/etc/systemd/logind.conf.d/99-kubelet.conf</code> itself,
+with <code>InhibitDelayMaxSec</code> equal to the total grace (145 with this
+config; 120 before), and reloads logind. Nothing in this repo or the
+ansible repo sets it, so there is nothing else to change. Verify on a node:</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>busctl<span class="w"> </span>get-property<span class="w"> </span>org.freedesktop.login1<span class="w"> </span>/org/freedesktop/login1<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span>org.freedesktop.login1.Manager<span class="w"> </span>InhibitDelayMaxUSec<span class="w">   </span><span class="c1"># t 120000000</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span>org.freedesktop.login1.Manager<span class="w"> </span>InhibitDelayMaxUSec<span class="w">   </span><span class="c1"># t 145000000</span>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>systemd-inhibit<span class="w"> </span>--list<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>kubelet
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>grep<span class="w"> </span>-A9<span class="w"> </span>shutdownGracePeriodByPodPriority<span class="w"> </span>/var/lib/kubelet/config.yaml
 </span></code></pre></div>
-<p>This only helps a shutdown that goes through systemd (<code>systemctl poweroff</code>/<code>reboot</code>, an ACPI power button, a UPS client calling
-<code>shutdown</code>). A hard power cut still kills everything. Pods stopped
-this way are left behind as <code>Failed</code> with reason <code>Terminated</code>. Their
-controllers replace them, and the pod GC removes the leftovers.</p>
+<p>This only helps a shutdown that goes through systemd. A hard power cut
+still kills everything. Pods stopped this way are left behind as <code>Failed</code>
+with reason <code>Terminated</code>. Their controllers replace them, and the pod GC
+removes the leftovers.</p>
+<h4 id="rolling-this-out-to-running-nodes">Rolling this out to running nodes<a class="headerlink" href="#rolling-this-out-to-running-nodes" title="Permanent link">&para;</a></h4>
+<p>A changed ConfigMap does nothing until each node re-syncs (see
+<a href="#rolling-a-change-out">Rolling a change out</a>). For this change:</p>
+<ol>
+<li>Back up the ConfigMap (step 1 of the procedure below).</li>
+<li><code>kubectl -n kube-system edit cm kubelet-config</code>: in the <code>kubelet</code> key,
+   delete <code>shutdownGracePeriod</code> and <code>shutdownGracePeriodCriticalPods</code> and
+   add the <code>shutdownGracePeriodByPodPriority</code> list from
+   <code>init/clusterconfiguration.yaml</code>. Both edits in the same save. Leaving
+   the flat fields in makes every node that re-syncs fail to start its
+   kubelet.</li>
+<li>One node at a time, a canary worker first, mon-hosting workers and the
+   masters last, spark included (it uses the same kubeadm path):
+   <code>just cluster kubelet-resync &lt;node&gt;</code>. The kubelet restart keeps running
+   containers up. The script copies the previous file to
+   <code>/var/lib/kubelet/config.yaml.bak</code>; to roll back, restore that file (or
+   revert the ConfigMap) and restart the kubelet.</li>
+<li>Verify per node: the <code>configz</code> check below shows the list and no flat
+   fields, and the <code>busctl</code> check above reads 145000000.
+   <code>kubectl get --raw /api/v1/nodes/&lt;node&gt;/proxy/configz | jq .kubeletconfig.shutdownGracePeriodByPodPriority</code></li>
+</ol>
+<p>If a node's kubelet does not start after the resync, check
+<code>journalctl -u kubelet</code> for <code>Cannot specify both shutdownGracePeriodByPodPriority and shutdownGracePeriod</code>, restore
+<code>config.yaml.bak</code>, and fix the ConfigMap.</p>
+<p>The end-to-end test of the whole shutdown chain is in
+<a href="../power-outage/#end-to-end-test">Power outage</a>.</p>
 <h3 id="control-plane-override">Control-plane override<a class="headerlink" href="#control-plane-override" title="Permanent link">&para;</a></h3>
 <p>master3 is a ~10Gi VM that runs only the control plane and
 DaemonSets. master2 had the same override while it was a VM and dropped it

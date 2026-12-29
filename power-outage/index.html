@@ -1184,6 +1184,56 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#shutdown-design" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Shutdown design
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Shutdown design">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#alerts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Alerts
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#recovery-after-a-graceful-shutdown" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Recovery after a graceful shutdown
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#end-to-end-test" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        End-to-end test
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#recovery" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2852,6 +2902,56 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#shutdown-design" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Shutdown design
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Shutdown design">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#alerts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Alerts
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#recovery-after-a-graceful-shutdown" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Recovery after a graceful shutdown
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#end-to-end-test" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        End-to-end test
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#recovery" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2910,6 +3010,202 @@
 
 
 <h1 id="whole-home-power-outage--cold-start-recovery">Whole-home power outage / cold-start recovery<a class="headerlink" href="#whole-home-power-outage--cold-start-recovery" title="Permanent link">&para;</a></h1>
+<p>This page covers the rack's graceful shutdown on a power outage, the recovery
+after it, and how to test the whole chain. The kube-vip cold-start fix is one
+recovery step (<a href="#recovery">VIP step</a>).</p>
+<h2 id="shutdown-design">Shutdown design<a class="headerlink" href="#shutdown-design" title="Permanent link">&para;</a></h2>
+<p>The router host (brain) is the NUT primary for both rack UPSes (APC SMT units
+with network management cards). Every other physical host runs <code>upsmon</code> as a
+secondary. The NUT side, with its config, is in the <code>lovenet-network-configuration</code>
+repo (<code>nut/README.md</code>).</p>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Trigger</th>
+<th>What happens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Either UPS goes on battery</td>
+<td><code>UPSOnBattery</code> fires after 1 min. The GPU node's <code>upsmon</code> starts a 5 min timer and sheds that node if mains is still out</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Runtime remaining under 660 s (11 min) on either UPS</td>
+<td>The NUT primary raises FSD. The threshold is set in NUT (<code>override.battery.runtime.low</code>), not on the UPS</td>
+</tr>
+<tr>
+<td>3</td>
+<td>FSD</td>
+<td>Every secondary shuts down at once. On each k8s node the kubelet stops pods in priority tiers (below); beast shuts its VMs down first</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Hosts going dark</td>
+<td>The router waits (cap 360 s) until every physical host stops answering ping, then tells each UPS to power-cycle its outlets, then powers itself off</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Mains returns</td>
+<td>The UPS restores its outlets after its off delay; BIOS "power on after AC loss" boots every host</td>
+</tr>
+</tbody>
+</table>
+<p>Kubelet shutdown tiers (details and rollout in <a href="../kubelet_tuning/#graceful-node-shutdown">Kubelet tuning</a>):</p>
+<table>
+<thead>
+<tr>
+<th>Tier (priority from)</th>
+<th>Grace</th>
+<th>Stops</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>60 s</td>
+<td>Default apps</td>
+</tr>
+<tr>
+<td>100000</td>
+<td>45 s</td>
+<td>Databases and the home, media and GPU tiers</td>
+</tr>
+<tr>
+<td>1000000000</td>
+<td>20 s</td>
+<td>Longhorn</td>
+</tr>
+<tr>
+<td>2000000000</td>
+<td>20 s</td>
+<td>Ceph and the system pods</td>
+</tr>
+</tbody>
+</table>
+<p>Total 145 s per node, in parallel across nodes. The kubelet sets logind
+<code>InhibitDelayMaxSec</code> to that total itself.</p>
+<p>Expected timeline from FSD (T0), against the 11 min budget:</p>
+<table>
+<thead>
+<tr>
+<th>T0 +</th>
+<th>Event</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>FSD seen on every host; kubelets start tier 0</td>
+</tr>
+<tr>
+<td>about 2.5 min</td>
+<td>Kubelets finish all tiers; k8s nodes power off</td>
+</tr>
+<tr>
+<td>about 5 min</td>
+<td>beast finishes its VMs and powers off</td>
+</tr>
+<tr>
+<td>up to 6 min</td>
+<td>The router stops waiting, sends the outlet power-cycle, powers off</td>
+</tr>
+<tr>
+<td>11 min</td>
+<td>Budget ends; the UPS would be empty</td>
+</tr>
+</tbody>
+</table>
+<p>These are design numbers until the <a href="#end-to-end-test">end-to-end test</a> has
+measured them. If a step overruns, raise the low-runtime threshold rather than
+shaving a tier.</p>
+<h3 id="alerts">Alerts<a class="headerlink" href="#alerts" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Alert</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>UPSOnBattery</code> / <code>UPSLowRuntime</code></td>
+<td>An outage is in progress</td>
+</tr>
+<tr>
+<td><code>UPSRuntimeBelowShutdownBudget</code></td>
+<td>A UPS is online and charged but reports under 21 min of runtime (the 11 min budget plus 10) for 1 h. An aging battery or a load increase will turn the next outage into an immediate shutdown. Check the battery replace indicator, the last self-test and the load</td>
+</tr>
+<tr>
+<td><code>NutDaemonDown</code></td>
+<td><code>nut-server</code> or <code>nut-monitor</code> is not active on the router host for 10 min. The rack will not shut down gracefully until it is back</td>
+</tr>
+</tbody>
+</table>
+<p><code>ups:runtime_minutes:min</code> (recording rule) is the lowest runtime across both
+UPSes, for dashboards.</p>
+<h2 id="recovery-after-a-graceful-shutdown">Recovery after a graceful shutdown<a class="headerlink" href="#recovery-after-a-graceful-shutdown" title="Permanent link">&para;</a></h2>
+<p>Work in this order. Do not start workloads before the storage checks.</p>
+<ol>
+<li><strong>Control plane reachable.</strong> If the API server does not answer, attach the
+   VIP by hand: the <a href="#recovery">VIP step</a> below.</li>
+<li><strong>Ceph.</strong> From the toolbox
+   (<code>kubectl -n rook-ceph exec -it deploy/rook-ceph-tools -- bash</code>), wait
+   for all OSDs up and <code>ceph -s</code> to show quorum and PGs recovering. If the
+   <code>noout</code> flag is set (<code>ceph osd dump | grep flags</code>), clear it once all OSDs
+   are up: <code>ceph osd unset noout</code>. Do not leave it set; a real OSD loss would
+   then never rebalance.</li>
+<li><strong>Longhorn volumes.</strong> After a clean shutdown the XFS volumes mount
+   normally. A pod stuck in <code>ContainerCreating</code> with a mount <code>exit status 32</code>
+   means a dirty XFS log (the shutdown was not clean for that volume). Do not
+   reach for <code>xfs_repair -L</code> first: it zeroes the log and discards unflushed
+   writes, which silently rewound a busy SQLite config volume before. Order of
+   preference: try a normal mount, then <code>xfs_repair</code> without <code>-L</code>, then revert
+   the volume to its last good snapshot (<a href="../longhorn_restore/">Longhorn restore</a>
+   and "Stateful data integrity across reboots" in
+   <a href="../cluster_upgrade/">Cluster upgrade</a>); <code>-L</code> is the last resort.</li>
+<li><strong>Nodes.</strong> <code>kubectl get nodes</code>; uncordon any node left cordoned
+   (<code>kubectl uncordon &lt;node&gt;</code>). Pods that the kubelet stopped show as <code>Failed</code>
+   <code>Terminated</code>; their controllers replace them and the pod GC removes the
+   leftovers.</li>
+<li><strong>Databases.</strong> Every CNPG cluster at its full instance count and healthy
+   before you judge the apps (<a href="../cnpg_operations/">CNPG operations</a>).</li>
+<li><strong>Alerts.</strong> Expect <code>UPSOnBattery</code> to resolve and the NUT alerts to clear.
+   Anything still firing after 15 min is real.</li>
+</ol>
+<h2 id="end-to-end-test">End-to-end test<a class="headerlink" href="#end-to-end-test" title="Permanent link">&para;</a></h2>
+<p>Run this before trusting the design, and again after any change to the
+threshold, the kubelet tiers or the UPS outlet settings. Do it with Rob
+present, off-hours, because it takes the whole rack down.</p>
+<p>Never run a UPS runtime calibration instead: it deep-discharges the battery
+and says nothing about the shutdown chain.</p>
+<ol>
+<li>Check the starting point: both UPSes online and 100% charged, no active
+   alerts, Ceph <code>HEALTH_OK</code>, all PGs <code>active+clean</code>, CNPG clusters healthy.</li>
+<li>On the NUT primary, temporarily raise <code>override.battery.runtime.low</code> in
+   <code>ups.conf</code> (and reload the drivers) high enough that FSD fires soon after
+   the cords come out, for example to a value just under the current runtime.
+   Write down the original value (660). This shortens the test; it does not
+   change which steps run.</li>
+<li>Pull both UPS input cords. Note the clock time.</li>
+<li>Time each tier on a representative k8s node, from the kubelet log
+   (<code>journalctl -u kubelet</code>): FSD seen, tier 0 done, tier 1e5 done, Longhorn
+   done, Ceph done, power off. Time beast's VM shutdown and the router's wait.</li>
+<li>Confirm the router sent the outlet power-cycle (its log and the UPS event
+   log) and that each UPS cut its outlets after its off delay.</li>
+<li>Plug the cords back in. Confirm every host boots by itself (BIOS power on
+   after AC loss) and the UPS restores its outlets.</li>
+<li>Run the <a href="#recovery-after-a-graceful-shutdown">recovery</a> and record how long
+   until the cluster is healthy.</li>
+<li>Reset <code>override.battery.runtime.low</code> to 660 and reload the drivers. Verify
+   with <code>upsc &lt;ups&gt;@localhost battery.runtime.low</code>.</li>
+<li>Compare the measured times to the design timeline above. If the k8s nodes or
+   beast finish later than planned, adjust the threshold or the tiers and test
+   again.</li>
+</ol>
 <p>After a full power outage where every node power-cycled at once, <code>kube-vip</code> may fail to come up cleanly — its static-pod manifest depends on the control-plane VIP (<code>192.168.6.1</code>) being reachable, but the VIP itself is owned by <code>kube-vip</code>. Chicken-and-egg.</p>
 <p>The fix: manually attach the VIP to <code>master1</code>'s physical interface so the apiserver becomes reachable. Once apiserver is up, <code>kube-vip</code> reconciles and re-takes ownership of the VIP automatically.</p>
 <h2 id="recovery">Recovery<a class="headerlink" href="#recovery" title="Permanent link">&para;</a></h2>

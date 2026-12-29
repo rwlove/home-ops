@@ -1,0 +1,46 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/k8s.cni.cncf.io/networkattachmentdefinition_v1.json
+#
+# OTBR's infrastructure link: the IoT VLAN (20), the same segment as
+# matter-server (10.10.20.104) and Home Assistant's net1. otbr-agent sends
+# router advertisements here (on-link and OMR prefixes, plus the route to the
+# Thread network) and publishes _meshcop._udp over mDNS.
+# accept_ra=2 because the pod forwards (forwarding=1, set by the init
+# container), and accept_ra=1 is ignored on a forwarding interface.
+apiVersion: "k8s.cni.cncf.io/v1"
+kind: NetworkAttachmentDefinition
+metadata:
+  name: otbr-iot-static
+spec:
+  config: |-
+    {
+      "cniVersion": "0.3.1",
+      "name": "otbr-iot-static",
+      "logLevel": "verbose",
+      "plugins": [
+        {
+          "type": "macvlan",
+          "master": "enp1s0.20",
+          "mode": "bridge",
+          "capabilities": {
+            "ips": true
+          },
+          "ipam": {
+            "type": "static",
+            "addresses": [
+              { "address": "10.10.20.107/24" }
+            ]
+          }
+        },
+        {
+            "type": "tuning",
+            "capabilities": {
+                "mac": true
+            },
+            "sysctl": {
+              "net.ipv6.conf.net1.accept_ra": "2",
+              "net.ipv6.conf.net1.accept_ra_rt_info_max_plen": "64"
+            }
+        }
+      ]
+    }

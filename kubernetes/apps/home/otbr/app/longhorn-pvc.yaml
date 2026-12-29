@@ -1,0 +1,52 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolumeclaim-v1.json
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: otbr-data-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: 1Gi
+  volumeName: otbr-data-pv
+  storageClassName: otbr-data-storage-class
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolume-v1.json
+#
+# Static provisioning (the repo's static-PV+volumeHandle pattern): the PV pins
+# PVC otbr-data-pvc to the readable-named Longhorn volume `otbr-data-ext4`
+# (Volume CR under longhorn-system/longhorn/volumes/).
+#
+# Holds the Thread network dataset and settings: irreplaceable (a new dataset
+# means re-pairing every Thread device), so Longhorn (survives cluster loss
+# via the NFS backup target) at 3 replicas, ext4. Backups are automatic via
+# Longhorn's `default` recurring-job group (daily snapshot + weekly + monthly
+# backup) plus weekly-filesystem-trim, set on the Volume CR.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: otbr-data-pv
+  labels:
+    type: longhorn
+    recurring-job-group.longhorn.io/weekly-backup: enabled
+    recurring-job-group.longhorn.io/daily-snapshot: enabled
+    recurring-job-group.longhorn.io/weekly-filesystem-trim: enabled
+spec:
+  capacity:
+    storage: 1Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: otbr-data-storage-class
+  csi:
+    driver: driver.longhorn.io
+    fsType: ext4
+    volumeAttributes:
+      numberOfReplicas: "3"
+      staleReplicaTimeout: "2880"
+    volumeHandle: otbr-data-ext4

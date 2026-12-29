@@ -9,19 +9,18 @@ spec:
   layerSelector:
     mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
     operation: copy
-  # Held at 0.6.6: konflate 0.7.0 (flate v0.8.0) dropped its cache GC, so the
-  # source cache grew ~0.55 GiB/day and wrote ~220 GB/day to ceph-block.
-  # The 0.7.2 trial (konflate#751's store trim) still grew ~1.7 GiB/day
-  # between pod restarts (2026-12-10 to 12-14, #16807). 0.6.6 prunes it
-  # (cacheTtl, default 7d). Renovate is capped below 0.7.0 in
-  # .github/renovate/packageRules.json5; lift both together.
-  # workaround: https://github.com/home-operations/flate/issues/1766 — remove when flate#1766 is fixed and a konflate release keeps konflate-cache flat for 7 days
+  # On 0.7.x (flate v0.8+) konflate bounds flate's store only by discarding
+  # it whole once oci/index.json passes 1 MiB; `cacheTtl` has no effect until
+  # konflate calls flate's SweepCache (home-operations/konflate#835, #16807).
+  # Revert trigger: a konflate-cache growth cycle peaking above 3 GiB, or
+  # KubePersistentVolumeFillingUp on it, means back to 0.6.6 the same day.
   ref:
-    tag: 0.6.6
-    digest: sha256:6822d86641f8b77ce52e153b080a2fd4e813511ab47b73e3a0c707296c2fede1
+    tag: 0.7.3
+    digest: sha256:c585352058c55611fdb995d8b41c47ec8f8ab22b1adad4943d6a9409b3ee52ef
   url: oci://ghcr.io/home-operations/charts/konflate
   # Keyless cosign signature from konflate's own release workflow
-  # (.github/workflows/release.yaml), confirmed on the 0.6.6 digest.
+  # (.github/workflows/release.yaml), confirmed on the 0.7.3 digest
+  # (cosign v3 bundle format; cosign v2 reports no signatures).
   verify:
     provider: cosign
     matchOIDCIdentity:

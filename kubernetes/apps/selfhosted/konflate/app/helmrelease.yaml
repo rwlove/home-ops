@@ -29,6 +29,12 @@ spec:
       logLevel: info
       # Periodic re-render backstop (no inbound webhook wired yet).
       refreshInterval: 1h
+      # Re-render a PR whose head is unchanged once a week, not every 6h (the
+      # default). Renovate pins images by digest and charts to exact
+      # versions, so an unchanged head renders an identical diff; a new head
+      # SHA still re-renders on the next refresh. Fewer renders also slow
+      # flate's cache growth on 0.7.x (see ocirepository.yaml, #16807).
+      rerenderInterval: 168h
       # GitHub App client id, paired with KONFLATE_APP_PRIVATE_KEY from the
       # ExternalSecret. konflate treats a configured App as its forge identity
       # for *reads* as well as writes — newGitHubReadClient's precedence is
@@ -72,9 +78,9 @@ spec:
     # from git/upstream → ceph-block per the storage-class decision tree
     # (rule 2). Single-instance RWO; chart enforces strategy: Recreate.
     # 10Gi (was 5Gi, 92% full 2026-12-06): konflate 0.7.0 never pruned the
-    # flate source cache (~0.55 GiB/day; 0.7.2 ~1.7), so the chart is held at 0.6.6,
-    # whose cacheTtl sweep works (~0.2 GiB steady state). See
-    # ocirepository.yaml. PVCs can't shrink, so 10Gi stays.
+    # flate source cache (~0.55 GiB/day), and 0.7.2 grew ~1.7 GiB/day between
+    # whole-store discards. 0.7.x has no per-entry sweep yet (#16807), so
+    # this is the headroom. PVCs can't shrink, so 10Gi stays.
     persistence:
       enabled: true
       storageClass: ceph-block
@@ -134,8 +140,6 @@ spec:
     # Cost: a sweeping render gets slower. On 0.7.2 the worst 30-minute mean
     # render was ~2m, well inside the 10m `diffTimeout`. If renders start
     # failing with `outcome: timeout`, raise the cap before the timeout.
-    # Kept on the 0.6.6 re-pin (2026-12-14): harmless headroom there, and
-    # ready for the next 0.7.x attempt.
     #
     # workaround: https://github.com/home-operations/flate/issues/1766 — remove when a konflate release carrying the flate#1766 fix renders a sweeping PR within the chart's 1Gi default
     resources:

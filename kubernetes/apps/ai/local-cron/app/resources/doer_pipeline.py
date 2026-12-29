@@ -180,6 +180,12 @@ def gh_api(method, path, payload=None):
 
 DOC_SEP = re.compile(r"^---\s*$")
 NOOP = "NOOP"  # apply() sentinel: target found but already correct (→ no PR)
+# A trailing `# doer: pinned` on the value line freezes it: a doer never proposes it.
+PIN_RE = re.compile(r"#\s*doer:\s*pinned\b")
+
+
+class Pinned(Exception):
+    """The target's value line carries `# doer: pinned` (arg: the repo-relative file)."""
 
 
 def _apply_scalar(lines, target, new_value, field, quote):
@@ -353,8 +359,6 @@ ACTIONS = {
 def find_and_apply(action, target, new_value):
     """Locate the target and apply the action's deterministic minimal edit. Returns
     the repo-relative path changed, or None if not found / already correct (no-op)."""
-    from ruamel.yaml import YAML
-    yaml = YAML(typ="safe")
     spec = ACTIONS[action]
     kind, locate, apply = spec["kind"], spec["locate"](target), spec["apply"]
     root = os.path.join(CLONE, PATH_PREFIX)
@@ -369,10 +373,22 @@ def find_and_apply(action, target, new_value):
                 continue
             if kind not in text or locate not in text:
                 continue
+            orig = text.split("\n")
+            lines = list(orig)
+            idx = apply(lines, target, new_value)
+            if idx is None:
+                continue         # not in this file — keep scanning
+            # A replaced line (same line count) that carried the pin marker is a value
+            # Rob set on purpose: checked before the guard so it never reaches FAILED.
+            if idx != NOOP and len(lines) == len(orig) and PIN_RE.search(orig[idx]):
+                raise Pinned(os.path.relpath(full, CLONE))
             guard = spec.get("guard")
             if guard:
+                # Imported here so a pinned target (or a guard-less action) never needs
+                # ruamel, which the CronJob pip-installs and the test images lack.
+                from ruamel.yaml import YAML
                 try:
-                    docs = list(yaml.load_all(text))
+                    docs = list(YAML(typ="safe").load_all(text))
                 except Exception:
                     continue
                 verdict = guard(docs, target, new_value)
@@ -380,12 +396,8 @@ def find_and_apply(action, target, new_value):
                     continue
                 if verdict:
                     raise ValueError(verdict)
-            lines = text.split("\n")
-            idx = apply(lines, target, new_value)
             if idx == NOOP:
                 return None      # already correct — no PR
-            if idx is None:
-                continue         # not in this file — keep scanning
             open(full, "w", encoding="utf-8").write("\n".join(lines))
             return os.path.relpath(full, CLONE)
     return None
@@ -507,7 +519,11 @@ def main():
     git("config", "user.name", GIT_NAME)
     git("config", "user.email", GIT_EMAIL)
 
-    changed_file = find_and_apply(action, target, new_value)
+    try:
+        changed_file = find_and_apply(action, target, new_value)
+    except Pinned:
+        log("target pinned (# doer: pinned) — Rob fixed this value, no PR, silent")
+        return
     if not changed_file:
         log("target not found or already correct — no-op, silent")
         return

@@ -55,6 +55,46 @@ spec:
           for: 1m
           labels:
             severity: critical
+        - alert: UPSRuntimeBelowShutdownBudget
+          annotations:
+            description: >-
+              UPS {{ $labels.target }} is online and charged (at least 95%) but
+              reports only {{ $value | humanize }} minutes of runtime at the
+              current load. The rack shutdown needs 11 minutes, so under 21 means
+              an aging battery or a load increase would turn the next outage into
+              an immediate shutdown. Check upsAdvBatteryReplaceIndicator and the
+              last self-test, then the load. Runbook: Power outage, shutdown design.
+            summary: UPS runtime is too short for a graceful shutdown.
+          # Runtime in TimeTicks (1/100s); /6000 = minutes. 21 min = the 11 min
+          # shutdown budget (660 s low-battery threshold on the NUT primary) plus
+          # 10 min. Online (2) and charged only: on battery, UPSLowRuntime owns
+          # it, and below 95% the figure is still recovering from an outage.
+          # for: 1h so a transient load spike does not page; a degrading battery
+          # holds this state for days.
+          expr: |
+            (upsAdvBatteryRunTimeRemaining / 6000 < 21)
+            and on (target) (upsBasicOutputStatus == 2)
+            and on (target) (upsAdvBatteryCapacity >= 95)
+          for: 1h
+          labels:
+            severity: warning
+        - alert: NutDaemonDown
+          annotations:
+            description: >-
+              {{ $labels.name }} is not active on the router host. Without it the
+              rack will not shut down gracefully on a UPS low-battery event.
+              Runbook: Power outage, shutdown design.
+            summary: NUT daemon is down on the UPS primary.
+          # The systemd collector of node-exporter on the router host (brain).
+          # A unit that is not installed has no series, so this stays quiet until
+          # the NUT primary is deployed and then covers it. The secondaries'
+          # nut-monitor is not covered: node-exporter on the k8s nodes does not
+          # run the systemd collector.
+          expr: >-
+            node_systemd_unit_state{job="node-exporter", instance="brain.thesteamedcrab.com:9100", name=~"nut-(server|monitor)\\.service", state="active"} == 0
+          for: 10m
+          labels:
+            severity: warning
         - alert: UPSLowBattery
           annotations:
             description: UPS {{ $labels.target }} battery charge is {{ $value }}%, below 50%.
@@ -111,6 +151,12 @@ spec:
     - name: power.recording-rules
       interval: 30s
       rules:
+        # Minimum remaining battery runtime across both UPSes, in minutes
+        # (TimeTicks / 6000). The NUT primary raises the rack shutdown when
+        # either UPS drops below 11 min on battery, so the minimum is the
+        # number that matters.
+        - record: ups:runtime_minutes:min
+          expr: min(upsAdvBatteryRunTimeRemaining) / 6000
         - record: power:beast:watts
           expr: amperageProbeReading{job="snmp-exporter-dell-idrac", amperageProbeIndex="3"}
         - record: power:ups_1500:watts

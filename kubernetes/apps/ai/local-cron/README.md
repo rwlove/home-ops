@@ -247,6 +247,14 @@ a doer PR is enough to stop it coming back. Before this check, a re-proposal
 of a declined change hit the closed PR's leftover branch, failed `git push`,
 and sent a `doer: FAILED` email. Tests: `test_no_reply_logging.DoerPriorPR`.
 
+**Pinned values.** Dedupe only stops the exact proposal coming back. A doer
+whose guard allows any increase can still propose the same change at a new
+number. Add a trailing `# doer: pinned` to a value line (e.g.
+`retain: 4  # doer: pinned`) to freeze it. `find_and_apply` raises `Pinned`
+when the line it would replace carries the marker, before the action's guard
+runs, and the run ends silently with no PR. Put the reason in a comment above
+the line. Tests: `test_doer_pin`.
+
 **Single-paragraph findings.** `triage_run.is_empty_finding` keeps an unmarked
 (no bullet/bold-lead/heading) PROBLEM body, including text on the tag line, when
 it states a proposal and a failure word and does not negate itself

@@ -12,6 +12,15 @@ bypasses Cilium. The pod's primary `eth0` stays on the cluster network for the
 WebSocket API, the LoadBalancer VIP, and startup egress (PAA certs / DCL vendor
 info — see the `egress` block in `app/cnp-allow.yaml`).
 
+## Thread
+
+Matter-over-Thread devices are reached through the in-cluster border router
+([`../otbr`](../otbr/README.md)), which shares the IoT VLAN. matter-server
+needs no Thread configuration of its own: its `net1` accepts the router
+advertisements OTBR sends (`accept_ra: 1`, `accept_ra_rt_info_max_plen: 128`
+in `net-attach/net-attach.yaml`), which carry the route to the Thread mesh.
+Don't remove those two sysctls.
+
 ## Dashboard UI and API access
 
 The image bundles the matter-server dashboard, served on port `5580`. Port

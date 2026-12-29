@@ -1,0 +1,37 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumnetworkpolicy_v2.json
+#
+# Least privilege for the OTBR REST API (8081, unauthenticated; it can read
+# and replace the Thread dataset). Only Home Assistant may reach it, and no
+# node may. Same pattern as home/matter-server/app/cnp-ingress-deny.yaml: the
+# baseline allow-intra-namespace and allow-host-probes CNPs would otherwise
+# admit every `home` pod and node traffic, and Cilium deny wins over allow.
+# The pod defines no probes, so the kubelet needs no access.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: otbr-ingress-deny
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: otbr
+  ingressDeny:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: home
+          matchExpressions:
+            - key: app.kubernetes.io/name
+              operator: NotIn
+              values:
+                - home-assistant
+      toPorts:
+        - ports:
+            - port: "8081"
+              protocol: TCP
+    - fromEntities:
+        - host
+        - remote-node
+      toPorts:
+        - ports:
+            - port: "8081"
+              protocol: TCP

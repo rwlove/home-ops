@@ -1,0 +1,160 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fluxcd-community/flux2-schemas/main/helmrelease-helm-v2.json
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: &app otbr
+spec:
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+
+  interval: 30m
+  dependsOn: []
+
+  install:
+    remediation:
+      retries: -1
+
+  upgrade:
+    cleanupOnFail: true
+    remediation:
+      retries: 3
+
+  values:
+    controllers:
+      *app :
+        type: statefulset
+        pod:
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      # The node holding the RCP dongle (NFD rule
+                      # kube-system/node-feature-discovery/rules/thread-device.yaml)
+                      - key: thread.feature.node.kubernetes.io/rcp
+                        operator: In
+                        values:
+                          - "true"
+                      # ...and a trunk to the IoT VLAN for net1.
+                      - key: node.network/vlan-iot
+                        operator: In
+                        values:
+                          - "true"
+
+          annotations:
+            # IoT VLAN (20): the Thread infrastructure link, shared with
+            # matter-server and Home Assistant.
+            k8s.v1.cni.cncf.io/networks: otbr-iot-static
+
+          priorityClassName: home-cluster-critical
+
+        annotations:
+          reloader.stakater.com/auto: "true"
+
+        initContainers:
+          # A border router forwards between wpan0 and net1. These sysctls are
+          # scoped to the pod's network namespace; the node is not touched.
+          # They are not in the kubelet's safe set, so pod.securityContext
+          # .sysctls cannot set them. accept_ra on net1 is in the NAD.
+          sysctls:
+            image: &image
+              repository: docker.io/openthread/border-router
+              # Upstream publishes only rolling main builds (latest, sha-*), no
+              # versioned releases: pinned by digest, Renovate bumps the digest.
+              tag: latest@sha256:a274f5bedd1f940cedd3617c20d3cbc8e61e3dc7e1619596d442af188e09580d
+            command:
+              - /bin/sh
+              - -c
+              - |
+                set -e
+                echo 1 > /proc/sys/net/ipv6/conf/all/forwarding
+                echo 1 > /proc/sys/net/ipv4/ip_forward
+            securityContext:
+              privileged: true
+
+        containers:
+          app:
+            image: *image
+            env:
+              # A list, not a map: $(POD_IP) expands only from a variable
+              # defined earlier in the list.
+              - name: POD_IP
+                valueFrom:
+                  fieldRef:
+                    fieldPath: status.podIP
+              # In-container path differs from zigbee2mqtt's (/dev/ttyACM0) on
+              # purpose. no_flow firmware: no hardware flow control.
+              - name: OT_RCP_DEVICE
+                value: spinel+hdlc+uart:///dev/thread?uart-baudrate=460800
+              - name: OT_INFRA_IF
+                value: net1
+              - name: OT_THREAD_IF
+                value: wpan0
+              - name: OT_LOG_LEVEL
+                value: "6"
+              # The REST API (8081) is unauthenticated and can read and replace
+              # the Thread dataset (network key). Bind it to the cluster IP only,
+              # never net1, and admit only Home Assistant (cnp-ingress-deny.yaml).
+              # The web UI (8080) stays on loopback, unexposed.
+              - name: OT_REST_LISTEN_ADDR
+                value: $(POD_IP)
+              - name: OT_REST_LISTEN_PORT
+                value: &restPort "8081"
+            resources:
+              requests:
+                cpu: 20m
+                memory: 64Mi
+              limits:
+                memory: 256Mi
+            # Privileged: the image's s6 init writes ip6tables/ipset rules and
+            # creates wpan0 via /dev/net/tun in the pod netns, and opens the
+            # RCP char device. Same escape hatch as zigbee2mqtt; the s6 overlay
+            # also needs a writable rootfs (/run, /var/lib/thread symlink).
+            securityContext:
+              privileged: true
+
+    service:
+      app:
+        controller: *app
+        ports:
+          http:
+            port: 8081
+
+    persistence:
+      # Thread dataset (network key, PAN, channel) and the frame counters.
+      # Losing it orphans every Thread device, so Longhorn with backups.
+      data:
+        existingClaim: otbr-data-pvc
+        globalMounts:
+          - path: /data
+      rcp:
+        type: hostPath
+        hostPath: /dev/thread
+        hostPathType: CharDevice
+        globalMounts:
+          - path: /dev/thread
+
+    networkpolicies:
+      allow:
+        type: cilium
+        forceRename: otbr-allow
+        endpointSelector:
+          matchLabels:
+            app.kubernetes.io/name: otbr
+        enableDefaultDeny:
+          egress: false
+          ingress: false
+        ingress:
+          # Home Assistant's otbr integration is the only API client.
+          - fromEndpoints:
+              - matchLabels:
+                  io.kubernetes.pod.namespace: home
+                  app.kubernetes.io/name: home-assistant
+            toPorts:
+              - ports:
+                  - port: *restPort
+                    protocol: TCP
+        # Thread and Matter traffic rides net1 (multus), which Cilium does not
+        # police. OTBR needs no cluster egress.

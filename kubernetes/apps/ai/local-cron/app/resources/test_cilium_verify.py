@@ -3,7 +3,8 @@
 Regression bodies are the two false network-triage pages of 2026-11-28 (Hubble
 observer ring buffer read as flow-table exhaustion), the BGP-auth pages of
 2026-11-09/11-30, the 2026-12-06 Omada switch CPU-spike page, the 2026-12-09 BGP
-received-routes page and the 2026-12-20 BGP advertised-routes page.
+received-routes page, the 2026-12-20 BGP advertised-routes page and the
+2026-12-29 Omada "0 wireless clients" page.
 """
 import os
 import unittest
@@ -332,6 +333,144 @@ class DeviceLoad(unittest.TestCase):
         body = "PROBLEM:\n\n" + OMADA
         self.assertEqual(
             cilium_verify.suppress_false_device_load(body, query=_load()), body)
+
+
+# The 2026-12-29 07:03 ET network-triage email: the agent read the client
+# fields of omada_getGlobalDashboardOverview (always 0, the endpoint carries no
+# client data) while the omada-exporter counted 40 wireless / 147 wired.
+CLIENTS_1229 = (
+    "PROBLEM:\n\n"
+    "- `omada/client_count=0` — 12 devices connected but 0 wireless clients; "
+    "may indicate AP radios not broadcasting or no clients associated. "
+    "Verify expected client presence."
+)
+
+
+def _clients(wireless=40.0, wired=146.0, n=60.0, devices=None, fail=False):
+    devices = [("ap-a", "192.0.2.39"), ("switch-a", "192.0.2.3")] \
+        if devices is None else devices
+    modes = {"wireless": wireless, "wired": wired}
+
+    def q(expr):
+        if fail:
+            raise OSError("prometheus down")
+        if expr == cilium_verify.Q_CLIENT_MIN:
+            return [({"connection_mode": m}, v) for m, v in modes.items()
+                    if v is not None]
+        if expr == cilium_verify.Q_CLIENT_SAMPLES:
+            return [({"connection_mode": m}, n) for m, v in modes.items()
+                    if v is not None]
+        if expr == cilium_verify.Q_CLIENT_DEVICES:
+            return [({"device_name": d, "device_ip": ip}, 1.0)
+                    for d, ip in devices]
+        raise AssertionError(expr)
+    return q
+
+
+class ClientCount(unittest.TestCase):
+    def test_queries_take_the_window_minimum(self):
+        self.assertIn("min_over_time", cilium_verify.Q_CLIENT_MIN)
+        self.assertIn("[30m:]", cilium_verify.Q_CLIENT_SAMPLES)
+
+    def test_1229_email_fully_suppressed(self):
+        out = cilium_verify.suppress_false_client_count(
+            CLIENTS_1229, query=_clients())
+        self.assertNotIn("client", out)
+        self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_claim_and_fix_dropped_rest_kept(self):
+        body = ("PROBLEM:\n\n**Zero wireless clients on the site**\n\n"
+                "**Proposed fix:** power-cycle the APs.\n\n" + OMADA)
+        out = cilium_verify.suppress_false_client_count(body, query=_clients())
+        self.assertNotIn("wireless", out)
+        self.assertNotIn("power-cycle the APs", out)
+        self.assertIn("AP offline", out)
+
+    def test_claims(self):
+        for c in ("Omada reports 0 wireless clients.",
+                  "No clients associated with any AP.",
+                  "wirelessClientNum: 0 on the dashboard.",
+                  "client count is 0.",
+                  "Clients: none connected to Wi-Fi."):
+            self.assertTrue(cilium_verify.is_client_count_claim(c), c)
+
+    def test_not_claims(self):
+        for c in ("40 wireless clients connected.",
+                  "10 clients on the guest SSID.",
+                  "client_count=0.5 ratio.",
+                  "ap-a offline: 0 clients since 06:00.",
+                  "Omada: admin password expires in 3 days."):
+            self.assertFalse(cilium_verify.is_client_count_claim(c), c)
+
+    def test_real_zero_wireless_kept(self):
+        self.assertEqual(cilium_verify.suppress_false_client_count(
+            CLIENTS_1229, query=_clients(wireless=0.0)), CLIENTS_1229)
+
+    def test_mode_is_respected(self):
+        body = "PROBLEM:\n\n- 0 wired clients on the site."
+        self.assertEqual(cilium_verify.suppress_false_client_count(
+            body, query=_clients(wired=0.0)), body)
+        out = cilium_verify.suppress_false_client_count(
+            body, query=_clients(wireless=0.0))
+        self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_total_when_no_mode_named(self):
+        body = "PROBLEM:\n\n- The site has no clients connected."
+        out = cilium_verify.suppress_false_client_count(
+            body, query=_clients(wireless=0.0))
+        self.assertTrue(triage_run.is_empty_finding(out))
+        self.assertEqual(cilium_verify.suppress_false_client_count(
+            body, query=_clients(wireless=0.0, wired=0.0)), body)
+
+    def test_missing_mode_series_keeps_body(self):
+        self.assertEqual(cilium_verify.suppress_false_client_count(
+            CLIENTS_1229, query=_clients(wireless=None)), CLIENTS_1229)
+
+    def test_named_device_keeps_body(self):
+        for body in ("PROBLEM:\n\n- ap-a has 0 wireless clients.",
+                     "PROBLEM:\n\n- The AP at 192.0.2.39 has 0 clients."):
+            self.assertEqual(cilium_verify.suppress_false_client_count(
+                body, query=_clients()), body)
+
+    def test_too_few_samples_keeps_body(self):
+        self.assertEqual(cilium_verify.suppress_false_client_count(
+            CLIENTS_1229, query=_clients(n=2.0)), CLIENTS_1229)
+
+    def test_prom_failure_keeps_body(self):
+        self.assertEqual(cilium_verify.suppress_false_client_count(
+            CLIENTS_1229, query=_clients(fail=True)), CLIENTS_1229)
+
+    def test_no_prom_url_keeps_body(self):
+        os.environ.pop("PROM_URL", None)
+        self.assertEqual(cilium_verify.suppress_false_client_count(
+            CLIENTS_1229), CLIENTS_1229)
+
+    def test_gate_body_wired(self):
+        os.environ["OMADA_VERIFY_CLIENTS"] = "true"
+        os.environ["PROM_URL"] = "http://prom.invalid"
+        orig = cilium_verify._query_series
+        cilium_verify._query_series = lambda url, expr: _clients()(expr)
+        try:
+            out = triage_run.gate_body(CLIENTS_1229)
+        finally:
+            cilium_verify._query_series = orig
+            os.environ.pop("OMADA_VERIFY_CLIENTS")
+            os.environ.pop("PROM_URL")
+        self.assertTrue(triage_run.is_empty_finding(out))
+
+    def test_recheck_gate_drops_item(self):
+        os.environ["OMADA_VERIFY_CLIENTS"] = "true"
+        os.environ["PROM_URL"] = "http://prom.invalid"
+        orig = cilium_verify._query_series
+        cilium_verify._query_series = lambda url, expr: _clients()(expr)
+        try:
+            items = [{"origin": "recheck",
+                      "desc": CLIENTS_1229.split("- ", 1)[1]}]
+            self.assertEqual(triage_run.gate_recheck_items(items), [])
+        finally:
+            cilium_verify._query_series = orig
+            os.environ.pop("OMADA_VERIFY_CLIENTS")
+            os.environ.pop("PROM_URL")
 
 
 # The BGP-routes item of the 2026-12-09 07:02 ET network-triage email (worker7

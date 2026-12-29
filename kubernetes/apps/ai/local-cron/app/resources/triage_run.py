@@ -527,6 +527,8 @@ def gate_body(text, recheck=False):
         body = cilium_verify.suppress_false_bgp_advertised(body, log=log)
     if os.environ.get("OMADA_VERIFY_LOAD") == "true":
         body = cilium_verify.suppress_false_device_load(body, log=log)
+    if os.environ.get("OMADA_VERIFY_CLIENTS") == "true":
+        body = cilium_verify.suppress_false_client_count(body, log=log)
     if os.environ.get("CILIUM_VERIFY_ZERO_REPLICAS") == "true":
         body = cilium_verify.suppress_false_zero_replica_routes(body, log=log)
     if os.environ.get("OBS_VERIFY") == "true":
@@ -628,7 +630,8 @@ def gate_recheck_items(items):
     routes = os.environ.get("CILIUM_VERIFY_BGP_ROUTES") == "true"
     advertised = os.environ.get("CILIUM_VERIFY_BGP_ADVERTISED") == "true"
     zero = os.environ.get("CILIUM_VERIFY_ZERO_REPLICAS") == "true"
-    if not (flows or routes or advertised or zero):
+    clients = os.environ.get("OMADA_VERIFY_CLIENTS") == "true"
+    if not (flows or routes or advertised or zero or clients):
         return items
     kept, dropped = [], 0
     for it in items:
@@ -647,6 +650,8 @@ def gate_recheck_items(items):
             if zero:
                 out = cilium_verify.suppress_false_zero_replica_routes(
                     out, log=log)
+            if clients:
+                out = cilium_verify.suppress_false_client_count(out, log=log)
             if it["desc"].strip() not in out:
                 dropped += 1
                 continue

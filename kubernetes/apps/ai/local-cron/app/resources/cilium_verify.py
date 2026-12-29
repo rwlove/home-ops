@@ -3,9 +3,10 @@
 exhaustion claims (CILIUM_VERIFY_FLOWS), BGP-authentication claims
 (CILIUM_VERIFY_BGP), BGP received-routes claims (CILIUM_VERIFY_BGP_ROUTES),
 BGP advertised-routes claims (CILIUM_VERIFY_BGP_ADVERTISED), Omada device
-CPU/memory claims (OMADA_VERIFY_LOAD) and "HTTPRoute has no ready endpoints"
-claims for workloads scaled to zero by design (CILIUM_VERIFY_ZERO_REPLICAS),
-the latter five at the bottom of this file.
+CPU/memory claims (OMADA_VERIFY_LOAD), Omada "0 clients" claims
+(OMADA_VERIFY_CLIENTS) and "HTTPRoute has no ready endpoints" claims for
+workloads scaled to zero by design (CILIUM_VERIFY_ZERO_REPLICAS), the latter
+six at the bottom of this file.
 
 Opt-in (CILIUM_VERIFY_FLOWS=true, set only on cronjob-network-triage.yaml):
 before the shared triage_run.py send-gate emails a PROBLEM body, any chunk that
@@ -759,6 +760,124 @@ def suppress_false_device_load(body, log=None, query=None):
     except Exception as e:  # noqa: BLE001
         if log:
             log("cilium-verify: omada load suppress failed (%s) -- passing "
+                "body through unchanged" % e)
+        return body
+
+
+# --- Omada "0 clients" claims (OMADA_VERIFY_CLIENTS=true) --------------------
+#
+# omada_getGlobalDashboardOverview is documented as "without client data", yet
+# its payload still carries totalClientNum / wiredClientNum / wirelessClientNum,
+# always 0. The network-operator reads them as live: 2026-12-29 07:03 ET
+# "omada/client_count=0 -- 12 devices connected but 0 wireless clients" (the 12
+# was totalConnectedNum = 6 switches + 6 APs) while the omada-exporter read 40
+# wireless and 147 wired clients.
+#
+# Ground truth: the omada-exporter's site-wide omada_client_connected_total,
+# summed per connection_mode, has >= CLIENT_MIN_SAMPLES samples in CLIENT_WINDOW
+# and its window MINIMUM is > 0 for the mode the chunk names (wireless, wired,
+# or the total when it names neither). Those are site counts, so a chunk naming
+# a specific Omada device (by device_name or device_ip) is never dropped, nor is
+# one that also reports an AP/switch fault. A query failure, too few samples or
+# any zero in the window keeps the chunk.
+CLIENT_WINDOW = "30m"
+CLIENT_MIN_SAMPLES = 3
+
+_CLIENT_ZERO = re.compile(
+    r"(?i)client[_ \t-]*(?:count|num)\w*[ \t]*[=:][ \t]*0(?!\.?\d)|"
+    r"(?<![\d.,])(?:0|zero|no)[ \t]+(?:[\w-]+[ \t]+){0,2}clients?\b|"
+    r"\bclients?(?:[ \t]+count)?[ \t]*(?:[:=][ \t]*|(?:is|are|of)[ \t]+)?"
+    r"(?:0|zero|none)(?!\.?\d)"
+)
+_CLIENT_WIRELESS = re.compile(r"(?i)wireless|wi-?fi|\bwlan\b")
+_CLIENT_WIRED = re.compile(r"(?i)(?<![\w-])wired\b")
+_CLIENT_SYMPTOM = re.compile(
+    r"(?i)unreachable|\boffline\b|disconnect|isolated|\bdown\b|\bflap|"
+    r"heartbeat[ \t]+missed|adopt\w*[ \t]+fail"
+)
+_Q_CLIENT_SUM = "sum by (connection_mode) (omada_client_connected_total)"
+Q_CLIENT_MIN = "min_over_time((%s)[%s:])" % (_Q_CLIENT_SUM, CLIENT_WINDOW)
+Q_CLIENT_SAMPLES = "count_over_time((%s)[%s:])" % (_Q_CLIENT_SUM,
+                                                   CLIENT_WINDOW)
+Q_CLIENT_DEVICES = "max by (device_name, device_ip) (omada_device_cpu_percentage)"
+
+
+def is_client_count_claim(chunk):
+    chunk = _plain(chunk)
+    return bool(_CLIENT_ZERO.search(chunk)
+                and not _CLIENT_SYMPTOM.search(chunk))
+
+
+def _client_counts(q):
+    """{connection_mode: (window min, samples)}; "total" is the sum of modes,
+    with the fewest samples of any mode."""
+    mins = {l.get("connection_mode"): v for l, v in q(Q_CLIENT_MIN)}
+    ns = {l.get("connection_mode"): v for l, v in q(Q_CLIENT_SAMPLES)}
+    out = {m: (v, ns.get(m, 0)) for m, v in mins.items() if m}
+    if out:
+        out["total"] = (sum(v for v, _ in out.values()),
+                        min(n for _, n in out.values()))
+    return out
+
+
+def _client_modes(chunk):
+    modes = []
+    if _CLIENT_WIRELESS.search(chunk):
+        modes.append("wireless")
+    if _CLIENT_WIRED.search(chunk):
+        modes.append("wired")
+    return modes or ["total"]
+
+
+def _clients_confirmed_present(chunk, counts, devices):
+    if any(_names_device(chunk, n, ip) for n, ip in devices):
+        return False
+    return all(m in counts and counts[m][1] >= CLIENT_MIN_SAMPLES
+               and counts[m][0] > 0 for m in _client_modes(chunk))
+
+
+def suppress_false_client_count(body, log=None, query=None):
+    """Drop every chunk claiming the Omada site has 0 (wireless/wired)
+    clients, plus the fix chunk that follows it, when the omada-exporter
+    counted clients of that mode throughout CLIENT_WINDOW. On ANY failure the
+    body is returned UNCHANGED."""
+    try:
+        prom_url = os.environ.get("PROM_URL", "").rstrip("/")
+        if not prom_url and query is None:
+            return body
+        chunks = longhorn_verify._split_chunks(body)
+        if not any(is_client_count_claim(c) for c in chunks):
+            return body
+        q = query or (lambda expr: _query_series(prom_url, expr))
+        try:
+            counts = _client_counts(q)
+            devices = [(l.get("device_name", ""), l.get("device_ip", ""))
+                       for l, _ in q(Q_CLIENT_DEVICES)]
+            devices = [(n, ip) for n, ip in devices if n]
+        except Exception as e:  # noqa: BLE001 -- any fetch/parse failure: don't confirm
+            if log:
+                log("cilium-verify: prometheus omada client query failed (%s) "
+                    "-- not confirmed" % e)
+            return body
+
+        def is_false(c):
+            return (is_client_count_claim(c)
+                    and _clients_confirmed_present(_plain(c), counts, devices))
+
+        kept, dropped = _drop_claims(chunks, is_false)
+        if log:
+            log("cilium-verify: omada clients min(%s) %s -> dropped %d "
+                "claim/fix chunk(s)"
+                % (CLIENT_WINDOW, ", ".join(
+                    "%s=%d n=%d" % (m, v, n)
+                    for m, (v, n) in sorted(counts.items())) or "no series",
+                   dropped))
+        if not dropped:
+            return body
+        return "\n\n".join(kept).rstrip()
+    except Exception as e:  # noqa: BLE001
+        if log:
+            log("cilium-verify: omada client suppress failed (%s) -- passing "
                 "body through unchanged" % e)
         return body
 

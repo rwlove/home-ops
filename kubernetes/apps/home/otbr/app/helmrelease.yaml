@@ -102,6 +102,29 @@ spec:
                 value: $(POD_IP)
               - name: OT_REST_LISTEN_PORT
                 value: &restPort "8081"
+            # Readiness only, so it never restarts the pod. It catches an
+            # otbr-agent that is alive but wedged (RCP stalled, network
+            # detached), which no process or crash alert sees; the stock
+            # KubePodNotReady (15m) then fires. Exec, not tcp/http: the CNP
+            # denies host traffic to 8081. ~5 min of failures before not-ready.
+            probes:
+              liveness:
+                enabled: false
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  exec:
+                    command:
+                      - sh
+                      - -c
+                      - timeout 8 ot-ctl state | tr -d '\r' | grep -qxE 'leader|router|child'
+                  initialDelaySeconds: 15
+                  periodSeconds: 30
+                  timeoutSeconds: 10
+                  failureThreshold: 10
+              startup:
+                enabled: false
             resources:
               requests:
                 cpu: 20m

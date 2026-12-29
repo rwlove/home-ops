@@ -52,3 +52,13 @@ Companion app for commissioning.
 `/data/thread` holds the Thread dataset (network key, PAN, channel) and
 frame counters. It is on a Longhorn volume with the default backup group;
 losing it means re-pairing every Thread device.
+
+## Alerting
+
+No otbr-specific rules. The stock alerts cover it at 15m:
+`KubePodStuckPending` (dongle or `/dev/thread` missing, master2 down),
+`KubePodCrashLooping` (otbr-agent exits) and `KubePodNotReady`. The readiness
+probe runs `ot-ctl state` and is ready only as `leader`, `router` or `child`,
+so a live but wedged agent goes not-ready after about 5 minutes and then trips
+`KubePodNotReady`. It is readiness only and never restarts the pod. While not
+ready, Home Assistant cannot reach the REST API.

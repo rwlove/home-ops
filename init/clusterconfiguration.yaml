@@ -225,11 +225,24 @@ seccompDefault: true
 # (approved by kubelet-csr-approver) and rotate it, instead of a self-signed
 # certificate that silently expires a year after the node joined.
 serverTLSBootstrap: true
-# Graceful node shutdown. The kubelet takes a systemd-logind inhibitor lock
-# and gives pods 90s, then critical pods 30s, to stop cleanly on reboot or
-# UPS-initiated poweroff, instead of being killed mid-write.
-shutdownGracePeriod: 120s
-shutdownGracePeriodCriticalPods: 30s
+# Graceful node shutdown, ordered by pod priority. The kubelet takes a
+# systemd-logind inhibitor lock and stops pods in bands, highest band last, on
+# reboot or UPS-initiated poweroff: default apps first, then databases and the
+# home/media/GPU tiers, then Longhorn, then Ceph and the system pods. A pod
+# falls in the highest band whose `priority` it meets. Total 145s; the kubelet
+# sets logind InhibitDelayMaxSec to that total itself. Mutually exclusive with
+# shutdownGracePeriod / shutdownGracePeriodCriticalPods (kubelet refuses to
+# start with both). Band rationale and rollout: docs/src/kubelet_tuning.md
+# ("Graceful node shutdown") and docs/src/power-outage.md.
+shutdownGracePeriodByPodPriority:
+- priority: 0
+  shutdownGracePeriodSeconds: 60
+- priority: 100000
+  shutdownGracePeriodSeconds: 45
+- priority: 1000000000
+  shutdownGracePeriodSeconds: 20
+- priority: 2000000000
+  shutdownGracePeriodSeconds: 20
 systemReserved:
   cpu: 100m
   memory: 1Gi

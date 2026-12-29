@@ -30,7 +30,7 @@ rebuild silently drops the tuning.
 | `imageGCHighThresholdPercent` / `imageGCLowThresholdPercent` | 72 / 62 | Disk-pressure backstop (see [failure mode runbooks](failure_mode_runbooks.md)) |
 | `imageMaximumGCAge` | 48h | Removes dangling image digests that threshold GC never reaches |
 | `serializeImagePulls` / `maxParallelImagePulls` | false / 3 | With serial pulls, one multi-GB image blocked every other pod start on the node (p99 pull 440–1593s on several workers) |
-| `shutdownGracePeriod` / `shutdownGracePeriodCriticalPods` | 120s / 30s | Graceful node shutdown: regular pods get 90s, then critical pods 30s, on reboot or UPS poweroff |
+| `shutdownGracePeriodByPodPriority` | 60s / 45s / 20s / 20s by priority band (145s total) | Graceful node shutdown ordered by pod priority: apps stop first, databases next, storage last (see [Graceful node shutdown](#graceful-node-shutdown)). Replaces the flat 120s / 30s pair |
 | `systemReserved` / `kubeReserved` | 1Gi + 100m each | Keeps pod requests from claiming the OS's and kubelet's memory; allocatable is 2.4Gi lower per node |
 | `evictionHard.memory.available` | 500Mi (was 100Mi) | The kubelet evicts pods before the kernel OOM killer has to step in. Every signal is listed, because setting the map replaces the defaults |
 | `serverTLSBootstrap` | true | The :10250 serving certificate comes from the cluster CA and rotates (see [Serving certificates](#serving-certificates)) |
@@ -45,21 +45,79 @@ requests fit the smaller allocatable.
 
 ### Graceful node shutdown
 
-The kubelet writes `/etc/systemd/logind.conf.d/99-kubelet.conf`
-(`InhibitDelayMaxSec=120`) and takes a `delay` inhibitor lock on
-`shutdown`. Verify on a node:
+On a systemd shutdown (`systemctl poweroff`/`reboot`, an ACPI power button,
+the NUT shutdown on a UPS low-battery event) the kubelet holds a logind
+`delay` inhibitor lock and stops pods in bands by priority, lowest band
+first. Each band gets its own grace period; a pod lands in the highest band
+whose `priority` it meets.
+
+| Band (priority from) | Grace | What lives here |
+|---|---|---|
+| 0 | 60s | Pods with no PriorityClass: most apps, exporters, the Rook operator and crash collectors |
+| 100000 | 45s | `databases-cluster-critical` (100030, every CNPG cluster), `home-`/`media-cluster-critical`, `ai-gpu-critical` (100010 to 100040) |
+| 1000000000 | 20s | `longhorn-critical` (1e9: Longhorn managers and instance managers) |
+| 2000000000 | 20s | `system-cluster-critical` (2e9) and `system-node-critical` (2000001000): Ceph mons, mgrs and OSDs, Cilium, kube-system, cert-manager, Flux, observability agents |
+
+Total 145s, worst case: the kubelet works through the bands in order, and
+a band ends early once its pods have exited. Apps stop first, then
+databases together with the home, media and GPU tiers, then Longhorn, then
+Ceph and the system pods. Storage goes last, so every app and database has
+finished writing to a volume before its backend goes away. If you add a
+PriorityClass, put it in a band on purpose: a class between 1e5 and 1e9
+lands in the databases band.
+
+`shutdownGracePeriodByPodPriority` and the flat `shutdownGracePeriod` /
+`shutdownGracePeriodCriticalPods` are mutually exclusive: the kubelet
+(v1.37, `GracefulNodeShutdownBasedOnPodPriority`, on by default) refuses to
+start if both are set. Roll out by removing the flat pair and adding the
+list in one ConfigMap edit.
+
+The kubelet writes `/etc/systemd/logind.conf.d/99-kubelet.conf` itself,
+with `InhibitDelayMaxSec` equal to the total grace (145 with this
+config; 120 before), and reloads logind. Nothing in this repo or the
+ansible repo sets it, so there is nothing else to change. Verify on a node:
 
 ```sh
 busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
-  org.freedesktop.login1.Manager InhibitDelayMaxUSec   # t 120000000
+  org.freedesktop.login1.Manager InhibitDelayMaxUSec   # t 145000000
 systemd-inhibit --list | grep kubelet
+grep -A9 shutdownGracePeriodByPodPriority /var/lib/kubelet/config.yaml
 ```
 
-This only helps a shutdown that goes through systemd (`systemctl
-poweroff`/`reboot`, an ACPI power button, a UPS client calling
-`shutdown`). A hard power cut still kills everything. Pods stopped
-this way are left behind as `Failed` with reason `Terminated`. Their
-controllers replace them, and the pod GC removes the leftovers.
+This only helps a shutdown that goes through systemd. A hard power cut
+still kills everything. Pods stopped this way are left behind as `Failed`
+with reason `Terminated`. Their controllers replace them, and the pod GC
+removes the leftovers.
+
+#### Rolling this out to running nodes
+
+A changed ConfigMap does nothing until each node re-syncs (see
+[Rolling a change out](#rolling-a-change-out)). For this change:
+
+1. Back up the ConfigMap (step 1 of the procedure below).
+2. `kubectl -n kube-system edit cm kubelet-config`: in the `kubelet` key,
+   delete `shutdownGracePeriod` and `shutdownGracePeriodCriticalPods` and
+   add the `shutdownGracePeriodByPodPriority` list from
+   `init/clusterconfiguration.yaml`. Both edits in the same save. Leaving
+   the flat fields in makes every node that re-syncs fail to start its
+   kubelet.
+3. One node at a time, a canary worker first, mon-hosting workers and the
+   masters last, spark included (it uses the same kubeadm path):
+   `just cluster kubelet-resync <node>`. The kubelet restart keeps running
+   containers up. The script copies the previous file to
+   `/var/lib/kubelet/config.yaml.bak`; to roll back, restore that file (or
+   revert the ConfigMap) and restart the kubelet.
+4. Verify per node: the `configz` check below shows the list and no flat
+   fields, and the `busctl` check above reads 145000000.
+   `kubectl get --raw /api/v1/nodes/<node>/proxy/configz | jq .kubeletconfig.shutdownGracePeriodByPodPriority`
+
+If a node's kubelet does not start after the resync, check
+`journalctl -u kubelet` for `Cannot specify both
+shutdownGracePeriodByPodPriority and shutdownGracePeriod`, restore
+`config.yaml.bak`, and fix the ConfigMap.
+
+The end-to-end test of the whole shutdown chain is in
+[Power outage](power-outage.md#end-to-end-test).
 
 ### Control-plane override
 

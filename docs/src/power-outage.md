@@ -52,6 +52,9 @@ shaving a tier.
 | `UPSOnBattery` / `UPSLowRuntime` | An outage is in progress |
 | `UPSRuntimeBelowShutdownBudget` | A UPS is online and charged but reports under 21 min of runtime (the 11 min budget plus 10) for 1 h. An aging battery or a load increase will turn the next outage into an immediate shutdown. Check the battery replace indicator, the last self-test and the load |
 | `NutDaemonDown` | `nut-server` or `nut-monitor` is not active on the router host for 10 min. The rack will not shut down gracefully until it is back |
+| `NutClientNotLoggedIn` | A NUT secondary has not been logged in to the router host's upsd for a UPS for 15 min. That host will lose power with the UPS instead of shutting down. Its upsmon died or it can't reach upsd. On the host: `pgrep -a upsmon`, `journalctl -u nut-monitor`, and `/var/lib/node_exporter/textfile/nut_client.prom` (beast: `/var/lib/prometheus/node-exporter/`) |
+| `NutClientMissing` | A NUT secondary's node-exporter is up but it exports no `nut_client_*` metrics for 30 min (the role never ran, or the textfile directory is wrong), so the two alerts around this one can't see it |
+| `NutClientMetricsStale` | A secondary's `nut-client-metrics` timer (ansible `server/nut_client`) has not written for over 10 min, so the alert above is blind for that host |
 
 `ups:runtime_minutes:min` (recording rule) is the lowest runtime across both
 UPSes, for dashboards.

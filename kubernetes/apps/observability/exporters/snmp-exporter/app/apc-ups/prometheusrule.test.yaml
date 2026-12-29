@@ -1,0 +1,97 @@
+# promtool unit tests for prometheusrule.yaml (NutClientNotLoggedIn, NutClientMetricsStale, NutClientMissing).
+# Not a Kubernetes manifest: deliberately absent from kustomization.yaml.
+#
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+# Locally, from the repo root (needs yq + docker or podman):
+#
+#   tools/test-prometheusrules.sh kubernetes/apps/observability/exporters/snmp-exporter/app/apc-ups
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # w1 loses its ups3000 login at t=10m and stays out: it fires after 15 min,
+  # for that UPS only. w2 drops out for 5 min (an upsmon restart) and recovers:
+  # silent. ups1500 on w1 stays logged in: silent.
+  - interval: 1m
+    input_series:
+      - series: 'nut_client_logged_in{instance="w1:9100",ups="ups3000"}'
+        values: "1x9 0x30"
+      - series: 'nut_client_logged_in{instance="w1:9100",ups="ups1500"}'
+        values: "1x40"
+      - series: 'nut_client_logged_in{instance="w2:9100",ups="ups3000"}'
+        values: "1x9 0x4 1x26"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: NutClientNotLoggedIn
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: NutClientNotLoggedIn
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "w1:9100", ups: ups3000}
+            exp_annotations:
+              summary: A NUT secondary is not logged in to the UPS primary.
+              description: >-
+                w1:9100 is not logged in to the NUT primary for ups3000. On a
+                low-battery event it will not shut down gracefully: it loses
+                power with the UPS. Its upsmon has died, or it cannot reach upsd
+                on the router host (see nut_client_upsd_answering and
+                nut_client_upsmon_running). Runbook: Power outage, shutdown
+                design.
+
+  # w1's timer stops at t=5m (the timestamp freezes at 300 s): stale after
+  # 600 s, firing 10 min later at 25m. w2 keeps writing: silent.
+  - interval: 1m
+    input_series:
+      - series: 'nut_client_check_timestamp_seconds{instance="w1:9100"}'
+        values: "0+60x5 300x40"
+      - series: 'nut_client_check_timestamp_seconds{instance="w2:9100"}'
+        values: "0+60x45"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: NutClientMetricsStale
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: NutClientMetricsStale
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "w1:9100"}
+            exp_annotations:
+              summary: A NUT secondary's health check has stopped running.
+              description: >-
+                nut-client-metrics on w1:9100 has not written for over 10 min,
+                so NutClientNotLoggedIn cannot see that host. Check `systemctl
+                status nut-client-metrics.timer` there.
+
+  # worker1 is up and never writes nut_client metrics: fires after 30 min.
+  # master1 is up and reports: silent. worker4 (a VM, not a secondary) has no
+  # metrics: silent. spark is down (up == 0): silent, NodeExporterTargetDown owns it.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="node-exporter",instance="worker1.thesteamedcrab.com:9100"}'
+        values: "1x40"
+      - series: 'up{job="node-exporter",instance="master1.thesteamedcrab.com:9100"}'
+        values: "1x40"
+      - series: 'nut_client_check_timestamp_seconds{job="node-exporter",instance="master1.thesteamedcrab.com:9100"}'
+        values: "0+60x40"
+      - series: 'up{job="node-exporter",instance="worker4.thesteamedcrab.com:9100"}'
+        values: "1x40"
+      - series: 'up{job="node-exporter",instance="spark.thesteamedcrab.com:9100"}'
+        values: "0x40"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: NutClientMissing
+        exp_alerts: []
+      - eval_time: 32m
+        alertname: NutClientMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: node-exporter, instance: "worker1.thesteamedcrab.com:9100"}
+            exp_annotations:
+              summary: A NUT secondary is not reporting its health.
+              description: >-
+                worker1.thesteamedcrab.com:9100 is a NUT secondary and its
+                node-exporter is up, but it exports no nut_client metrics, so
+                neither NUT client alert can see it. Run the ansible playbook
+                playbooks/nut-client.yaml for that host, or check its textfile
+                directory.

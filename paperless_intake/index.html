@@ -3304,20 +3304,44 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   for the same panel with the same components is a duplicate and is skipped.
   One that differs (a value, or a component added or missing) is
   <strong>needs-manual</strong>.</li>
-<li><strong>Partial writes are surfaced.</strong> A failed write names the lab-results
+<li><strong>Possible earlier import.</strong> The panel match keys on the test code or the
+  exact panel name, so it misses the same results stored under another name.
+  Before anything is written, and in a dry run too, the handler looks at every
+  lab-result that no panel matched and whose completed date is within 7 days
+  of the collection date, empty, or unreadable. Medikeep stores that field as
+  a plain date and often holds the report date, days after collection. Any of
+  these makes the document <strong>needs-manual</strong>:</li>
+<li>A record holding results that this job did not write. "Written by this
+    job" means its <code>Source: Paperless &lt;id&gt; … (imported by paperless-intake)</code>
+    note on a line of its own <strong>and</strong> a Paperless link on the record to that
+    same document; a pasted note is not enough. This catches a hand-entered
+    import under a free-form name.</li>
+<li>A record this job wrote, or an <code>ordered</code> placeholder, that already holds
+    any of this document's test names. This catches a second copy of a report
+    this job imported (a portal download next to the emailed copy, or a
+    re-issue in another layout), also when both copies arrive in one run:
+    the read-back after each write reloads the record list.</li>
+</ul>
+<p>A different report from the same draw holds other results, so it still
+  imports. Cancelled records are ignored. Blocking too much only costs a
+  manual review.</p>
+<p>The outcome is cached like any needs-manual. To clear it, import the
+  document by hand if it is not already recorded, then link it to the record
+  that holds its results (<code>link-paperless</code>); the next run reports it as
+  already-imported.
+- <strong>Partial writes are surfaced.</strong> A failed write names the lab-results
   written so far and the one in flight. A record that carries this job's
   <code>Source: Paperless &lt;id&gt;</code> note but has no Paperless link is reported as
   needs-manual on every run until someone finishes or removes it. It is never
-  counted as already-imported.</li>
-<li><strong>Per-run caps.</strong> <code>MAX_DOCS_PER_RUN</code> limits model extractions in every run.
+  counted as already-imported.
+- <strong>Per-run caps.</strong> <code>MAX_DOCS_PER_RUN</code> limits model extractions in every run.
   <code>MAX_IMPORTS_PER_RUN</code> limits writes when writes are on. A dry run reports
   every would-import. <code>TIME_BUDGET_S</code> stops new extractions before the Job's
   <code>activeDeadlineSeconds</code>, so the report is still sent. Anything over a cap or
   the budget is deferred to the next run, never dropped, and the email states
-  the deferred count.</li>
-<li><strong>Private output.</strong> Logs carry counts and Paperless doc ids only. Extracted
-  values appear only in the email, sent through the notify-mcp relay.</li>
-</ul>
+  the deferred count.
+- <strong>Private output.</strong> Logs carry counts and Paperless doc ids only. Extracted
+  values appear only in the email, sent through the notify-mcp relay.</p>
 <h3 id="result-cache">Result cache<a class="headerlink" href="#result-cache" title="Permanent link">&para;</a></h3>
 <p><code>STATE_PATH</code> (<code>/state/state.json</code> on the <code>paperless-intake-state</code> PVC,
 ceph-block, 1Gi) maps a doc id to one sha256 over <code>intake.py</code>, the run
@@ -3364,7 +3388,7 @@ never document content or a patient value.</p>
 </tr>
 <tr>
 <td><code>needs-manual</code></td>
-<td>Real content the importer will not automate, such as a form, a non-lab source, a manual-only type, an unfinalized report, two results on one OCR line, a duplicate that differs, or an earlier partial write.</td>
+<td>Real content the importer will not automate, such as a form, a non-lab source, a manual-only type, an unfinalized report, two results on one OCR line, a duplicate that differs, a possible earlier import, or an earlier partial write.</td>
 </tr>
 <tr>
 <td><code>needs-triage</code></td>
@@ -3400,8 +3424,15 @@ never document content or a patient value.</p>
 left out of the type list, so it matches only through a correspondent.</p>
 <p>It auto-imports only <strong>lab-report-shaped</strong> documents from a laboratory
 (<code>MEDICAL_LAB_CORRESPONDENT_IDS</code>). If that list is unset, nothing imports.
-Every other medical document is needs-manual. The OCR must also pass the
-patient gate for the configured name and date of birth (<code>PATIENT_NAME</code>,
+Every other medical document is needs-manual. The correspondent check runs
+first: a medical-type document from a correspondent outside
+<code>MEDICAL_CORRESPONDENT_IDS</code> is needs-triage. A type listed in
+<code>MEDICAL_MANUAL_DOC_TYPE_IDS</code> from a listed correspondent is needs-manual.
+Neither is sent to the model. The CronJob lists the medication-label type
+there and adds its two correspondents, so a medication label is surfaced for a
+human instead of being counted as unowned. Every other typed document from those two
+correspondents, such as a receipt or a statement, is now needs-manual too.
+The OCR must also pass the patient gate for the configured name and date of birth (<code>PATIENT_NAME</code>,
 <code>PATIENT_DOB</code>, both from the ExternalSecret).</p>
 <p>A verified panel becomes a Medikeep lab-result plus bulk components. The
 original document is then linked with <code>link-paperless</code>; nothing is uploaded.

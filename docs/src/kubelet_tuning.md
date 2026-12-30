@@ -34,6 +34,7 @@ rebuild silently drops the tuning.
 | `systemReserved` / `kubeReserved` | 1Gi + 100m each | Keeps pod requests from claiming the OS's and kubelet's memory; allocatable is 2.4Gi lower per node |
 | `evictionHard.memory.available` | 500Mi (was 100Mi) | The kubelet evicts pods before the kernel OOM killer has to step in. Every signal is listed, because setting the map replaces the defaults |
 | `serverTLSBootstrap` | true | The :10250 serving certificate comes from the cluster CA and rotates (see [Serving certificates](#serving-certificates)) |
+| `eventRecordQPS` / `eventBurst` | 50 / 100 | Explicit pin of the kubelet's v1beta1 defaults, which every node already ran (`configz`, 2026-12-30), so a rebuild or an upstream default change can't move the event rate silently. Leaving them unset does **not** mean unlimited; only `eventRecordQPS: 0` does. No behavior change |
 | `seccompDefault` | true (all nodes since 2026-12-13) | Containers with no `seccompProfile` run under the runtime's default profile instead of unconfined (see [seccompDefault](#seccompdefault)) |
 
 master3 overrides the memory reservations (see

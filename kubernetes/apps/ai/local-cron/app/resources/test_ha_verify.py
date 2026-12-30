@@ -34,7 +34,10 @@ def _renderer(*rows):
     table = {r["id"]: r for r in rows}
 
     def render(ids):
-        return [table.get(i, _row(i, exists=False)) for i in ids]
+        rows = [table.get(i, _row(i, exists=False)) for i in ids]
+        # Like _TEMPLATE: a stem row's members get rows of their own.
+        return rows + [table[m] for r in rows for m in r.get("members", [])
+                       if m in table]
     return render
 
 
@@ -395,6 +398,85 @@ class LiveSiblingCheck(unittest.TestCase):
         del row["live_siblings"]
         out = ha_verify.verify(self.BODY, render=_renderer(row), now=NOW)
         self.assertIn(self.ETH, out)
+
+
+class GlobStemCheck(unittest.TestCase):
+    # 2026-12-29: "sensor.beast_* disk sensors (restored:true): all unavailable
+    # since HA restart" -- Glances leftovers for device names beast's 12-16
+    # reboot renamed away. The stem named no full entity_id, so the
+    # live-sibling check never ran.
+    STEM = "sensor.beast_"
+    A = "sensor.beast_sdd1_disk_read"
+    B = "sensor.beast_dm_2_disk_write"
+    LAMP = "light.family_room_tall_lamp"
+    STALE = "2026-11-20T08:00:00+00:00"
+    FRESH = "2026-11-27T10:00:00+00:00"   # 76 min before NOW
+    BODY = ("- sensor.beast_* disk sensors (restored:true): all unavailable "
+            "since HA restart ~17:02 ET. May recover as node-exporter "
+            "reconnects.")
+
+    def _stem(self, *members, truncated=False):
+        return {"id": self.STEM, "exists": False, "stem": True,
+                "members": list(members), "truncated": truncated}
+
+    def test_stale_stem_members_dropped(self):
+        out = ha_verify.verify(self.BODY, render=_renderer(
+            self._stem(self.A, self.B),
+            _row(self.A, changed=self.STALE, live_siblings=163),
+            _row(self.B, changed=self.STALE, live_siblings=163)), now=NOW)
+        self.assertEqual(out.strip(), "")
+
+    def test_restored_members_dropped_at_any_age(self):
+        a = _row(self.A, changed=self.FRESH, live_siblings=163)
+        b = _row(self.B, changed=self.FRESH, live_siblings=163)
+        a["restored"] = b["restored"] = True
+        out = ha_verify.verify(self.BODY, render=_renderer(
+            self._stem(self.A, self.B), a, b), now=NOW)
+        self.assertEqual(out.strip(), "")
+
+    def test_fresh_unrestored_members_kept(self):
+        out = ha_verify.verify(self.BODY, render=_renderer(
+            self._stem(self.A, self.B),
+            _row(self.A, changed=self.FRESH, live_siblings=163),
+            _row(self.B, changed=self.STALE, live_siblings=163)), now=NOW)
+        self.assertIn("sensor.beast_*", out)
+        self.assertIn("device still reporting", out)
+
+    def test_truncated_stem_kept(self):
+        out = ha_verify.verify(self.BODY, render=_renderer(
+            self._stem(self.A, self.B, truncated=True),
+            _row(self.A, changed=self.STALE, live_siblings=163),
+            _row(self.B, changed=self.STALE, live_siblings=163)), now=NOW)
+        self.assertIn("sensor.beast_*", out)
+
+    def test_dark_device_member_kept(self):
+        out = ha_verify.verify(self.BODY, render=_renderer(
+            self._stem(self.A, self.B),
+            _row(self.A, changed=self.STALE, live_siblings=163),
+            _row(self.B, changed=self.STALE)), now=NOW)
+        self.assertIn("sensor.beast_*", out)
+        self.assertNotIn("device still reporting", out)
+
+    def test_restored_without_live_siblings_kept(self):
+        row = _row(self.LAMP, changed=self.FRESH)
+        row["restored"] = True
+        body = "PROBLEM: %s unavailable." % self.LAMP
+        out = ha_verify.verify(body, render=_renderer(row), now=NOW)
+        self.assertIn(self.LAMP, out)
+
+    def test_stem_with_no_unavailable_members_untouched(self):
+        out = ha_verify.verify(self.BODY, render=_renderer(self._stem()),
+                               now=NOW)
+        self.assertEqual(out, self.BODY)
+
+    def test_stem_plus_real_outage_kept(self):
+        body = ("- %s and sensor.beast_* disk sensors unavailable."
+                % self.LAMP)
+        out = ha_verify.verify(body, render=_renderer(
+            self._stem(self.A),
+            _row(self.A, changed=self.STALE, live_siblings=163),
+            _row(self.LAMP, changed=self.STALE)), now=NOW)
+        self.assertIn(self.LAMP, out)
 
 
 class FailSafe(unittest.TestCase):

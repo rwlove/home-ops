@@ -55,9 +55,9 @@ Safety rails (no-fabrication prime directive):
     Name / DOB label (DOB matched as a whole token), and no patient label may
     name someone else. Preliminary / corrected / amended / partial /
     incomplete / pending reports, a duplicate panel whose values differ
-    from the stored record, and a report whose collection date already has a
-    lab-result that no panel matched and this job did not write (a hand-entered
-    import under a free-form name), are needs-manual.
+    from the stored record, and a possible earlier import (a record near the
+    collection date that no panel matched: one this job did not write, or one
+    that already holds any of this document's test names) are needs-manual.
   * Only the expected primary model may answer: a reply served by a fallback
     leg, a connection error, timeout or 5xx stops the run (deferred). A 4xx or
     an unparseable reply rejects just that document.
@@ -1514,6 +1514,11 @@ def panel_labs_result(components: list[dict]) -> str:
 
 # Our own provenance note on a record this job wrote (see _source_line).
 _OWN_CITE = re.compile(r"Source: Paperless (\d{1,7}) .*\(imported by paperless-intake\)")
+# The same note anchored to a line of its own, as _source_line() writes it.
+_OWN_NOTE = re.compile(r"^Source: Paperless (\d{1,7}) \S+ \(imported by paperless-intake\)[ \t]*$", re.M)
+# Days either side of a collection date in which another record may hold the
+# same draw (a record often carries the report date, not the collection date).
+SAME_DRAW_WINDOW_DAYS = 7
 # A result the lab has not finalized: a human decides what to import. The
 # status word counts only where a report status is printed: alone at a line
 # start ("PRELIMINARY", "CORRECTED 03/05/2025"), as a right-aligned stamp at a
@@ -1768,15 +1773,14 @@ class MedikeepLabHandler(Handler):
             out.detail += ["panel %s: lab-result %s has different components than this document"
                            % (s["panel"]["panel_name"], s["target"]) for s in differs]
             return out
-        hand = self._unmatched_same_date(steps) if todo else []
-        if hand:
-            # The panel match above keys on code or exact panel name. A record
-            # entered by hand may group the same results under a free-form name
-            # with no code, so it would not match. Fail closed: a human decides.
-            out.status, out.reason = "needs-manual", "same-date record not matched by panel"
-            out.detail.append("collection date already has lab-result(s) %s that this "
-                              "document's panels do not match by name or code; check for "
-                              "a hand-entered import" % ", ".join(str(i) for i in hand))
+        conflicts = self._same_draw_conflicts(steps, todo) if todo else []
+        if conflicts:
+            # The panel match above keys on test code or exact panel name. The
+            # same results can sit in a record under another name: one entered
+            # by hand, or one this job wrote from another copy of the report
+            # (a portal download, a re-issue in another layout). Fail closed.
+            out.status, out.reason = "needs-manual", "possible earlier import of this report"
+            out.detail += conflicts
             return out
         if not todo:
             out.status, out.reason = "duplicate", "every panel already present"
@@ -1808,17 +1812,61 @@ class MedikeepLabHandler(Handler):
         self.linked.add(str(doc_id))
         return out
 
-    def _unmatched_same_date(self, steps: list[dict]) -> list[int]:
-        """Ids of lab-results on this document's collection date that no panel
-        matched as a duplicate and that this job did not write. Records this
-        job wrote carry its Source note and its panel names and codes, so the
-        panel match already covers them."""
-        cdates = {s["cdate"] for s in steps}
+    def _near_draw(self, x: dict, cdates: set) -> bool:
+        """True when record x may belong to the same draw: its completed_date is
+        within SAME_DRAW_WINDOW_DAYS of a collection date, or empty, or not a
+        readable date. Medikeep stores it as a plain date (nullable); a record
+        often carries the report date, days after collection."""
+        raw = str(x.get("completed_date") or "").strip()
+        try:
+            d = dt.date.fromisoformat(raw[:10])
+        except ValueError:
+            return True
+        return any(abs((d - c).days) <= SAME_DRAW_WINDOW_DAYS for c in cdates)
+
+    def _written_by_job(self, x: dict) -> bool:
+        """This job's Source note on a line of its own AND a Paperless link on
+        the record to the doc that note cites. A pasted note is not enough."""
+        cited = {m.group(1) for m in _OWN_NOTE.finditer(x.get("notes") or "")}
+        if not cited:
+            return False
+        linked = {str(f["paperless_document_id"]).strip()
+                  for f in self._list("/entity-files/lab-result/%s/files" % x["id"])
+                  if f.get("paperless_document_id")}
+        return bool(cited & linked)
+
+    def _same_draw_conflicts(self, steps: list[dict], todo: list[dict]) -> list[str]:
+        """Reasons a record near this collection date may already hold this
+        report, for every lab-result no panel matched as a duplicate.
+
+        * A record holding results that this job did not write (entered by
+          hand, any name) is a conflict whatever its contents.
+        * A record this job wrote, or an ordered placeholder, is a conflict when
+          any of its component test names is also one of this document's. A
+          different report from the same draw has other results and imports.
+        Cancelled records are ignored."""
+        cdates = {dt.date.fromisoformat(s["cdate"]) for s in steps}
         matched = {s["target"] for s in steps if s["action"] == "duplicate"}
-        return sorted(x["id"] for x in self.lab_results
-                      if (x.get("completed_date") or "")[:10] in cdates
-                      and x["id"] not in matched
-                      and not _OWN_CITE.search(x.get("notes") or ""))
+        names = {norm_ws(c.get("test_name") or "").casefold()
+                 for s in todo for c in s["components"]}
+        out = []
+        for x in self.lab_results:
+            status = (x.get("status") or "").lower()
+            if x["id"] in matched or status == "cancelled" or not self._near_draw(x, cdates):
+                continue
+            if status != "ordered" and not self._written_by_job(x):
+                out.append("lab-result %s (completed date %s) was not written by this job and "
+                           "no panel matches it by name or code; check for a hand-entered "
+                           "import of this report" % (x["id"], x.get("completed_date") or "empty"))
+                continue
+            got = {norm_ws(c.get("test_name") or "").casefold()
+                   for c in self._list("/lab-test-components/lab-result/%d/components" % x["id"])}
+            shared = names & got
+            if shared:
+                out.append("lab-result %s (completed date %s) already holds %d of this "
+                           "document's results under another panel name or code"
+                           % (x["id"], x.get("completed_date") or "empty", len(shared)))
+        return out
 
     def _differs(self, s: dict) -> bool:
         """True when the existing record's components are not exactly this panel's."""

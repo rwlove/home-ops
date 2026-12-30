@@ -186,14 +186,33 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
 - **Append-only.** The handler never deletes or overwrites. An existing record
   for the same panel with the same components is a duplicate and is skipped.
   One that differs (a value, or a component added or missing) is
-  **needs-manual**. The panel match keys on the test code or the exact panel
-  name, and a record entered by hand may group the same results under a
-  free-form name with no code. So when the collection date already has a
-  lab-result that no panel matched and that this job did not write (it has no
-  `(imported by paperless-intake)` Source note), the document is
-  **needs-manual** too, before anything is written. Records this job wrote
-  use its own panel names and codes, so the panel match covers them, and a
-  second report from the same draw still imports.
+  **needs-manual**.
+- **Possible earlier import.** The panel match keys on the test code or the
+  exact panel name, so it misses the same results stored under another name.
+  Before anything is written, and in a dry run too, the handler looks at every
+  lab-result that no panel matched and whose completed date is within 7 days
+  of the collection date, empty, or unreadable. Medikeep stores that field as
+  a plain date and often holds the report date, days after collection. Any of
+  these makes the document **needs-manual**:
+  - A record holding results that this job did not write. "Written by this
+    job" means its `Source: Paperless <id> … (imported by paperless-intake)`
+    note on a line of its own **and** a Paperless link on the record to that
+    same document; a pasted note is not enough. This catches a hand-entered
+    import under a free-form name.
+  - A record this job wrote, or an `ordered` placeholder, that already holds
+    any of this document's test names. This catches a second copy of a report
+    this job imported (a portal download next to the emailed copy, or a
+    re-issue in another layout), also when both copies arrive in one run:
+    the read-back after each write reloads the record list.
+
+  A different report from the same draw holds other results, so it still
+  imports. Cancelled records are ignored. Blocking too much only costs a
+  manual review.
+
+  The outcome is cached like any needs-manual. To clear it, import the
+  document by hand if it is not already recorded, then link it to the record
+  that holds its results (`link-paperless`); the next run reports it as
+  already-imported.
 - **Partial writes are surfaced.** A failed write names the lab-results
   written so far and the one in flight. A record that carries this job's
   `Source: Paperless <id>` note but has no Paperless link is reported as
@@ -239,7 +258,7 @@ never document content or a patient value.
 | `already-imported` | The backend already links this doc id. |
 | `would-import` / `imported` | Verified; written, or would be in a dry run. |
 | `duplicate` | A matching record already exists, so nothing was written. |
-| `needs-manual` | Real content the importer will not automate, such as a form, a non-lab source, a manual-only type, an unfinalized report, two results on one OCR line, a duplicate that differs, an unmatched same-date record, or an earlier partial write. |
+| `needs-manual` | Real content the importer will not automate, such as a form, a non-lab source, a manual-only type, an unfinalized report, two results on one OCR line, a duplicate that differs, a possible earlier import, or an earlier partial write. |
 | `needs-triage` | Paperless metadata is missing (no type, or an unknown correspondent). |
 | `rejected` | Extraction failed verification, the patient gate failed, or the model rejected or garbled the request. |
 | `out-of-scope` | The model classified it as not a record (for example a plan booklet or a prep sheet). Such a document has already passed the lab-correspondent check, so it is emailed like the attention outcomes. |
@@ -258,11 +277,15 @@ left out of the type list, so it matches only through a correspondent.
 
 It auto-imports only **lab-report-shaped** documents from a laboratory
 (`MEDICAL_LAB_CORRESPONDENT_IDS`). If that list is unset, nothing imports.
-Every other medical document is needs-manual. A type listed in
-`MEDICAL_MANUAL_DOC_TYPE_IDS` is needs-manual before any model call; the
-CronJob lists the medication-label type there, so a medication label is
-surfaced for a human instead of being counted as unowned. The OCR must also pass the
-patient gate for the configured name and date of birth (`PATIENT_NAME`,
+Every other medical document is needs-manual. The correspondent check runs
+first: a medical-type document from a correspondent outside
+`MEDICAL_CORRESPONDENT_IDS` is needs-triage. A type listed in
+`MEDICAL_MANUAL_DOC_TYPE_IDS` from a listed correspondent is needs-manual.
+Neither is sent to the model. The CronJob lists the medication-label type
+there and adds its two correspondents, so a medication label is surfaced for a
+human instead of being counted as unowned. Every other typed document from those two
+correspondents, such as a receipt or a statement, is now needs-manual too.
+The OCR must also pass the patient gate for the configured name and date of birth (`PATIENT_NAME`,
 `PATIENT_DOB`, both from the ExternalSecret).
 
 A verified panel becomes a Medikeep lab-result plus bulk components. The

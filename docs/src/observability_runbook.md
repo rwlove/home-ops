@@ -863,6 +863,32 @@ kubectl -n observability get pods -l app.kubernetes.io/name=kube-state-metrics
 prom_execute_query 'up{job=~".*kube-state-metrics.*"}'
 ```
 
+## Unused PVCs
+
+`PersistentVolumeClaimUnusedLong` (`prometheusrule-pvc-unused.yaml`, `info`,
+emailed) fires for a PVC that no Pod has mounted for more than 14 days
+(`for: 1h` on top, so a boundary wobble can't flap it). It reads the Kubernetes
+1.37 `Unused` PVC condition (feature gate `PersistentVolumeClaimUnusedSinceTime`)
+through kube-state-metrics: `kube_persistentvolumeclaim_status_condition{condition="Unused"}`
+says whether the PVC is unused now, and
+`..._status_condition_last_transition_timestamp_seconds` is the "unused since"
+clock. Measuring that timestamp, not a 14d `for:`, means a Prometheus restart
+doesn't reset the clock. The condition only exists since the gate was enabled,
+so a PVC idle before then shows that date at the earliest.
+
+Routing is by alertname: a dedicated email route (repeat every 7 days, one
+grouped mail for all PVCs) so it can never reach Pushover. Per-PVC opt-out for
+deliberate idle targets (backup, restore, standby): label the PVC
+`excluded_from_alerts: "true"`. The same label is honoured by the
+`KubePersistentVolume*` rules; kube-state-metrics allowlists it for
+`kube_persistentvolumeclaim_labels`. CronJob-mounted PVCs go Unused between
+runs but flip back, resetting the clock, so they only alert if the job stops
+running for 14 days.
+
+The **PVC Unused** Grafana dashboard (folder Storage, uid `pvc-unused`, from
+`kube-state-metrics/app/dashboard/`) lists each unused PVC with storage class,
+size and how long it has been unused, plus a count panel.
+
 ## Certificate expiry
 
 Two independent views, added 2026-12-05 after a review found that nothing

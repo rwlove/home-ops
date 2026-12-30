@@ -1,0 +1,53 @@
+# promtool unit tests for prometheusrule-pvc-unused.yaml. Not a Kubernetes
+# manifest: deliberately absent from kustomization.yaml.
+#
+# Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
+
+rule_files:
+  - rules.generated.yaml
+
+evaluation_interval: 1h
+
+tests:
+  # idle: Unused=true since t=0 -> fires after 14d + 1h `for` (~15d), not before.
+  # recent: unused only since day 12 -> still silent at day 20 (8d).
+  # flapper: unused since 0, mounted again at day 10 (status flips) -> silent.
+  # opted-out: unused since 0 but labelled excluded_from_alerts -> silent.
+  - name: long-unused PVC fires once, exclusions and short idles do not
+    interval: 1h
+    input_series:
+      - series: 'kube_persistentvolumeclaim_status_condition{namespace="ns", persistentvolumeclaim="idle", condition="Unused", status="true", pod="ksm-a"}'
+        values: "1x480"
+      - series: 'kube_persistentvolumeclaim_status_condition_last_transition_timestamp_seconds{namespace="ns", persistentvolumeclaim="idle", condition="Unused", status="true", pod="ksm-a"}'
+        values: "0x480"
+      - series: 'kube_persistentvolumeclaim_status_condition{namespace="ns", persistentvolumeclaim="recent", condition="Unused", status="true"}'
+        values: "1x480"
+      - series: 'kube_persistentvolumeclaim_status_condition_last_transition_timestamp_seconds{namespace="ns", persistentvolumeclaim="recent", condition="Unused", status="true"}'
+        values: "1036800x480"
+      - series: 'kube_persistentvolumeclaim_status_condition{namespace="ns", persistentvolumeclaim="flapper", condition="Unused", status="true"}'
+        values: "1x240 0x240"
+      - series: 'kube_persistentvolumeclaim_status_condition_last_transition_timestamp_seconds{namespace="ns", persistentvolumeclaim="flapper", condition="Unused", status="true"}'
+        values: "0x240 864000x240"
+      - series: 'kube_persistentvolumeclaim_status_condition{namespace="ns", persistentvolumeclaim="optedout", condition="Unused", status="true"}'
+        values: "1x480"
+      - series: 'kube_persistentvolumeclaim_status_condition_last_transition_timestamp_seconds{namespace="ns", persistentvolumeclaim="optedout", condition="Unused", status="true"}'
+        values: "0x480"
+      - series: 'kube_persistentvolumeclaim_labels{namespace="ns", persistentvolumeclaim="optedout", label_excluded_from_alerts="true"}'
+        values: "1x480"
+    alert_rule_test:
+      - eval_time: 13d
+        alertname: PersistentVolumeClaimUnusedLong
+        exp_alerts: []
+      - eval_time: 14d30m
+        alertname: PersistentVolumeClaimUnusedLong
+        exp_alerts: []
+      - eval_time: 16d
+        alertname: PersistentVolumeClaimUnusedLong
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              namespace: ns
+              persistentvolumeclaim: idle
+            exp_annotations:
+              summary: PVC idle in ns unused for over 14d.
+              description: PVC idle in namespace ns has had no Pod mounting it for 16d 0h 0m 0s. If it is a deliberate idle target (backup, restore, standby), label it excluded_from_alerts=true; otherwise delete it or its owner. See docs/src/observability_runbook.md, Unused PVCs.

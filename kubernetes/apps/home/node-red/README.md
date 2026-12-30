@@ -28,6 +28,24 @@ IoT devices and services together. Deployed as an app-template
   `file` once, in the editor's Home Assistant storage prompt (saved in
   Node-RED's runtime settings on the volume).
 - **Runs as UID/GID 568** with `NET_ADMIN`/`NET_RAW` for IoT probing.
+- **Palette:** Git-managed. `app/resources/package.json` +
+  `package-lock.json` (ConfigMap `node-red-palette`) list the palette
+  modules at exact versions. The `palette` init container
+  (`app/resources/palette-install.sh`, same image as the app) runs
+  `npm ci` into `/data` before Node-RED starts, but only when the
+  lockfile's sha256 differs from `/data/.palette-lock.sha256`, so routine
+  restarts never touch the npm registry. The install is staged and
+  swapped in only on success. If it fails (registry down, bad release,
+  180s cap hit) Node-RED starts on the previous palette with an `ERROR`
+  line in the `palette` container log, and the next restart retries.
+  Renovate opens one `Node-RED palette` group PR per bump, merged by hand.
+  Merging it changes the ConfigMap, Reloader restarts the pod, and the
+  init container installs the new set. The editor's Palette Manager is
+  disabled in `settings.js` (`externalModules.palette`): to add or remove
+  a palette, edit `package.json`, regenerate the lockfile
+  (`npm install --package-lock-only --ignore-scripts` in the Node-RED
+  image), and open a PR. npm 11 skips unapproved install scripts, so a
+  palette that needs a native build step needs extra handling.
 - **Git push:** Node-RED commits the project on every Deploy (Projects
   workflow mode `auto`) but has no auto-push. The `git-push` native sidecar
   (`app/resources/git-push.sh`) pushes those commits to the project's GitHub
@@ -42,8 +60,8 @@ IoT devices and services together. Deployed as an app-template
 ## Integrations
 
 - **Home Assistant** — via the `node-red-contrib-home-assistant-websocket`
-  palette. Install it through the Palette Manager, per the
-  [upstream guide](https://zachowj.github.io/node-red-contrib-home-assistant-websocket/guide/#using-the-palette-manager).
+  palette, pinned in `app/resources/package.json`. Keep it compatible with
+  the Node-RED companion integration in HA when merging its bumps.
 - **MQTT** — the in-namespace EMQX broker.
 - **External HTTP** — arbitrary HTTP-request nodes (egress allowed to
   ports 80/443); flow URLs live in the flow DB and change at user

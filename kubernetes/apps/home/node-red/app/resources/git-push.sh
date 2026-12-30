@@ -1,18 +1,22 @@
 #!/bin/sh
-# Push the Node-RED project repo to its GitHub remote.
+# Commit the Node-RED project's flow file and push it to its GitHub remote.
 #
-# Node-RED commits on every Deploy (Projects workflow mode "auto") but has no
-# auto-push, so this sidecar pushes what it committed. Fast-forward only: it
-# never force-pushes, never pulls, never touches the working tree or index,
-# and it refuses to push any commit that touches a credential file.
+# Projects runs in workflow mode "manual": "auto" stages flows_cred.json on
+# every Deploy, and that file is gitignored (credentials stay off GitHub), so
+# the Deploy fails. Deploy therefore only saves files, and this sidecar commits
+# the flow file (that one path, never anything else in the index) and pushes.
+# Fast-forward only: it never force-pushes or pulls, and it refuses to push any
+# commit that touches a credential file.
 #
 # REPO       project checkout on the data PVC
+# FLOWS      flow file to commit, relative to REPO
 # BRANCH     branch to push (same name locally and on the remote)
 # INTERVAL   seconds between attempts
 # GITHUB_TOKEN  fine-grained PAT scoped to the flows repo (Contents: rw).
 #               Unset = idle (the ExternalSecret hasn't synced yet).
 set -u
 REPO="${REPO:-/data/projects/node-red-hass-flows}"
+FLOWS="${FLOWS:-flows.json}"
 BRANCH="${BRANCH:-main}"
 INTERVAL="${INTERVAL:-600}"
 
@@ -32,7 +36,18 @@ export GIT_ASKPASS="$HOME/askpass" GIT_TERMINAL_PROMPT=0
 
 g() { git -C "$REPO" -c safe.directory="$REPO" -c credential.helper= "$@"; }
 
+# `commit -- <path>` commits only that path, whatever else is staged.
+commit_flows() {
+  [ -d "$REPO/.git" ] || return 0
+  g diff --quiet HEAD -- "$FLOWS" && return 0
+  g -c user.name=Node-RED -c user.email=node-red@localhost \
+    commit --quiet -m "Update flow files" -- "$FLOWS" \
+    || { echo "ERROR: commit of $FLOWS failed" >&2; return 1; }
+  echo "committed $FLOWS"
+}
+
 attempt() {
+  commit_flows || true
   if [ -z "${GITHUB_TOKEN:-}" ]; then
     echo "GITHUB_TOKEN unset; idle"
     return 0

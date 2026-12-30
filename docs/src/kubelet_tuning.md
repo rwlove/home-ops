@@ -345,7 +345,7 @@ and the drain moves pods):
    and drain it again. Containers created while it was on keep the filter
    until restarted.
 
-## Memory QoS (enabled, but inert)
+## Memory QoS (inert cluster-wide; piloted on worker7)
 
 On 1.37 the `MemoryQoS` feature gate is Beta and on by default
 (`kubernetes_feature_enabled{name="MemoryQoS",stage="BETA"} 1` on the
@@ -363,15 +363,20 @@ memory request and limit every pod and container cgroup reads `memory.min` 0,
 `memory.high` max, `memory.max` = the limit. So pods get no early reclaim
 pressure and no protected memory today.
 
-To pilot it on one node, set the following in that node's kubelet
-configuration, restart its kubelet, then re-read the cgroup files above
-(`memory.high` should equal request + factor x (limit - request) for Burstable
-containers):
+The pilot runs on worker7, starting 2026-12-30. Its kubelet gets the patch
+`init/patches/memoryqos-pilot/kubeletconfiguration1+merge.yaml` because
+worker7 is listed in `MEMORYQOS_PILOT` in `init/nodes.sh`. Any re-sync
+(`just cluster kubelet-resync worker7`) keeps the patch:
 
 ```yaml
 memoryThrottlingFactor: 0.9
 memoryReservationPolicy: TieredReservation   # memory.min for Guaranteed, memory.low for Burstable
 ```
+
+After a re-sync, read the cgroup files again. For Burstable containers,
+`memory.high` should equal request + factor x (limit - request). To widen the
+pilot, add nodes to `MEMORYQOS_PILOT`. To end it, remove worker7 from the list
+and re-sync worker7.
 
 Risk: `memory.high` throttles a container as it nears the limit instead of
 OOM-killing it, which shows up as latency on memory-heavy pods (Ollama,

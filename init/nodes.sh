@@ -17,10 +17,16 @@ JOIN_MASTERS=(master2 master3)
 # cluster-wide values.
 SMALL_CONTROL_PLANE=(master3)
 
+# Nodes that get the MemoryQoS pilot kubelet patch in
+# init/patches/memoryqos-pilot/ (memory.high throttling plus memory.min/low
+# reservations; see docs/src/kubelet_tuning.md). Pilot started 2026-12-30.
+MEMORYQOS_PILOT=(worker7)
+
 # Make a node's /etc/kubernetes/patches match git: the control-plane patches
 # (static-pod resource requests, init/patches/control-plane/) on every
 # control-plane node, plus the small-control-plane kubelet patches on
-# SMALL_CONTROL_PLANE nodes, empty on workers. kubeadm reads this directory on
+# SMALL_CONTROL_PLANE nodes, the MemoryQoS pilot patch on MEMORYQOS_PILOT
+# nodes, empty on other workers. kubeadm reads this directory on
 # init (clusterconfiguration.yaml), join (joinconfiguration-control-plane.yaml)
 # and on every upgrade or re-sync (upgradeconfiguration.yaml). Copying files
 # changes nothing running: a static pod picks its patch up only when kubeadm
@@ -34,6 +40,9 @@ sync_kubelet_patches() {
     fi
     if [[ " ${SMALL_CONTROL_PLANE[*]} " == *" ${1} "* ]]; then
         scp -q ./init/patches/small-control-plane/*.yaml "${host}:/etc/kubernetes/patches/"
+    fi
+    if [[ " ${MEMORYQOS_PILOT[*]} " == *" ${1} "* ]]; then
+        scp -q ./init/patches/memoryqos-pilot/*.yaml "${host}:/etc/kubernetes/patches/"
     fi
 }
 

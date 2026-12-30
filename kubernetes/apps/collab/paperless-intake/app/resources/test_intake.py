@@ -1669,6 +1669,20 @@ class WriteTest(NoNetworkCase):
         self.assertEqual(outs[0].status, "duplicate")
         self.assertEqual({m for m, _ in h.calls}, {"GET"})
 
+    def test_second_copy_of_a_report_in_the_same_run_is_not_rewritten(self):
+        # Two unlinked documents carrying the same report, processed in one
+        # run: the second must match what the first just wrote. _read_back()
+        # reloads lab_results after every write; this pins that behaviour.
+        h = FakeMedikeep()
+        h.paperless = FakePaperless({1: LAB_OCR, 2: LAB_OCR})
+        sc = intake.Scanner(make_cfg(dry_run=False), h.paperless,
+                            FakeLLM(LAB_EXTRACTION), [h])
+        outs, fault = sc.run([LAB_DOC, dict(LAB_DOC, id=2)])
+        self.assertFalse(fault)
+        self.assertEqual([o.status for o in outs], ["imported", "duplicate"])
+        self.assertEqual(len(h.store_results), 1)
+        self.assertEqual(sum(1 for m, p in h.calls if m == "POST" and p == "/lab-results/"), 1)
+
     def test_ordered_placeholder_blocks_by_default(self):
         h = FakeMedikeep()
         h.lab_results = [{"id": 8, "status": "ordered", "test_code": "123456"}]

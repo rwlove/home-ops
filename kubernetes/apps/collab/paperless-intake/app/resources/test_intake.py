@@ -1632,6 +1632,14 @@ class WriteTest(NoNetworkCase):
         return [intake.build_component(r, i + 1)
                 for i, r in enumerate(LAB_EXTRACTION["panels"][0]["results"])]
 
+    @classmethod
+    def other_components(cls) -> list[dict]:
+        """Another report: other test names AND other results."""
+        return [dict(c, test_name="Widget Index %d" % i,
+                     value=None if c.get("value") is None else c["value"] + 1000,
+                     textual_value=c.get("textual_value") and "Example text")
+                for i, c in enumerate(cls.same_components())]
+
     def job_record(self, h: FakeMedikeep, record_id: int, comps: list[dict], **kw) -> None:
         """A record this job wrote from doc 2: its Source note plus the link."""
         h.lab_results.append(self.near(record_id, **dict(
@@ -1659,10 +1667,10 @@ class WriteTest(NoNetworkCase):
 
     def test_hand_record_near_the_draw_needs_manual(self):
         # Entered by hand under a free-form name with no code, so no panel
-        # matches it. Same date, the report date days later, an empty or
-        # unreadable date, and a timestamp with an offset all count as near.
+        # matches it. Same date, the report date days later, the window's edge
+        # (7 days) and a timestamp with an offset all count as near.
         for date in ("2025-03-04", "2025-03-04T00:00:00", "2025-03-06", "2025-02-25",
-                     None, "", "2025-03-03T23:00:00-05:00", "not a date"):
+                     "2025-03-11", "2025-03-03T23:00:00-05:00"):
             for dry_run in (False, True):
                 with self.subTest(date=date, dry_run=dry_run):
                     h = FakeMedikeep()
@@ -1685,7 +1693,8 @@ class WriteTest(NoNetworkCase):
     def test_job_record_with_the_same_results_under_another_name_needs_manual(self):
         # This job imported the report from one copy; another copy prints the
         # panel under another name with no code (portal copy, re-issue).
-        for date in ("2025-03-04", "2025-03-06", None):
+        # An empty date fails closed: this job always writes one.
+        for date in ("2025-03-04", None):
             with self.subTest(date=date):
                 h = FakeMedikeep()
                 self.job_record(h, 9, self.same_components(), completed_date=date)
@@ -1711,7 +1720,7 @@ class WriteTest(NoNetworkCase):
         # This job's own record from another report of the same draw holds
         # other results, so this one is not a copy of it.
         h = FakeMedikeep()
-        self.job_record(h, 9, [dict(c, test_name="Widget Index") for c in self.same_components()])
+        self.job_record(h, 9, self.other_components())
         outs, fault = self.run_one(h)
         self.assertFalse(fault)
         self.assertEqual(outs[0].status, "imported")
@@ -1720,6 +1729,77 @@ class WriteTest(NoNetworkCase):
     def test_ordered_placeholder_without_results_does_not_block(self):
         h = FakeMedikeep()
         h.lab_results = [self.near(9, status="ordered", completed_date=None, test_code="999999")]
+        outs, _ = self.run_one(h)
+        self.assertEqual(outs[0].status, "imported")
+
+    # -- round 2 ---------------------------------------------------------------
+    def test_hand_record_without_a_date_counts_only_when_it_holds_results(self):
+        for date in (None, "", "not a date"):
+            for comps in ([], self.other_components()[:1]):
+                with self.subTest(date=date, components=len(comps)):
+                    h = FakeMedikeep()
+                    h.lab_results = [self.near(9, completed_date=date)]
+                    h.store_comps[9] = comps
+                    outs, _ = self.run_one(h)
+                    if comps:
+                        self.assert_conflict(h, outs)
+                    else:
+                        self.assertEqual(outs[0].status, "imported")
+
+    def test_job_record_for_another_collection_date_does_not_block(self):
+        # A repeat draw days apart: this job's record is for another date, even
+        # with the same tests. A hand record on that date still blocks.
+        for date in ("2025-03-01", "2025-03-06"):
+            with self.subTest(date=date, writer="job"):
+                h = FakeMedikeep()
+                self.job_record(h, 9, self.same_components(), completed_date=date)
+                outs, _ = self.run_one(h, *self.renamed())
+                self.assertEqual(outs[0].status, "imported")
+            with self.subTest(date=date, writer="hand"):
+                h = FakeMedikeep()
+                h.lab_results = [self.near(9, completed_date=date)]
+                outs, _ = self.run_one(h)
+                self.assert_conflict(h, outs)
+
+    def test_job_record_sharing_two_result_unit_pairs_needs_manual(self):
+        # The same results stored under other test names (abbreviated, or a
+        # suffix such as ", SERUM"). One shared pair is a coincidence.
+        same = self.same_components()
+        for label, comps, want in (
+                ("abbreviated", [dict(c, test_name=n) for c, n in
+                                 zip(same, ("Glucose, Fasting", "Na", "Widget Ab"))], "conflict"),
+                ("suffixed", [dict(c, test_name=c["test_name"].upper() + ", SERUM")
+                              for c in same], "conflict"),
+                ("one pair", [dict(o, value=s.get("value"), unit=s.get("unit"))
+                              if i == 0 else o
+                              for i, (o, s) in enumerate(zip(self.other_components(), same))],
+                 "imported")):
+            with self.subTest(label=label):
+                h = FakeMedikeep()
+                self.job_record(h, 9, comps)
+                outs, _ = self.run_one(h, *self.renamed())
+                if want == "conflict":
+                    self.assert_conflict(h, outs)
+                    self.assertIn("result+unit pairs", outs[0].detail[-1])
+                else:
+                    self.assertEqual(outs[0].status, "imported")
+
+    def test_job_record_without_components_needs_manual(self):
+        h = FakeMedikeep()
+        self.job_record(h, 9, [])
+        outs, _ = self.run_one(h, *self.renamed())
+        self.assert_conflict(h, outs)
+        self.assertIn("holds no components", outs[0].detail[-1])
+
+    def test_job_note_ending_in_crlf_is_written_by_this_job(self):
+        h = FakeMedikeep()
+        self.job_record(h, 9, self.other_components(), notes=self.OWN_NOTE + "\r\n")
+        outs, _ = self.run_one(h)
+        self.assertEqual(outs[0].status, "imported")
+
+    def test_canceled_spelling_is_ignored_like_cancelled(self):
+        h = FakeMedikeep()
+        h.lab_results = [self.near(9, status="canceled")]
         outs, _ = self.run_one(h)
         self.assertEqual(outs[0].status, "imported")
 

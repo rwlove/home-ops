@@ -15,6 +15,12 @@ on:
   schedule:
     - cron: "30 6 * * 1"
 
+# A new push to a PR supersedes its running scan. Main and scheduled scans
+# are never cancelled, so every main commit keeps a code-scanning result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 

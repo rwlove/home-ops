@@ -186,7 +186,14 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
 - **Append-only.** The handler never deletes or overwrites. An existing record
   for the same panel with the same components is a duplicate and is skipped.
   One that differs (a value, or a component added or missing) is
-  **needs-manual**.
+  **needs-manual**. The panel match keys on the test code or the exact panel
+  name, and a record entered by hand may group the same results under a
+  free-form name with no code. So when the collection date already has a
+  lab-result that no panel matched and that this job did not write (it has no
+  `(imported by paperless-intake)` Source note), the document is
+  **needs-manual** too, before anything is written. Records this job wrote
+  use its own panel names and codes, so the panel match covers them, and a
+  second report from the same draw still imports.
 - **Partial writes are surfaced.** A failed write names the lab-results
   written so far and the one in flight. A record that carries this job's
   `Source: Paperless <id>` note but has no Paperless link is reported as
@@ -232,7 +239,7 @@ never document content or a patient value.
 | `already-imported` | The backend already links this doc id. |
 | `would-import` / `imported` | Verified; written, or would be in a dry run. |
 | `duplicate` | A matching record already exists, so nothing was written. |
-| `needs-manual` | Real content the importer will not automate, such as a form, a non-lab source, a manual-only type, an unfinalized report, two results on one OCR line, a duplicate that differs, or an earlier partial write. |
+| `needs-manual` | Real content the importer will not automate, such as a form, a non-lab source, a manual-only type, an unfinalized report, two results on one OCR line, a duplicate that differs, an unmatched same-date record, or an earlier partial write. |
 | `needs-triage` | Paperless metadata is missing (no type, or an unknown correspondent). |
 | `rejected` | Extraction failed verification, the patient gate failed, or the model rejected or garbled the request. |
 | `out-of-scope` | The model classified it as not a record (for example a plan booklet or a prep sheet). Such a document has already passed the lab-correspondent check, so it is emailed like the attention outcomes. |
@@ -251,7 +258,10 @@ left out of the type list, so it matches only through a correspondent.
 
 It auto-imports only **lab-report-shaped** documents from a laboratory
 (`MEDICAL_LAB_CORRESPONDENT_IDS`). If that list is unset, nothing imports.
-Every other medical document is needs-manual. The OCR must also pass the
+Every other medical document is needs-manual. A type listed in
+`MEDICAL_MANUAL_DOC_TYPE_IDS` is needs-manual before any model call; the
+CronJob lists the medication-label type there, so a medication label is
+surfaced for a human instead of being counted as unowned. The OCR must also pass the
 patient gate for the configured name and date of birth (`PATIENT_NAME`,
 `PATIENT_DOB`, both from the ExternalSecret).
 

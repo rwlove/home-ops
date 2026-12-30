@@ -1616,6 +1616,59 @@ class WriteTest(NoNetworkCase):
         self.assertIsNone(h.partial_write(dict(LAB_DOC, id=2)))
         self.assertTrue(h.already_imported(dict(LAB_DOC, id=3)))
 
+    OWN_NOTE = ("Source: Paperless 2 https://paperless.invalid/documents/2/details "
+                "(imported by paperless-intake)")
+
+    def same_date(self, record_id: int, **kw) -> dict:
+        return dict({"id": record_id, "completed_date": "2025-03-04T00:00:00",
+                     "status": "completed", "test_code": None}, **kw)
+
+    def test_same_date_hand_record_under_free_form_name_needs_manual(self):
+        # A hand-entered record groups the same results under its own name and
+        # no test code, so the panel match cannot see it.
+        for dry_run in (False, True):
+            with self.subTest(dry_run=dry_run):
+                h = FakeMedikeep()
+                h.lab_results = [self.same_date(9, test_name="Example draw, all results",
+                                                notes="entered by hand")]
+                h.paperless = FakePaperless({1: LAB_OCR})
+                sc = intake.Scanner(make_cfg(dry_run=dry_run), h.paperless,
+                                    FakeLLM(LAB_EXTRACTION), [h])
+                outs, fault = sc.run([LAB_DOC])
+                self.assertFalse(fault)
+                self.assertEqual((outs[0].status, outs[0].reason),
+                                 ("needs-manual", "same-date record not matched by panel"))
+                self.assertIn("lab-result(s) 9", outs[0].detail[-1])
+                self.assertEqual(h.store_results, [])
+                self.assertNotIn("POST", {m for m, _ in h.calls})
+
+    def test_same_date_record_written_by_this_job_does_not_block(self):
+        # A second report from the same draw: this job's own record for another
+        # panel carries its Source note, so the panel match already covers it.
+        h = FakeMedikeep()
+        h.lab_results = [self.same_date(9, test_name="Other Panel", test_code="999999",
+                                        notes=self.OWN_NOTE)]
+        outs, fault = self.run_live(h)
+        self.assertFalse(fault)
+        self.assertEqual(outs[0].status, "imported")
+        self.assertEqual(len(h.store_results), 1)
+
+    def test_hand_record_on_another_date_does_not_block(self):
+        h = FakeMedikeep()
+        h.lab_results = [self.same_date(9, completed_date="2025-03-05T00:00:00",
+                                        test_name="Example draw, all results")]
+        outs, _ = self.run_live(h)
+        self.assertEqual(outs[0].status, "imported")
+
+    def test_matched_duplicate_beside_a_hand_record_stays_duplicate(self):
+        # Every panel is already present: nothing would be written, so an
+        # unrelated same-date record does not turn it into needs-manual.
+        h = self.with_existing(self.stored_components())
+        h.lab_results.append(self.same_date(9, test_name="Example draw, all results"))
+        outs, _ = self.run_live(h)
+        self.assertEqual(outs[0].status, "duplicate")
+        self.assertEqual({m for m, _ in h.calls}, {"GET"})
+
     def test_ordered_placeholder_blocks_by_default(self):
         h = FakeMedikeep()
         h.lab_results = [{"id": 8, "status": "ordered", "test_code": "123456"}]

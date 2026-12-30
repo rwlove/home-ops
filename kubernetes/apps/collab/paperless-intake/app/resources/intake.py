@@ -54,8 +54,10 @@ Safety rails (no-fabrication prime directive):
   * Patient gate: our name AND DOB must each sit next to a Patient / Pt /
     Name / DOB label (DOB matched as a whole token), and no patient label may
     name someone else. Preliminary / corrected / amended / partial /
-    incomplete / pending reports, and a duplicate panel whose values differ
-    from the stored record, are needs-manual.
+    incomplete / pending reports, a duplicate panel whose values differ
+    from the stored record, and a report whose collection date already has a
+    lab-result that no panel matched and this job did not write (a hand-entered
+    import under a free-form name), are needs-manual.
   * Only the expected primary model may answer: a reply served by a fallback
     leg, a connection error, timeout or 5xx stops the run (deferred). A 4xx or
     an unparseable reply rejects just that document.
@@ -1766,6 +1768,16 @@ class MedikeepLabHandler(Handler):
             out.detail += ["panel %s: lab-result %s has different components than this document"
                            % (s["panel"]["panel_name"], s["target"]) for s in differs]
             return out
+        hand = self._unmatched_same_date(steps) if todo else []
+        if hand:
+            # The panel match above keys on code or exact panel name. A record
+            # entered by hand may group the same results under a free-form name
+            # with no code, so it would not match. Fail closed: a human decides.
+            out.status, out.reason = "needs-manual", "same-date record not matched by panel"
+            out.detail.append("collection date already has lab-result(s) %s that this "
+                              "document's panels do not match by name or code; check for "
+                              "a hand-entered import" % ", ".join(str(i) for i in hand))
+            return out
         if not todo:
             out.status, out.reason = "duplicate", "every panel already present"
             return out
@@ -1795,6 +1807,18 @@ class MedikeepLabHandler(Handler):
         out.detail.append("lab-results written: %s" % ", ".join(str(w["id"]) for w in written))
         self.linked.add(str(doc_id))
         return out
+
+    def _unmatched_same_date(self, steps: list[dict]) -> list[int]:
+        """Ids of lab-results on this document's collection date that no panel
+        matched as a duplicate and that this job did not write. Records this
+        job wrote carry its Source note and its panel names and codes, so the
+        panel match already covers them."""
+        cdates = {s["cdate"] for s in steps}
+        matched = {s["target"] for s in steps if s["action"] == "duplicate"}
+        return sorted(x["id"] for x in self.lab_results
+                      if (x.get("completed_date") or "")[:10] in cdates
+                      and x["id"] not in matched
+                      and not _OWN_CITE.search(x.get("notes") or ""))
 
     def _differs(self, s: dict) -> bool:
         """True when the existing record's components are not exactly this panel's."""

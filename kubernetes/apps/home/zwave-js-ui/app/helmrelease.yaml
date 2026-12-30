@@ -128,5 +128,26 @@ spec:
               - ports:
                   - port: "8091"
                     protocol: TCP
-        # No egress holes needed: Z-Wave dongle is on a host /dev path, no
-        # network egress.
+        # emqx (mqtt://emqx.home:1883) is intra-namespace, covered by the
+        # baseline allow-intra-namespace. The Z-Wave dongle is on a host /dev
+        # path with no network egress.
+        egress:
+          # Firmware update checks: zwave-js asks firmware.zwave-js.io for
+          # updates to the controller and every node. Until 2026-12-30 the
+          # namespace default-deny blocked it (ZW0261 "fetch failed"), so no
+          # update was ever offered. Checking is passive; flashing stays a
+          # manual action. The ZWA-2 controller images download from GitHub
+          # releases (github.com redirects to release-assets / objects
+          # githubusercontent) and raw.githubusercontent.com. A vendor-hosted
+          # node image would fail visibly at the manual flash step; add its
+          # host here if one is wanted.
+          - toFQDNs:
+              - matchName: firmware.zwave-js.io
+              - matchName: github.com
+              - matchName: raw.githubusercontent.com
+              - matchName: release-assets.githubusercontent.com
+              - matchName: objects.githubusercontent.com
+            toPorts:
+              - ports:
+                  - port: "443"
+                    protocol: TCP

@@ -39,6 +39,34 @@ spec:
 
         type: statefulset
         initContainers:
+          # Installs the Git-managed palette (resources/package*.json) into
+          # /data, only when the lockfile changed. Renovate bumps the lockfile;
+          # Reloader restarts the pod on the ConfigMap change. Same image as the
+          # app, so npm and Node match. Logic and failure modes:
+          # resources/palette-install.sh.
+          palette:
+            image:
+              repository: ghcr.io/node-red/node-red
+              tag: 5.0.12@sha256:00fffe22270e5d7428240f1ba249dcb5ef7559e2744ffe0878d6d5eb94d032c8
+            command: ["/bin/sh", "/opt/palette-install/palette-install.sh"]
+            env:
+              HOME: /tmp
+              npm_config_cache: /tmp/npm-cache
+              npm_config_update_notifier: "false"
+            resources:
+              requests:
+                cpu: 10m
+                memory: 64Mi
+              limits:
+                memory: 512Mi
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                  - ALL
+              seccompProfile:
+                type: RuntimeDefault
           # Native sidecar (restartPolicy: Always). Node-RED commits the
           # project on every Deploy but never pushes; this pushes those
           # commits to the GitHub remote, fast-forward only. Script and
@@ -153,6 +181,29 @@ spec:
             git-push:
               - path: /opt/git-push
                 readOnly: true
+      palette:
+        type: configMap
+        name: node-red-palette
+        advancedMounts:
+          node-red:
+            palette:
+              - path: /opt/palette
+                readOnly: true
+      palette-install-script:
+        type: configMap
+        name: node-red-palette-install
+        defaultMode: 0555
+        advancedMounts:
+          node-red:
+            palette:
+              - path: /opt/palette-install
+                readOnly: true
+      palette-tmp:
+        type: emptyDir
+        advancedMounts:
+          node-red:
+            palette:
+              - path: /tmp
       git-push-tmp:
         type: emptyDir
         advancedMounts:

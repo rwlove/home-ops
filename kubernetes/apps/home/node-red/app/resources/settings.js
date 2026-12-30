@@ -349,15 +349,19 @@ module.exports = {
     externalModules: {
         // autoInstall: false,   /** Whether the runtime will attempt to automatically install missing modules */
         // autoInstallRetry: 30, /** Interval, in seconds, between reinstall attempts */
-        // palette: {              /** Configuration for the Palette Manager */
-        //     allowInstall: true, /** Enable the Palette Manager in the editor */
-        //     allowUpdate: true,  /** Allow modules to be updated in the Palette Manager */
-        //     allowUpload: true,  /** Allow module tgz files to be uploaded and installed */
+        /** The palette is Git-managed: resources/package.json + package-lock.json,
+         *  installed by the palette init container and bumped by Renovate. An
+         *  editor install would be wiped by the next lockfile change, so the
+         *  Palette Manager is read-only. */
+        palette: {              /** Configuration for the Palette Manager */
+            allowInstall: false, /** Enable the Palette Manager in the editor */
+            allowUpdate: false,  /** Allow modules to be updated in the Palette Manager */
+            allowUpload: false,  /** Allow module tgz files to be uploaded and installed */
         //     allowList: ['*'],
         //     denyList: [],
         //     allowUpdateList: ['*'],
         //     denyUpdateList: []
-        // },
+        },
         // modules: {              /** Configuration for node-specified modules */
         //     allowInstall: true,
         //     allowList: [],

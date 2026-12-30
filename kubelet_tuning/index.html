@@ -1245,6 +1245,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#memory-qos-enabled-but-inert" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Memory QoS (enabled, but inert)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#rolling-a-change-out" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3036,6 +3047,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#memory-qos-enabled-but-inert" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Memory QoS (enabled, but inert)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#rolling-a-change-out" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3182,6 +3204,11 @@ rebuild silently drops the tuning.</p>
 <td><code>serverTLSBootstrap</code></td>
 <td>true</td>
 <td>The :10250 serving certificate comes from the cluster CA and rotates (see <a href="#serving-certificates">Serving certificates</a>)</td>
+</tr>
+<tr>
+<td><code>eventRecordQPS</code> / <code>eventBurst</code></td>
+<td>50 / 100</td>
+<td>Explicit pin of the kubelet's v1beta1 defaults, which every node already ran (<code>configz</code>, 2026-12-30), so a rebuild or an upstream default change can't move the event rate silently. Leaving them unset does <strong>not</strong> mean unlimited; only <code>eventRecordQPS: 0</code> does. No behavior change</td>
 </tr>
 <tr>
 <td><code>seccompDefault</code></td>
@@ -3567,6 +3594,49 @@ and the drain moves pods):</p>
    and drain it again. Containers created while it was on keep the filter
    until restarted.</li>
 </ol>
+<h2 id="memory-qos-enabled-but-inert">Memory QoS (enabled, but inert)<a class="headerlink" href="#memory-qos-enabled-but-inert" title="Permanent link">&para;</a></h2>
+<p>On 1.37 the <code>MemoryQoS</code> feature gate is Beta and on by default
+(<code>kubernetes_feature_enabled{name="MemoryQoS",stage="BETA"} 1</code> on the
+apiserver and kubelets). The gate alone changes nothing. Two kubelet fields
+decide what it writes:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Value here</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>memoryThrottlingFactor</code></td>
+<td>unset (null on 1.37)</td>
+<td>The kubelet writes no <code>memory.high</code></td>
+</tr>
+<tr>
+<td><code>memoryReservationPolicy</code></td>
+<td><code>None</code></td>
+<td>The kubelet writes no <code>memory.min</code> / <code>memory.low</code></td>
+</tr>
+</tbody>
+</table>
+<p>Checked on worker7 on 2026-12-30: the kubelet <code>configz</code> shows
+<code>memoryReservationPolicy: None</code> and no throttling factor, and for pods with a
+memory request and limit every pod and container cgroup reads <code>memory.min</code> 0,
+<code>memory.high</code> max, <code>memory.max</code> = the limit. So pods get no early reclaim
+pressure and no protected memory today.</p>
+<p>To pilot it on one node, set the following in that node's kubelet
+configuration, restart its kubelet, then re-read the cgroup files above
+(<code>memory.high</code> should equal request + factor x (limit - request) for Burstable
+containers):</p>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nt">memoryThrottlingFactor</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.9</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="nt">memoryReservationPolicy</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">TieredReservation</span><span class="w">   </span><span class="c1"># memory.min for Guaranteed, memory.low for Burstable</span>
+</span></code></pre></div>
+<p>Risk: <code>memory.high</code> throttles a container as it nears the limit instead of
+OOM-killing it, which shows up as latency on memory-heavy pods (Ollama,
+LightRAG, the databases) before it shows up as a kill. Pilot on a worker with
+that in mind, and watch <code>container_memory_working_set_bytes</code> against limits
+after the restart.</p>
 <h2 id="rolling-a-change-out">Rolling a change out<a class="headerlink" href="#rolling-a-change-out" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Back up the ConfigMap:
@@ -3576,7 +3646,7 @@ and the drain moves pods):</p>
 <li>Re-sync one node at a time. A canary worker with no Ceph mon goes first,
    mon-hosting workers go last, then the masters one at a time:</li>
 </ol>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>just<span class="w"> </span>cluster<span class="w"> </span>kubelet-resync<span class="w"> </span>&lt;short-node-name&gt;
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>just<span class="w"> </span>cluster<span class="w"> </span>kubelet-resync<span class="w"> </span>&lt;short-node-name&gt;
 </span></code></pre></div>
 <p>It syncs the node's patches directory from git, then runs
    <code>kubeadm upgrade node phase kubelet-config --config /etc/kubernetes/upgradeconfiguration.yaml</code>. Then it restarts the kubelet
@@ -3587,8 +3657,8 @@ and the drain moves pods):</p>
    containerd are separate daemons, and static pods (etcd, apiserver)
    keep running.
 4. Verify each node before moving on:</p>
-<div class="language-sh highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>node<span class="w"> </span>&lt;node&gt;<span class="w">    </span><span class="c1"># Ready</span>
-</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>--raw<span class="w"> </span>/api/v1/nodes/&lt;node&gt;/proxy/configz<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>.kubeletconfig
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>node<span class="w"> </span>&lt;node&gt;<span class="w">    </span><span class="c1"># Ready</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>--raw<span class="w"> </span>/api/v1/nodes/&lt;node&gt;/proxy/configz<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>.kubeletconfig
 </span></code></pre></div>
 <p>Check that the Running pod count is unchanged, that the CephCluster
    reports <code>HEALTH_OK</code> (after mon hosts), and that
@@ -3603,10 +3673,10 @@ change, confirm on every node that the sum of memory requests stays below
 the new allocatable. Count only Running/Pending pods: kube-state-metrics
 also reports the requests of Completed pods (such as a finished CronJob),
 which the kubelet ignores at admission:</p>
-<div class="language-promql highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="k">sum</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">node</span><span class="o">)(</span><span class="nv">kube_pod_container_resource_requests</span><span class="p">{</span><span class="nl">resource</span><span class="o">=</span><span class="p">"</span><span class="s">memory</span><span class="p">"}</span>
-</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span><span class="o">*</span><span class="w"> </span><span class="k">on</span><span class="o">(</span><span class="nv">namespace</span><span class="p">,</span><span class="nv">pod</span><span class="o">)</span><span class="w"> </span><span class="k">group_left</span><span class="o">()</span>
-</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">    </span><span class="o">(</span><span class="k">max</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">namespace</span><span class="p">,</span><span class="nv">pod</span><span class="o">)(</span><span class="nv">kube_pod_status_phase</span><span class="p">{</span><span class="nl">phase</span><span class="o">=~</span><span class="p">"</span><span class="s">Running|Pending</span><span class="p">"}</span><span class="o">)</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">1</span><span class="o">))</span>
-</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">  </span><span class="o">/</span><span class="w"> </span><span class="k">sum</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">node</span><span class="o">)(</span><span class="nv">kube_node_status_allocatable</span><span class="p">{</span><span class="nl">resource</span><span class="o">=</span><span class="p">"</span><span class="s">memory</span><span class="p">"}</span><span class="o">)</span>
+<div class="language-promql highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">sum</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">node</span><span class="o">)(</span><span class="nv">kube_pod_container_resource_requests</span><span class="p">{</span><span class="nl">resource</span><span class="o">=</span><span class="p">"</span><span class="s">memory</span><span class="p">"}</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span><span class="o">*</span><span class="w"> </span><span class="k">on</span><span class="o">(</span><span class="nv">namespace</span><span class="p">,</span><span class="nv">pod</span><span class="o">)</span><span class="w"> </span><span class="k">group_left</span><span class="o">()</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">    </span><span class="o">(</span><span class="k">max</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">namespace</span><span class="p">,</span><span class="nv">pod</span><span class="o">)(</span><span class="nv">kube_pod_status_phase</span><span class="p">{</span><span class="nl">phase</span><span class="o">=~</span><span class="p">"</span><span class="s">Running|Pending</span><span class="p">"}</span><span class="o">)</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">1</span><span class="o">))</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">  </span><span class="o">/</span><span class="w"> </span><span class="k">sum</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">node</span><span class="o">)(</span><span class="nv">kube_node_status_allocatable</span><span class="p">{</span><span class="nl">resource</span><span class="o">=</span><span class="p">"</span><span class="s">memory</span><span class="p">"}</span><span class="o">)</span>
 </span></code></pre></div>
 <p>Check CPU requests the same way; reserving CPU shrinks CPU allocatable too.</p>
 <h3 id="trap-do-not-cordon-to-make-room">Trap: do not cordon to make room<a class="headerlink" href="#trap-do-not-cordon-to-make-room" title="Permanent link">&para;</a></h3>

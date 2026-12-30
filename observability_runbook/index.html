@@ -2672,6 +2672,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#unused-pvcs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Unused PVCs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#certificate-expiry" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3394,6 +3405,17 @@
     <span class="md-ellipsis">
       
         kube-state-metrics
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#unused-pvcs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Unused PVCs
       
     </span>
   </a>
@@ -4545,6 +4567,28 @@ suspecting the rule itself:</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>observability<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>kube-state-metrics
 </span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>prom_execute_query<span class="w"> </span><span class="s1">'up{job=~".*kube-state-metrics.*"}'</span>
 </span></code></pre></div>
+<h2 id="unused-pvcs">Unused PVCs<a class="headerlink" href="#unused-pvcs" title="Permanent link">&para;</a></h2>
+<p><code>PersistentVolumeClaimUnusedLong</code> (<code>prometheusrule-pvc-unused.yaml</code>, <code>info</code>,
+emailed) fires for a PVC that no Pod has mounted for more than 14 days
+(<code>for: 1h</code> on top, so a boundary wobble can't flap it). It reads the Kubernetes
+1.37 <code>Unused</code> PVC condition (feature gate <code>PersistentVolumeClaimUnusedSinceTime</code>)
+through kube-state-metrics: <code>kube_persistentvolumeclaim_status_condition{condition="Unused"}</code>
+says whether the PVC is unused now, and
+<code>..._status_condition_last_transition_timestamp_seconds</code> is the "unused since"
+clock. Measuring that timestamp, not a 14d <code>for:</code>, means a Prometheus restart
+doesn't reset the clock. The condition only exists since the gate was enabled,
+so a PVC idle before then shows that date at the earliest.</p>
+<p>Routing is by alertname: a dedicated email route (repeat every 7 days, one
+grouped mail for all PVCs) so it can never reach Pushover. Per-PVC opt-out for
+deliberate idle targets (backup, restore, standby): label the PVC
+<code>excluded_from_alerts: "true"</code>. The same label is honoured by the
+<code>KubePersistentVolume*</code> rules; kube-state-metrics allowlists it for
+<code>kube_persistentvolumeclaim_labels</code>. CronJob-mounted PVCs go Unused between
+runs but flip back, resetting the clock, so they only alert if the job stops
+running for 14 days.</p>
+<p>The <strong>PVC Unused</strong> Grafana dashboard (folder Storage, uid <code>pvc-unused</code>, from
+<code>kube-state-metrics/app/dashboard/</code>) lists each unused PVC with storage class,
+size and how long it has been unused, plus a count panel.</p>
 <h2 id="certificate-expiry">Certificate expiry<a class="headerlink" href="#certificate-expiry" title="Permanent link">&para;</a></h2>
 <p>Two independent views, added 2026-12-05 after a review found that nothing
 alerted on any certificate's expiry:</p>

@@ -3371,12 +3371,38 @@ and <code>v1beta1</code>. On 1.37 all three are GA: every component reports
 <p>Since 2026-12-27 the gates and the whole <code>runtime-config</code> flag are gone from
 <code>init/clusterconfiguration.yaml</code> and from the <code>kubeadm-config</code> and
 <code>kubelet-config</code> ConfigMaps. A gate set on a GA feature does nothing, and once
-Kubernetes deletes a gate, a component that still sets it fails to start. The
-running manifests and each node's <code>/var/lib/kubelet/config.yaml</code> still carry the
-old flags until the 1.38 <code>kubeadm upgrade</code> re-renders them from the ConfigMaps.
-No component is restarted just for this, because the change makes no
-difference to behavior until then. After the re-render the apiserver no longer
-serves <code>certificates.k8s.io/v1beta1</code>, which 1.40 removes anyway.</p>
+Kubernetes deletes a gate, a component that still sets it fails to start.</p>
+<p>Live state on 2026-12-30:</p>
+<ul>
+<li><strong>Kubelets: done.</strong> Every node's <code>/var/lib/kubelet/config.yaml</code> was
+  re-rendered from the ConfigMap on 2026-12-29 (the graceful-shutdown
+  <code>kubelet-resync</code>), and <code>configz</code> shows no <code>featureGates</code> on any node.</li>
+<li><strong>Static pods: pending.</strong> The apiserver, controller-manager and scheduler
+  manifests on all three masters still carry
+  <code>--feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true</code>,
+  and the apiserver still has
+  <code>--runtime-config=certificates.k8s.io/v1alpha1=true,certificates.k8s.io/v1beta1=true</code>.
+  Each apiserver logs <code>Warning: setting GA feature gate</code> for all three, and
+  <code>Skipping API certificates.k8s.io/v1alpha1 because it has no resources</code>:
+  1.37 has no v1alpha1 types left to serve, so that half of the flag already
+  does nothing.</li>
+</ul>
+<p>The manifests are re-rendered master by master with
+<code>kubeadm init phase control-plane &lt;component&gt; --config /tmp/cc.yaml</code>, using the
+same render-compare-apply sequence as any flag change
+(<a href="#rolling-a-change-out">Rolling a change out</a>), or by the 1.38
+<code>kubeadm upgrade</code>, whichever comes first. The render diff must be exactly the
+two removed flags. Don't add <code>--patches</code> to that render: the patch files from
+<a href="#static-pod-resource-requests">Static-pod resource requests</a> are already in
+<code>/etc/kubernetes/patches</code> on every master, and rendering with them would also
+apply the +8.2Gi memory requests to an undrained node (see the capacity table).
+After the re-render the apiserver no longer serves
+<code>certificates.k8s.io/v1beta1</code>, which 1.40 removes anyway. Run the two queries
+below first. They must be empty or 0, or a v1beta1 client breaks.</p>
+<p>Audit-log greps for <code>certificates.k8s.io/v1alpha1</code> match the kubelet's
+mirror-pod <code>create</code> for the apiserver static pod (its spec carries the
+<code>--runtime-config</code> string). They are not v1alpha1 API calls: filter on
+<code>requestURI</code>, not the raw line.</p>
 <h3 id="substrate-components-pick-the-api-version-at-startup">Substrate components pick the API version at startup<a class="headerlink" href="#substrate-components-pick-the-api-version-at-startup" title="Permanent link">&para;</a></h3>
 <p>The substrate (v1.1.0) checks discovery once, when each process starts, and
 uses <code>certificates.k8s.io/v1</code> when it is served, falling back to <code>v1beta1</code>.

@@ -345,6 +345,40 @@ and the drain moves pods):
    and drain it again. Containers created while it was on keep the filter
    until restarted.
 
+## Memory QoS (enabled, but inert)
+
+On 1.37 the `MemoryQoS` feature gate is Beta and on by default
+(`kubernetes_feature_enabled{name="MemoryQoS",stage="BETA"} 1` on the
+apiserver and kubelets). The gate alone changes nothing. Two kubelet fields
+decide what it writes:
+
+| Field | Value here | Effect |
+|---|---|---|
+| `memoryThrottlingFactor` | unset (null on 1.37) | The kubelet writes no `memory.high` |
+| `memoryReservationPolicy` | `None` | The kubelet writes no `memory.min` / `memory.low` |
+
+Checked on worker7 on 2026-12-30: the kubelet `configz` shows
+`memoryReservationPolicy: None` and no throttling factor, and for pods with a
+memory request and limit every pod and container cgroup reads `memory.min` 0,
+`memory.high` max, `memory.max` = the limit. So pods get no early reclaim
+pressure and no protected memory today.
+
+To pilot it on one node, set the following in that node's kubelet
+configuration, restart its kubelet, then re-read the cgroup files above
+(`memory.high` should equal request + factor x (limit - request) for Burstable
+containers):
+
+```yaml
+memoryThrottlingFactor: 0.9
+memoryReservationPolicy: TieredReservation   # memory.min for Guaranteed, memory.low for Burstable
+```
+
+Risk: `memory.high` throttles a container as it nears the limit instead of
+OOM-killing it, which shows up as latency on memory-heavy pods (Ollama,
+LightRAG, the databases) before it shows up as a kill. Pilot on a worker with
+that in mind, and watch `container_memory_working_set_bytes` against limits
+after the restart.
+
 ## Rolling a change out
 
 1. Back up the ConfigMap:

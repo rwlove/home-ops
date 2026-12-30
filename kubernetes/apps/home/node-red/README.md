@@ -46,16 +46,21 @@ IoT devices and services together. Deployed as an app-template
   (`npm install --package-lock-only --ignore-scripts` in the Node-RED
   image), and open a PR. npm 11 skips unapproved install scripts, so a
   palette that needs a native build step needs extra handling.
-- **Git push:** Node-RED commits the project on every Deploy (Projects
-  workflow mode `auto`) but has no auto-push. The `git-push` native sidecar
-  (`app/resources/git-push.sh`) pushes those commits to the project's GitHub
-  remote every 10 minutes. It's fast-forward only: it never force-pushes or
-  pulls, and refuses any commit that touches a credential file
-  (`flows_cred.json` is gitignored). It authenticates with a fine-grained
-  PAT scoped to that one repo, from 1Password via the `node-red-git`
-  ExternalSecret; the token is mounted only in the sidecar, never in the
-  Node-RED container. If local history diverges from the remote, it logs an
-  error and stops pushing until someone reconciles by hand.
+- **Git commit and push:** Projects runs in workflow mode `manual`
+  (`settings.js`), so Deploy only saves the files. Mode `auto` runs `git add`
+  on `flows_cred.json` at every Deploy, and that file is gitignored to keep
+  credentials off GitHub, so every Deploy failed. The per-user override in
+  the editor (User Settings → Git config → Workflow) must stay on Manual: it
+  lives in `/data/.config.users.json` and beats `settings.js`. The `git-push`
+  native sidecar (`app/resources/git-push.sh`) runs every 10 minutes, commits
+  `flows.json` (only that path, as "Update flow files") when it differs from
+  HEAD, and pushes to the project's GitHub remote. It's fast-forward only: it
+  never force-pushes or pulls, and refuses any commit that touches a
+  credential file. It authenticates with a fine-grained PAT scoped to that
+  one repo, from 1Password via the `node-red-git` ExternalSecret; the token
+  is mounted only in the sidecar, never in the Node-RED container. If local
+  history diverges from the remote, it logs an error and stops pushing until
+  someone reconciles by hand (it keeps committing locally).
 
 ## Integrations
 

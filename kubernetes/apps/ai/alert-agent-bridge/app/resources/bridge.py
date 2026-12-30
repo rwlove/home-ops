@@ -146,13 +146,16 @@ _CORRECTIVE_PREFACE = (
 # the Spark window (262,144) and the P40 fallback's cap, litellm returned 400, and
 # with no VERDICT line the fail-open path mailed "agent run failed: ... 400 Bad
 # Request" as the enrichment. Anchored on the prefix so a reply that DISCUSSES an
-# HTTP 400 is not mistaken for one.
-_AGENT_RUN_FAILED = "agent run failed:"
+# HTTP 400 is not mistaken for one. kagent 1.1.x returns the envelope with no detail
+# at all, the bare "agent run failed" (2026-12-30 FluxHelmReleaseStalled: a context
+# overflow mailed as that one line), so the whole reply equal to it counts too.
+_AGENT_RUN_FAILED = "agent run failed"
 
 
 def is_agent_run_failure(text):
     """True when the reply is kagent's run-failure envelope, not an agent answer."""
-    return (text or "").lstrip().lower().startswith(_AGENT_RUN_FAILED)
+    t = (text or "").strip().lower()
+    return t.rstrip(".") == _AGENT_RUN_FAILED or t.startswith(_AGENT_RUN_FAILED + ":")
 
 
 def is_non_english(text):

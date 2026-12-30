@@ -470,6 +470,16 @@ class SendGates(unittest.TestCase):
         self.assertEqual(handle(LOKI_PAYLOAD, reply, RecheckProm()), [])
         self.assertEqual(handle(LOKI_PAYLOAD, "\n  Agent Run Failed: timeout", RecheckProm()), [])
 
+    def test_bare_agent_run_failure_sends_nothing(self):
+        # 2026-12-30 FluxHelmReleaseStalled: kagent 1.1.x returned the envelope with no
+        # detail, and the colon-anchored gate mailed it as the whole enrichment.
+        self.assertEqual(handle(LOKI_PAYLOAD, "agent run failed", RecheckProm()), [])
+        self.assertEqual(handle(LOKI_PAYLOAD, " Agent run failed.\n", RecheckProm()), [])
+
+    def test_reply_starting_with_the_words_is_still_sent(self):
+        reply = "agent run failed to reach Loki earlier; push p99 3.6s. Next step: check Ceph."
+        self.assertEqual(len(handle(LOKI_PAYLOAD, reply, RecheckProm())), 1)
+
     def test_reply_discussing_a_400_is_still_sent(self):
         reply = ("VERDICT: ACTIONABLE\nLokiRequestLatency: pushes fail with 400 Bad Request; "
                  "agent run failed: appears in the client log. Next step: check limits.")

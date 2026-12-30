@@ -196,7 +196,13 @@ persona):
   behind it reads a battery level of at least 50% (a Z-Wave lock's latched
   "Replace battery soon" survived a battery swap, 2026-12-11). The KNOWN FLAKY
   entities (propane, front-door camera) only keep their dismissal: they are
-  reportable under conditions the agent checks. `ha_verify.recheck_verdict`
+  reportable under conditions the agent checks. A "down" claim whose
+  unavailable entities all sit on a device that still reports (live sibling
+  entities) and are stale leftovers is dropped. Stale means down for 24h or
+  more, or `restored: true`, which means the integration no longer provides the
+  entity. Example: Glances disk sensors for kernel device names a host reboot
+  renamed away. A glob stem such as `sensor.beast_*` is expanded to its
+  unavailable entities (up to 50) for this check. `ha_verify.recheck_verdict`
   answers the transient recheck from live HA state (below). **Adding a
   known-noise entity means updating both the prompt and the allowlist.**
   **Acknowledged entities:** `HA_VERIFY_ACKNOWLEDGED_ENTITIES` (comma-separated

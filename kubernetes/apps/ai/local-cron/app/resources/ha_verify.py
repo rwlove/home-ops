@@ -89,6 +89,17 @@ and the 2026-11-27 production email of the smart-home triage):
    Exact entity_id match, no prefixes. Unset or empty = no-op. This runs first
    and needs no HA access, so it still applies when HA is unreachable.
 
+10. GLOB STEMS AND RESTORED ORPHANS (2026-12-29). The email said
+   "sensor.beast_* disk sensors (restored:true): all unavailable since HA
+   restart". They were Glances entities for kernel device names (sdd1, dm-2)
+   that beast's 2026-12-16 reboot renamed away, unavailable for 13 days. A glob
+   stem ("sensor.beast_*") named no full entity_id, so check 6 never ran. A
+   stem in a down claim is now expanded to its unavailable/unknown entities
+   (up to STEM_LIMIT; past that the stem counts as unchecked) and they join
+   check 6. An entity HA only restored from the registry (attribute
+   `restored: true`) is no longer provided by its integration; on a device
+   with live siblings it counts as a stale leftover at any age.
+
 recheck_verdict() is the deterministic re-check for triage_run's transient
 recheck: "present" when the named entities are still down, or none of them
 changed since the sweep; "cleared" when a down claim's entities all recovered;
@@ -117,6 +128,8 @@ BAD_STATES = ("unavailable", "unknown")
 STALE_SECONDS = 86400
 # How far back the recorder is read for an outage's real start.
 HISTORY_DAYS = 7
+# Most unavailable entities one glob stem ("sensor.beast_*") is expanded to.
+STEM_LIMIT = 50
 # A battery level at or above this is not "replace the battery".
 BATTERY_OK_PCT = 50
 _DEVICE_UP = "[verified: device still reporting"
@@ -227,8 +240,17 @@ _EMPTY_PAREN = re.compile(r"[ \t]*\([\s,;:]*\)")
 
 # One render returns facts for every entity the body names.
 _TEMPLATE = r"""
-{%- set ns = namespace(rows=[]) -%}
-{%- for e in ids -%}
+{%- set ns = namespace(rows=[], extra=[]) -%}
+{%- for st in stems -%}
+  {%- set m = states[st.split('.')[0]]
+        | selectattr('state', 'in', ['unavailable', 'unknown'])
+        | map(attribute='entity_id')
+        | select('match', st | replace('.', '\\.')) | list -%}
+  {%- set ns.rows = ns.rows + [{'id': st, 'exists': false, 'stem': true,
+        'members': m[:stem_limit], 'truncated': m | length > stem_limit}] -%}
+  {%- set ns.extra = ns.extra + m[:stem_limit] -%}
+{%- endfor -%}
+{%- for e in ids + ns.extra -%}
   {%- set s = states[e] -%}
   {%- if s is none -%}
     {%- set ns.rows = ns.rows + [{'id': e, 'exists': false}] -%}
@@ -266,6 +288,7 @@ _TEMPLATE = r"""
     {%- set ns.rows = ns.rows + [{
         'id': e, 'exists': true, 'state': s.state,
         'last_changed': s.last_changed.isoformat(),
+        'restored': state_attr(e, 'restored') == true,
         'has_device': d is not none,
         'battery_any': bn.any, 'battery_ok': bn.ok,
         'battery_min': (bn.lvl | min) if bn.lvl else none,
@@ -277,12 +300,17 @@ _TEMPLATE = r"""
 
 
 def _render(ids, timeout=15):
+    """Facts for every id. A glob stem (ending in "_") gets a row listing its
+    unavailable/unknown members, and each member gets a row of its own."""
     url = os.environ.get("HA_URL", "http://home-assistant.home:8123").rstrip("/")
     token = os.environ["HA_TOKEN"]
+    variables = {"ids": [i for i in ids if not i.endswith("_")],
+                 "stems": [i for i in ids if i.endswith("_")],
+                 "stem_limit": STEM_LIMIT}
     req = urllib.request.Request(
         url + "/api/template",
         data=json.dumps({"template": _TEMPLATE,
-                         "variables": {"ids": ids}}).encode(),
+                         "variables": variables}).encode(),
         headers={"Authorization": "Bearer " + token,
                  "Content-Type": "application/json"},
         method="POST",
@@ -359,6 +387,26 @@ def _verified_since(fact, now):
         fact["state"], "before " if before else "",
         local.strftime("%Y-%m-%d %H:%M"), ">" if before else "",
         _fmt_duration((now - changed).total_seconds()))
+
+
+def _stale(fact, now):
+    """A leftover rather than an outage: down >= STALE_SECONDS, or only
+    restored from the registry (its integration no longer provides it)."""
+    return fact.get("restored") or _down_seconds(fact, now) >= STALE_SECONDS
+
+
+def _stem_members(named, facts):
+    """Facts for the unavailable entities behind the glob stems in `named`,
+    and whether every stem was fully expanded."""
+    members, complete = [], True
+    for e in named:
+        row = facts.get(e, {})
+        if not row.get("stem"):
+            continue
+        complete = complete and not row.get("truncated")
+        members += [facts[m] for m in row.get("members", [])
+                    if facts.get(m, {}).get("exists")]
+    return members, complete
 
 
 def _known_noise(entity_id):
@@ -458,11 +506,12 @@ def _check_chunk(chunk, facts, now):
 
     named = [e for e in dict.fromkeys(_ENTITY.findall(work))]
     known = [facts[e] for e in named if facts.get(e, {}).get("exists")]
+    members, stems_complete = _stem_members(named, facts)
 
     if named and all(_expected_down(e, facts) for e in named):
         return None, "names only entities that are expected down by design"
 
-    if known:
+    if known or members:
         prose = _ENTITY.sub("", work)  # "battery" inside an entity_id is not a claim
         if _BATTERY_CLAIM.search(prose):
             devs = [f for f in known if f["has_device"]]
@@ -475,15 +524,17 @@ def _check_chunk(chunk, facts, now):
                               % min(levels))
 
         if _DOWN_CLAIM.search(prose):
-            if all(f["state"] not in BAD_STATES for f in known):
+            pool = known + [m for m in members if m not in known]
+            if all(f["state"] not in BAD_STATES for f in pool):
                 return None, "down claim, every named entity reports a normal state"
-            bad = [f for f in known if f["state"] in BAD_STATES]
+            bad = [f for f in pool if f["state"] in BAD_STATES]
             device_up = bad and all(f.get("live_siblings", 0) > 0 for f in bad)
-            if device_up and all(_down_seconds(f, now) >= STALE_SECONDS
-                                 for f in bad):
+            if (device_up and stems_complete
+                    and all(_stale(f, now) for f in bad)):
                 return None, ("down claim, every unavailable entity is a stale "
-                              "leftover (>=24h) on a device that still reports")
-            first = known[0]
+                              "leftover (>=24h or restored) on a device that "
+                              "still reports")
+            first = pool[0]
             if first["state"] in BAD_STATES:
                 stripped = _EMPTY_PAREN.sub("", _APPROX_DUR.sub(
                     "", _PAREN_DUR.sub("", _SINCE.sub("", work))))

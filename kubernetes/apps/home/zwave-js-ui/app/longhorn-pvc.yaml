@@ -40,3 +40,58 @@ spec:
       numberOfReplicas: "3"
       staleReplicaTimeout: "2880"
     volumeHandle: zwavejs2mqtt-config-xfs
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolumeclaim-v1.json
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: zwave-js-ui-config-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: 2Gi
+  volumeName: zwave-js-ui-config-pv
+  storageClassName: zwave-js-ui-config-storage-class
+
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/persistentvolume-v1.json
+#
+# Static provisioning (the repo's static-PV+volumeHandle pattern): the PV pins
+# PVC zwave-js-ui-config-pvc to the readable-named Longhorn volume
+# `zwave-js-ui-config-ext4` (Volume CR under longhorn-system/longhorn/volumes/).
+#
+# Replaces the XFS volume above. XFS hard-fails to mount after the unclean
+# detach a Longhorn engine cycle can cause; ext4 replays its journal. This
+# volume holds the Z-Wave store: the network security keys and the node cache.
+# Losing it means re-including every device, so it is irreplaceable: 3
+# replicas, ext4 (deliberate -- do not switch to XFS). Backups are automatic via
+# Longhorn's `default` recurring-job group plus weekly-filesystem-trim, set on
+# the Volume CR.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: zwave-js-ui-config-pv
+  labels:
+    type: longhorn
+    recurring-job-group.longhorn.io/weekly-backup: enabled
+    recurring-job-group.longhorn.io/daily-snapshot: enabled
+    recurring-job-group.longhorn.io/weekly-filesystem-trim: enabled
+spec:
+  capacity:
+    storage: 2Gi
+  volumeMode: Filesystem
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: zwave-js-ui-config-storage-class
+  csi:
+    driver: driver.longhorn.io
+    fsType: ext4
+    volumeAttributes:
+      numberOfReplicas: "3"
+      staleReplicaTimeout: "2880"
+    volumeHandle: zwave-js-ui-config-ext4

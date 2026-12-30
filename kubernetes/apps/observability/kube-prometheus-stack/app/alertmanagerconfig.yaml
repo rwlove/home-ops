@@ -152,6 +152,18 @@ spec:
           - name: severity
             value: warning
             matchType: "="
+      # PersistentVolumeClaimUnusedLong (added 2026-12-30) — a PVC no Pod has
+      # mounted for 14d+. Housekeeping, never a page. Its own route so the
+      # repeat is weekly: it is a standing condition (idle backup/restore
+      # targets, scaled-down stacks) and the inherited 6h would mail it four
+      # times a day. Grouped by alertname (+job), so N PVCs are one mail.
+      # Per-PVC opt-out: label excluded_from_alerts=true.
+      - receiver: "email"
+        repeatInterval: 168h
+        matchers:
+          - name: alertname
+            value: PersistentVolumeClaimUnusedLong
+            matchType: "="
       # Catch-all pushover (added 2026-12-04, Rob-approved). Alertmanager
       # uses the root receiver only when NO child route matches, and a
       # `continue: true` match counts. Without this, anything matched only

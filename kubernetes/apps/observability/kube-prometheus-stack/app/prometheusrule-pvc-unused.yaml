@@ -1,0 +1,49 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: pvc-unused
+spec:
+  groups:
+    # Kubernetes 1.37 (PersistentVolumeClaimUnusedSinceTime, Beta, default on)
+    # puts an `Unused` condition on every PVC: True while no non-terminal Pod
+    # mounts it. kube-state-metrics exposes it as
+    # kube_persistentvolumeclaim_status_condition{condition="Unused"} (one
+    # series per status, value 1 on the live one) and the condition's
+    # lastTransitionTime as
+    # kube_persistentvolumeclaim_status_condition_last_transition_timestamp_seconds
+    # (only the live status). That timestamp is the "unused since" clock, so
+    # the alert measures it directly instead of leaning on a 14d `for:`, which
+    # would restart from zero on every Prometheus restart.
+    #
+    # Opt out per PVC with the label `excluded_from_alerts: "true"` (the same
+    # label the KubePersistentVolume* rules honour; allowlisted for
+    # kube_persistentvolumeclaim_labels in kube-state-metrics/app/helmrelease.yaml).
+    #
+    # Routed to email only, one grouped mail per week (alertmanagerconfig.yaml).
+    - name: pvc-unused
+      rules:
+        - alert: PersistentVolumeClaimUnusedLong
+          annotations:
+            description: >-
+              PVC {{ $labels.persistentvolumeclaim }} in namespace
+              {{ $labels.namespace }} has had no Pod mounting it for
+              {{ $value | humanizeDuration }}. If it is a deliberate idle
+              target (backup, restore, standby), label it
+              excluded_from_alerts=true; otherwise delete it or its owner.
+              See docs/src/observability_runbook.md, Unused PVCs.
+            summary: PVC {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }} unused for over 14d.
+          expr: |
+            max by (namespace, persistentvolumeclaim) (
+              time() - kube_persistentvolumeclaim_status_condition_last_transition_timestamp_seconds{condition="Unused", status="true"}
+            ) > 14 * 86400
+            and on (namespace, persistentvolumeclaim)
+            max by (namespace, persistentvolumeclaim) (
+              kube_persistentvolumeclaim_status_condition{condition="Unused", status="true"} == 1
+            )
+            unless on (namespace, persistentvolumeclaim)
+            kube_persistentvolumeclaim_labels{label_excluded_from_alerts="true"} == 1
+          for: 1h
+          labels:
+            severity: info

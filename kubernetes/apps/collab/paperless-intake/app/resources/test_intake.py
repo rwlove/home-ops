@@ -1890,6 +1890,23 @@ class WriteTest(NoNetworkCase):
                 self.assertEqual(len(found), 1)
                 self.assertIn("2 of its values", found[0])
 
+    def test_a_stored_value_that_is_not_a_number_is_not_a_value(self):
+        # Never raise on stored data: an exception message would carry the
+        # result into the Job log. The record still counts by its other values.
+        r = self.result
+        for bad in ("1,050", "n/a", "", [1], {"v": 1}):
+            with self.subTest(bad=bad):
+                h = FakeMedikeep()
+                self.job_record_of(h, [r("GLU", "105", "mg/dL"), r("NA", "140", "mmol/L"),
+                                       r("CL", "101", "mmol/L")])
+                h.store_comps[9][2]["value"] = bad
+                found = self.conflicts_for(h, [r("Glucose", "105", "mg/dL"),
+                                               r("Sodium", "140", "mmol/L")])
+                self.assertEqual(len(found), 1)
+                self.assertIn("2 of its values", found[0])
+                self.assertIsNone(intake.MedikeepLabHandler._value_key(
+                    {"result_type": "quantitative", "value": bad, "unit": "mg/dL"}))
+
     def test_matched_duplicate_beside_a_hand_record_stays_duplicate(self):
         # Every panel is already present: nothing would be written, so an
         # unrelated record near the draw does not turn it into needs-manual.

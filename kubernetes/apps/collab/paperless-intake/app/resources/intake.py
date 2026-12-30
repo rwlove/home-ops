@@ -1859,13 +1859,18 @@ class MedikeepLabHandler(Handler):
         or a comparator and number ("<1", "< 1" and ">= 60" alike), plus the
         casefolded unit. None for a result with no unit and for a word result
         ("Negative"): those repeat across unrelated reports."""
-        unit = norm_ws(c.get("unit") or "").casefold()
-        if not unit:
+        try:
+            unit = norm_ws(str(c.get("unit") or "")).casefold()
+            if not unit:
+                return None
+            if c.get("result_type", "quantitative") == "quantitative":
+                return None if c.get("value") is None else ("=", float(c["value"]), unit)
+            m = _COMPARATOR_VALUE.fullmatch(norm_ws(str(c.get("textual_value") or "")))
+            return (m.group(1), float(m.group(2)), unit) if m else None
+        except (TypeError, ValueError):
+            # A stored value that is not a number ("1,050") is not a value.
+            # Never let it raise: the message would carry the result itself.
             return None
-        if c.get("result_type", "quantitative") == "quantitative":
-            return None if c.get("value") is None else ("=", float(c["value"]), unit)
-        m = _COMPARATOR_VALUE.fullmatch(norm_ws(c.get("textual_value") or ""))
-        return (m.group(1), float(m.group(2)), unit) if m else None
 
     def _written_by_job(self, x: dict) -> bool:
         """This job's Source note on a line of its own AND a Paperless link on

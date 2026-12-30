@@ -230,7 +230,20 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   comparator and number (`<1`, `< 1` and `>= 60` alike), with the unit
   compared case-insensitively. A result with no unit and a word result
   (`Negative`, `Yellow`) are not values, because they repeat across unrelated
-  reports, and a value printed twice counts once.
+  reports, and a value printed twice counts once. A stored result that is not
+  a number is not a value; it never raises an error.
+
+  Two accepted trade-offs follow from this:
+  - **Word or unit-less results are never value-matched.** A second copy of a
+    report holding only such results, under another panel name and on the
+    collection date, is caught only by a shared test name.
+  - **"More than half" counts the job record's distinct values.** A small
+    panel whose few values recur (small whole numbers with a common unit such
+    as `%`) can make a genuine repeat draw within 7 days needs-manual.
+
+  The first can let such a copy be written twice: a duplicate record holding
+  the same verified values, never a wrong one. The second costs a manual
+  review.
 
   "Written by this job" means its
   `Source: Paperless <id> … (imported by paperless-intake)` note on a line of

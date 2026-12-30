@@ -1245,10 +1245,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#memory-qos-enabled-but-inert" class="md-nav__link">
+  <a href="#memory-qos-inert-cluster-wide-piloted-on-worker7" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Memory QoS (enabled, but inert)
+        Memory QoS (inert cluster-wide; piloted on worker7)
       
     </span>
   </a>
@@ -3047,10 +3047,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#memory-qos-enabled-but-inert" class="md-nav__link">
+  <a href="#memory-qos-inert-cluster-wide-piloted-on-worker7" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Memory QoS (enabled, but inert)
+        Memory QoS (inert cluster-wide; piloted on worker7)
       
     </span>
   </a>
@@ -3594,7 +3594,7 @@ and the drain moves pods):</p>
    and drain it again. Containers created while it was on keep the filter
    until restarted.</li>
 </ol>
-<h2 id="memory-qos-enabled-but-inert">Memory QoS (enabled, but inert)<a class="headerlink" href="#memory-qos-enabled-but-inert" title="Permanent link">&para;</a></h2>
+<h2 id="memory-qos-inert-cluster-wide-piloted-on-worker7">Memory QoS (inert cluster-wide; piloted on worker7)<a class="headerlink" href="#memory-qos-inert-cluster-wide-piloted-on-worker7" title="Permanent link">&para;</a></h2>
 <p>On 1.37 the <code>MemoryQoS</code> feature gate is Beta and on by default
 (<code>kubernetes_feature_enabled{name="MemoryQoS",stage="BETA"} 1</code> on the
 apiserver and kubelets). The gate alone changes nothing. Two kubelet fields
@@ -3625,13 +3625,17 @@ decide what it writes:</p>
 memory request and limit every pod and container cgroup reads <code>memory.min</code> 0,
 <code>memory.high</code> max, <code>memory.max</code> = the limit. So pods get no early reclaim
 pressure and no protected memory today.</p>
-<p>To pilot it on one node, set the following in that node's kubelet
-configuration, restart its kubelet, then re-read the cgroup files above
-(<code>memory.high</code> should equal request + factor x (limit - request) for Burstable
-containers):</p>
+<p>The pilot runs on worker7, starting 2026-12-30. Its kubelet gets the patch
+<code>init/patches/memoryqos-pilot/kubeletconfiguration1+merge.yaml</code> because
+worker7 is listed in <code>MEMORYQOS_PILOT</code> in <code>init/nodes.sh</code>. Any re-sync
+(<code>just cluster kubelet-resync worker7</code>) keeps the patch:</p>
 <div class="language-yaml highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nt">memoryThrottlingFactor</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.9</span>
 </span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="nt">memoryReservationPolicy</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">TieredReservation</span><span class="w">   </span><span class="c1"># memory.min for Guaranteed, memory.low for Burstable</span>
 </span></code></pre></div>
+<p>After a re-sync, read the cgroup files again. For Burstable containers,
+<code>memory.high</code> should equal request + factor x (limit - request). To widen the
+pilot, add nodes to <code>MEMORYQOS_PILOT</code>. To end it, remove worker7 from the list
+and re-sync worker7.</p>
 <p>Risk: <code>memory.high</code> throttles a container as it nears the limit instead of
 OOM-killing it, which shows up as latency on memory-heavy pods (Ollama,
 LightRAG, the databases) before it shows up as a kill. Pilot on a worker with

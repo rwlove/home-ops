@@ -18,6 +18,10 @@ from unittest import mock
 
 import bridge
 
+# The per-alert cooldown would make one case's send silence the next case that reuses
+# the payload. Off for every case except the Cooldown class, which turns it on.
+bridge.ENRICH_COOLDOWN = 0
+
 SCHED_MSG = (
     "0/11 nodes are available: 1 Insufficient gpu.intel.com/i915, 3 node(s) had "
     "untolerated taint(s), 7 node(s) didn't match Pod's node affinity/selector."
@@ -492,6 +496,65 @@ class SendGates(unittest.TestCase):
 
     def test_noise_verdict_without_ext_resource_problem_is_suppressed(self):
         self.assertEqual(run_handle("VERDICT: NOISE\nAll benign.", FakeProm())[0], [])
+
+
+class Cooldown(unittest.TestCase):
+    """An alert enriched once is not enriched again within ENRICH_COOLDOWN.
+    Week to 2026-12-30: 34 of 53 emails were three Ceph alerts repeating, re-posted by
+    AlertManager every 6h while firing or re-fired by a flap. Off for every other case
+    (module level, below the import); on here."""
+
+    def setUp(self):
+        patcher = mock.patch.object(bridge, "ENRICH_COOLDOWN", 86400)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        bridge._claimed.clear()
+
+    def test_repost_of_a_firing_alert_sends_once(self):
+        self.assertEqual(len(handle(LOKI_PAYLOAD, REAL_REPLY, RecheckProm())), 1)
+        self.assertEqual(handle(LOKI_PAYLOAD, REAL_REPLY, RecheckProm()), [])
+
+    def test_repost_does_not_call_the_agent(self):
+        handle(LOKI_PAYLOAD, REAL_REPLY, RecheckProm())
+        bridge._sem.acquire()
+        with mock.patch.object(bridge, "_call_agent") as agent:
+            bridge._handle(LOKI_PAYLOAD)
+        agent.assert_not_called()
+
+    def test_noise_verdict_also_holds_the_cooldown(self):
+        self.assertEqual(handle(LOKI_PAYLOAD, STALE_REPLY, RecheckProm()), [])
+        self.assertEqual(handle(LOKI_PAYLOAD, REAL_REPLY, RecheckProm()), [])
+
+    def test_sends_again_after_the_cooldown(self):
+        handle(LOKI_PAYLOAD, REAL_REPLY, RecheckProm())
+        for fp in bridge._claimed:
+            bridge._claimed[fp] -= bridge.ENRICH_COOLDOWN
+        self.assertEqual(len(handle(LOKI_PAYLOAD, REAL_REPLY, RecheckProm())), 1)
+
+    def test_zero_disables_it(self):
+        with mock.patch.object(bridge, "ENRICH_COOLDOWN", 0):
+            handle(LOKI_PAYLOAD, REAL_REPLY, RecheckProm())
+            self.assertEqual(
+                len(handle(LOKI_PAYLOAD, REAL_REPLY, RecheckProm())), 1)
+
+    def test_only_the_new_alert_in_a_mixed_group_is_enriched(self):
+        self.assertEqual(len(bridge._claim([{"fingerprint": "fa"}])), 1)
+        got = bridge._claim([{"fingerprint": "fa"}, {"fingerprint": "fb"}])
+        self.assertEqual([x["fingerprint"] for x in got], ["fb"])
+
+    def test_alerts_past_the_prompt_cap_are_not_claimed(self):
+        payload = {"alerts": [
+            {"status": "firing", "labels": {"alertname": "OOMKilled", "pod": "p%d" % i}}
+            for i in range(bridge.MAX_ALERTS + 2)]}
+        bridge._sem.acquire()
+        with mock.patch.object(bridge, "_call_agent", return_value=""):
+            bridge._handle(payload)
+        self.assertEqual(len(bridge._claimed), bridge.MAX_ALERTS)
+
+    def test_fingerprint_falls_back_to_the_label_set(self):
+        fps = [x["fingerprint"] for x in bridge._firing(LOKI_PAYLOAD)]
+        self.assertTrue(all(fps))
+        self.assertEqual(fps, [x["fingerprint"] for x in bridge._firing(LOKI_PAYLOAD)])
 
 
 TRANSIENT_REPLY = (

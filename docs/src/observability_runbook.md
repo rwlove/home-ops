@@ -224,7 +224,13 @@ other routes sit above the `pushover` fallthrough:
   is *also* fanned to the in-cluster kagent observability-operator via
   the `alert-agent-bridge` webhook for root-cause enrichment. `continue`
   keeps evaluation going so the raw page still reaches `pushover` exactly
-  as before — enrichment is additive, not a replacement. The enrichment
+  as before — enrichment is additive, not a replacement. **Once per alert
+  per day**: the bridge enriches each alert (by AlertManager fingerprint)
+  at most once per 24 hours (`ENRICH_COOLDOWN_SECONDS`, `0` turns it off).
+  The 6-hour repeat of a still-firing alert and each re-fire of a flapping
+  one still page, but they don't each send a new email. The alert is
+  claimed when its run starts, so a `NOISE` verdict also holds for the day.
+  The cooldown lives in memory, so a bridge restart forgets it. The enrichment
   email is suppressed (log-only) unless some alert in the group is
   still firing at send time. The bridge waits 60s, then requires both
   that the rule's own expression still matches and that `ALERTS` still

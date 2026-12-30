@@ -61,6 +61,7 @@ Stdlib only. Config via env:
   RECHECK_DELAY_SECONDS     default 60; settle time before the resolved-before-send recheck
   TRANSIENT_WAIT_SECONDS    default 900; hold time for a TRANSIENT verdict; 0 = send at once
   MAX_TRANSIENT_PENDING     default 16; held notes beyond this are sent at once (fail open)
+  ENRICH_COOLDOWN_SECONDS   default 86400; an alert enriched once is skipped for this long; 0 = off
   NOTIFY_URL                default http://notify-mcp.mcp-system:8060/send (no auth)
   AGENT_NAME                default observability-operator (notify-mcp theme + sender)
 """
@@ -100,6 +101,7 @@ PREGATHER_TIMEOUT = int(os.environ.get("PREGATHER_TIMEOUT_SECONDS", "8"))
 RECHECK_DELAY = int(os.environ.get("RECHECK_DELAY_SECONDS", "60"))
 TRANSIENT_WAIT = int(os.environ.get("TRANSIENT_WAIT_SECONDS", "900"))
 MAX_TRANSIENT_PENDING = int(os.environ.get("MAX_TRANSIENT_PENDING", "16"))
+ENRICH_COOLDOWN = int(os.environ.get("ENRICH_COOLDOWN_SECONDS", "86400"))
 NOTIFY_URL = os.environ.get("NOTIFY_URL", "http://notify-mcp.mcp-system:8060/send")
 AGENT_NAME = os.environ.get("AGENT_NAME", "observability-operator")
 
@@ -111,6 +113,8 @@ MAX_PREGATHER_RESOURCES = 3
 _sem = threading.BoundedSemaphore(MAX_INFLIGHT)
 _transient_lock = threading.Lock()
 _transient_pending = 0
+_claimed_lock = threading.Lock()
+_claimed = {}  # alert fingerprint -> time.time() it was last taken for enrichment
 
 # English-only send-gate. The local model intermittently drifts into a non-English
 # language mid-reply despite the prompt contract (seen live 2026-11-16: a full-Chinese
@@ -196,6 +200,7 @@ def _firing(payload):
             "container": container,
             "labels": lbl,
             "expr": _generator_expr(a.get("generatorURL", "")),
+            "fingerprint": a.get("fingerprint") or json.dumps(sorted(lbl.items())),
         })
     return out
 
@@ -1130,12 +1135,46 @@ def _notify(subject, body):
         log("notify-mcp send failed: %r" % e)
 
 
+def _claim(alerts, now=None):
+    """Return the alerts not taken for enrichment within ENRICH_COOLDOWN, and take them.
+
+    AlertManager re-posts a group that is still firing every repeatInterval (6h), and a
+    flapping alert re-fires with a new startsAt each time. Without this, each re-post
+    mailed a fresh enrichment of the same problem: 34 of 53 emails in the week to
+    2026-12-30 were three Ceph alerts repeating (CephDaemonCrash every 6h while the
+    crash stayed unarchived, CephOSDDownHigh flapping during the worker2 DIMM fault).
+    An alert is taken when its run STARTS, not when an email goes out, so a re-post
+    that lands while the first run is still going (runs take up to ~7 min) is dropped
+    too, and a NOISE or cleared verdict holds for the cooldown instead of re-running the
+    agent every 6h. Skipping loses only supplemental context: AlertManager paged each
+    re-fire independently. In memory only: a pod restart forgets, so at worst one repeat
+    email follows a restart."""
+    if ENRICH_COOLDOWN <= 0:
+        return alerts
+    now = time.time() if now is None else now
+    with _claimed_lock:
+        for fp in [fp for fp, t in _claimed.items() if now - t >= ENRICH_COOLDOWN]:
+            del _claimed[fp]
+        fresh = [a for a in alerts if a["fingerprint"] not in _claimed]
+        for a in fresh:
+            _claimed[a["fingerprint"]] = now
+    return fresh
+
+
 def _handle(payload):
     try:
         alerts = _firing(payload)
         if not alerts:
             log("no firing alerts in group — nothing to enrich")
             return
+        # Only the alerts that reach the prompt are claimed; the rest stay eligible.
+        fresh = _claim(alerts[:MAX_ALERTS])
+        if not fresh:
+            log("[%s] already enriched within %dh — skipped (AlertManager paged "
+                "independently)" % (", ".join(sorted({a["alertname"] for a in alerts}))[:120],
+                                    ENRICH_COOLDOWN // 3600))
+            return
+        alerts = fresh
         names = ", ".join(sorted({a["alertname"] for a in alerts}))[:120]
         log("enriching group: %s (%d firing)" % (names, len(alerts)))
         try:

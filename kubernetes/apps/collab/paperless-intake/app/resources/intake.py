@@ -55,9 +55,12 @@ Safety rails (no-fabrication prime directive):
     Name / DOB label (DOB matched as a whole token), and no patient label may
     name someone else. Preliminary / corrected / amended / partial /
     incomplete / pending reports, a duplicate panel whose values differ
-    from the stored record, and a possible earlier import (a record near the
-    collection date that no panel matched: one this job did not write, or one
-    that already holds any of this document's test names) are needs-manual.
+    from the stored record, and a possible earlier import (a lab-result no
+    panel matched: one this job wrote on the collection date that holds no
+    components, a shared test name or two shared values; one this job wrote
+    within 7 days whose values are mostly this document's; or any other
+    record within 7 days of it) are needs-manual. The collection date must be
+    printed next to a Collected / Collection / Drawn label.
   * Only the expected primary model may answer: a reply served by a fallback
     leg, a connection error, timeout or 5xx stops the run (deferred). A 4xx or
     an unparseable reply rejects just that document.
@@ -877,6 +880,26 @@ def parse_printed_date(s: str | None) -> dt.date | None:
     return None
 
 
+_COLLECT_LABEL = re.compile(r"\b(?:collected|collection|drawn)\b", re.I)
+# What may sit between that label and the date: separators and the words
+# Date / Time / On ("Date Collected: 03/04/2025", "Collection Date: ...").
+_COLLECT_GAP = re.compile(r"(?:[\s:#/-]|date\b|time\b|on\b)*", re.I)
+
+
+def collection_date_labelled(ocr: str, d: dt.date) -> bool:
+    """True when d is printed right after a Collected / Collection / Drawn label
+    on the same line. Any other printed date (received, reported, a previous
+    result) does not count."""
+    renders = date_renderings(d)
+    for line in ocr_lines(ocr):
+        for m in _COLLECT_LABEL.finditer(line):
+            rest = line[_COLLECT_GAP.match(line, m.end()).end():]
+            for r in renders:
+                if rest.startswith(r) and not rest[len(r):len(r) + 1].isalnum():
+                    return True
+    return False
+
+
 def date_renderings(d: dt.date) -> list[str]:
     """The common ways a date is printed, for presence checks (e.g. DOB)."""
     m, dd, y = d.month, d.day, d.year
@@ -1415,6 +1438,9 @@ def verify_lab(extraction: dict, ocr: str, patient_name: str, patient_dob: str,
         fails.append("collection date is not a recognizable date")
     elif d > today or d.year < 1990:
         fails.append("collection date out of range")
+    elif not collection_date_labelled(ocr, d):
+        fails.append("collection date is not printed next to a Collected / Collection / "
+                     "Drawn label")
     if extraction.get("performing_lab") and not in_doc(ocr, extraction["performing_lab"]):
         fails.append("performing lab name not printed in the document")
     total = 0
@@ -1515,10 +1541,13 @@ def panel_labs_result(components: list[dict]) -> str:
 # Our own provenance note on a record this job wrote (see _source_line).
 _OWN_CITE = re.compile(r"Source: Paperless (\d{1,7}) .*\(imported by paperless-intake\)")
 # The same note anchored to a line of its own, as _source_line() writes it.
-_OWN_NOTE = re.compile(r"^Source: Paperless (\d{1,7}) \S+ \(imported by paperless-intake\)[ \t]*$", re.M)
-# Days either side of a collection date in which another record may hold the
-# same draw (a record often carries the report date, not the collection date).
+_OWN_NOTE = re.compile(r"^Source: Paperless (\d{1,7}) \S+ \(imported by paperless-intake\)[ \t\r]*$", re.M)
+# Days either side of a collection date in which a record this job did NOT
+# write may hold the same draw (a hand entry often carries the report date).
+# A hard edge: day 8 is outside. Records this job wrote must match exactly.
 SAME_DRAW_WINDOW_DAYS = 7
+_CANCELLED = ("cancelled", "canceled")
+_COMPARATOR_VALUE = re.compile(r"(<=|>=|<|>)\s*(-?\d+(?:\.\d+)?)")
 # A result the lab has not finalized: a human decides what to import. The
 # status word counts only where a report status is printed: alone at a line
 # start ("PRELIMINARY", "CORRECTED 03/05/2025"), as a right-aligned stamp at a
@@ -1812,17 +1841,36 @@ class MedikeepLabHandler(Handler):
         self.linked.add(str(doc_id))
         return out
 
-    def _near_draw(self, x: dict, cdates: set) -> bool:
-        """True when record x may belong to the same draw: its completed_date is
-        within SAME_DRAW_WINDOW_DAYS of a collection date, or empty, or not a
-        readable date. Medikeep stores it as a plain date (nullable); a record
-        often carries the report date, days after collection."""
-        raw = str(x.get("completed_date") or "").strip()
+    @staticmethod
+    def _plain_date(raw) -> dt.date | None:
+        """completed_date as a date (Medikeep stores a plain, nullable date);
+        None when it is empty or not a readable date."""
         try:
-            d = dt.date.fromisoformat(raw[:10])
+            return dt.date.fromisoformat(str(raw or "").strip()[:10])
         except ValueError:
-            return True
-        return any(abs((d - c).days) <= SAME_DRAW_WINDOW_DAYS for c in cdates)
+            return None
+
+    def _components(self, x: dict) -> list[dict]:
+        return self._list("/lab-test-components/lab-result/%d/components" % x["id"])
+
+    @staticmethod
+    def _value_key(c: dict) -> tuple | None:
+        """A component's numeric result and unit, without its name: the number,
+        or a comparator and number ("<1", "< 1" and ">= 60" alike), plus the
+        casefolded unit. None for a result with no unit and for a word result
+        ("Negative"): those repeat across unrelated reports."""
+        try:
+            unit = norm_ws(str(c.get("unit") or "")).casefold()
+            if not unit:
+                return None
+            if c.get("result_type", "quantitative") == "quantitative":
+                return None if c.get("value") is None else ("=", float(c["value"]), unit)
+            m = _COMPARATOR_VALUE.fullmatch(norm_ws(str(c.get("textual_value") or "")))
+            return (m.group(1), float(m.group(2)), unit) if m else None
+        except (TypeError, ValueError):
+            # A stored value that is not a number ("1,050") is not a value.
+            # Never let it raise: the message would carry the result itself.
+            return None
 
     def _written_by_job(self, x: dict) -> bool:
         """This job's Source note on a line of its own AND a Paperless link on
@@ -1836,36 +1884,77 @@ class MedikeepLabHandler(Handler):
         return bool(cited & linked)
 
     def _same_draw_conflicts(self, steps: list[dict], todo: list[dict]) -> list[str]:
-        """Reasons a record near this collection date may already hold this
-        report, for every lab-result no panel matched as a duplicate.
+        """Reasons a lab-result that no panel matched may already hold this
+        report. Cancelled records are ignored. "Values" below are distinct
+        numeric result + unit pairs (see _value_key).
 
-        * A record holding results that this job did not write (entered by
-          hand, any name) is a conflict whatever its contents.
-        * A record this job wrote, or an ordered placeholder, is a conflict when
-          any of its component test names is also one of this document's. A
-          different report from the same draw has other results and imports.
-        Cancelled records are ignored."""
+        * A record this job wrote, dated the collection date (or with an empty
+          or unreadable date, which is treated as the collection date),
+          conflicts when it holds no components, any of this document's test
+          names, or two or more of its values.
+        * A record this job wrote for another date within SAME_DRAW_WINDOW_DAYS
+          conflicts when most of its values are this document's: the same
+          report under a mis-read date. A repeat draw has other values.
+        * Any other record counts when its date is within the window, or when
+          its date is empty or unreadable and it holds components. An ordered
+          placeholder then conflicts on a shared test name or two shared
+          values; any other record conflicts whatever it holds (a
+          hand-entered import under any name).
+        A failed read here stops the run, like any other Medikeep read."""
         cdates = {dt.date.fromisoformat(s["cdate"]) for s in steps}
         matched = {s["target"] for s in steps if s["action"] == "duplicate"}
-        names = {norm_ws(c.get("test_name") or "").casefold()
-                 for s in todo for c in s["components"]}
+        rows = [c for s in todo for c in s["components"]]
+        names = {norm_ws(c.get("test_name") or "").casefold() for c in rows}
+        values = {k for k in map(self._value_key, rows) if k is not None}
+
+        def overlap(comps: list[dict]) -> tuple[set, set, set]:
+            keys = {k for k in map(self._value_key, comps) if k is not None}
+            return (names & {norm_ws(c.get("test_name") or "").casefold() for c in comps},
+                    keys & values, keys)
+
         out = []
         for x in self.lab_results:
             status = (x.get("status") or "").lower()
-            if x["id"] in matched or status == "cancelled" or not self._near_draw(x, cdates):
+            if x["id"] in matched or status in _CANCELLED:
                 continue
-            if status != "ordered" and not self._written_by_job(x):
+            d = self._plain_date(x.get("completed_date"))
+            if d is not None and not any(abs((d - c).days) <= SAME_DRAW_WINDOW_DAYS
+                                         for c in cdates):
+                continue
+            when = x.get("completed_date") or "empty"
+            job = self._written_by_job(x)
+            if job:
+                comps = self._components(x)
+                shared, same, keys = overlap(comps)
+                if d is not None and d not in cdates:
+                    if keys and len(same) * 2 > len(keys):
+                        out.append("lab-result %s (completed date %s) was written by this job for "
+                                   "another date but %d of its %d values are this document's; "
+                                   "check the collection date" % (x["id"], when, len(same), len(keys)))
+                    continue
+                if not comps:
+                    out.append("lab-result %s (completed date %s) was written by this job but "
+                               "holds no components; check it by hand" % (x["id"], when))
+                elif shared or len(same) >= 2:
+                    out.append("lab-result %s (completed date %s) already holds %d of this "
+                               "document's test names and %d of its values"
+                               % (x["id"], when, len(shared), len(same)))
+                continue
+            comps = None
+            if d is None:
+                comps = self._components(x)
+                if not comps:
+                    continue    # no date and no results: not evidence of this draw
+            if status != "ordered":
                 out.append("lab-result %s (completed date %s) was not written by this job and "
                            "no panel matches it by name or code; check for a hand-entered "
-                           "import of this report" % (x["id"], x.get("completed_date") or "empty"))
+                           "import of this report" % (x["id"], when))
                 continue
-            got = {norm_ws(c.get("test_name") or "").casefold()
-                   for c in self._list("/lab-test-components/lab-result/%d/components" % x["id"])}
-            shared = names & got
-            if shared:
-                out.append("lab-result %s (completed date %s) already holds %d of this "
-                           "document's results under another panel name or code"
-                           % (x["id"], x.get("completed_date") or "empty", len(shared)))
+            shared, same, _ = overlap(self._components(x) if comps is None else comps)
+            if shared or len(same) >= 2:
+                out.append("lab-result %s (completed date %s) is an ordered placeholder that "
+                           "already holds %d of this document's test names and %d of its values"
+                           % (x["id"], when, len(shared), len(same)))
         return out
 
     def _differs(self, s: dict) -> bool:

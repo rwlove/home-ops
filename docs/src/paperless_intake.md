@@ -70,6 +70,11 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   result, never a number from a previous-result column. The prompt only steers the model:
   `verify` below enforces all of it.
 - **No fabrication.** `verify` normalizes whitespace only, never characters.
+  The collection date must be printed right after a `Collected`,
+  `Collection` or `Drawn` label on the same line (`Date Collected: 03/04/2025`,
+  `Collection Date: …`, `Drawn on …`). A received or reported date printed
+  elsewhere, even on the same line, does not count. Every lab report in the
+  current corpus prints `Date Collected: <date>`.
   Every extracted value must sit in its own column of the test's OCR row:
   - The row is the line that names the test. A test name that is the tail of a
     longer printed name (HDL inside NON HDL) does not match.
@@ -189,30 +194,73 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   **needs-manual**.
 - **Possible earlier import.** The panel match keys on the test code or the
   exact panel name, so it misses the same results stored under another name.
-  Before anything is written, and in a dry run too, the handler looks at every
-  lab-result that no panel matched and whose completed date is within 7 days
-  of the collection date, empty, or unreadable. Medikeep stores that field as
-  a plain date and often holds the report date, days after collection. Any of
-  these makes the document **needs-manual**:
-  - A record holding results that this job did not write. "Written by this
-    job" means its `Source: Paperless <id> … (imported by paperless-intake)`
-    note on a line of its own **and** a Paperless link on the record to that
-    same document; a pasted note is not enough. This catches a hand-entered
-    import under a free-form name.
-  - A record this job wrote, or an `ordered` placeholder, that already holds
-    any of this document's test names. This catches a second copy of a report
-    this job imported (a portal download next to the emailed copy, or a
-    re-issue in another layout), also when both copies arrive in one run:
-    the read-back after each write reloads the record list.
+  Before anything is written, and in a dry run too, the handler checks every
+  lab-result that no panel matched as a duplicate. Cancelled records
+  (`cancelled` or `canceled`) are ignored. Medikeep stores the completed date
+  as a plain, nullable date, and a hand entry often holds the report date,
+  days after collection.
+  - **A record this job wrote, dated the collection date.** An empty or
+    unreadable date is treated as the collection date, since the job always
+    writes one. Such a record makes the document **needs-manual** when it:
+    - holds no components;
+    - holds any of this document's test names; or
+    - holds two or more of this document's *values*, which catches the same
+      results under other test names.
 
-  A different report from the same draw holds other results, so it still
-  imports. Cancelled records are ignored. Blocking too much only costs a
-  manual review.
+    This catches a second copy of a report this job imported, such as a
+    portal download next to the emailed copy, or a re-issue in another layout.
+    It also works when both copies arrive in one run, because the read-back
+    after each write reloads the record list. A different report from the
+    same draw holds other results, so it still imports.
+  - **A record this job wrote for another date within 7 days.** It makes the
+    document **needs-manual** when most of its distinct values (more than half)
+    are this document's. That is the same report imported under a mis-read
+    date. A repeat draw has other values, so it still imports.
+  - **Any other record** counts when its completed date is within 7 days of
+    the collection date. It also counts when that date is empty or unreadable
+    and the record holds components. The 7 days are a hard edge: a hand entry
+    dated 8 days from the collection date does not block.
+    - An `ordered` placeholder then conflicts on a shared test name or two
+      shared values, as above.
+    - Any other record (`completed`, `in-progress`, …) makes the document
+      **needs-manual** whatever it holds, results or not. This catches a
+      hand-entered import under any name.
+
+  A *value* is a distinct numeric result plus its unit: the number, or a
+  comparator and number (`<1`, `< 1` and `>= 60` alike), with the unit
+  compared case-insensitively. A result with no unit and a word result
+  (`Negative`, `Yellow`) are not values, because they repeat across unrelated
+  reports, and a value printed twice counts once. A stored result that is not
+  a number is not a value; it never raises an error.
+
+  Two accepted trade-offs follow from this:
+  - **Word or unit-less results are never value-matched.** A second copy of a
+    report holding only such results, under another panel name and on the
+    collection date, is caught only by a shared test name.
+  - **"More than half" counts the job record's distinct values.** A small
+    panel whose few values recur (small whole numbers with a common unit such
+    as `%`) can make a genuine repeat draw within 7 days needs-manual.
+
+  The first can let such a copy be written twice: a duplicate record holding
+  the same verified values, never a wrong one. The second costs a manual
+  review.
+
+  "Written by this job" means its
+  `Source: Paperless <id> … (imported by paperless-intake)` note on a line of
+  its own (trailing spaces or a CR allowed) **and** a Paperless link on the
+  record to that same document; a pasted note is not enough. Blocking too much
+  only costs a manual review. A failed Medikeep read during this check (the
+  components or files GET) stops the run with exit 1 and no report, like any
+  other backend read failure, so `CronJobLastRunFailed` fires.
 
   The outcome is cached like any needs-manual. To clear it, import the
   document by hand if it is not already recorded, then link it to the record
-  that holds its results (`link-paperless`); the next run reports it as
-  already-imported.
+  that holds its results (`link-paperless`). The next run reports it as
+  already-imported. If the conflicting record was wrong and has been removed
+  instead, the cached outcome stays until the OCR, `intake.py` or the
+  configuration changes. Delete `/state/state.json` (see
+  [Result cache](#result-cache)) to re-evaluate every document on the next
+  run.
 - **Partial writes are surfaced.** A failed write names the lab-results
   written so far and the one in flight. A record that carries this job's
   `Source: Paperless <id>` note but has no Paperless link is reported as

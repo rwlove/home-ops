@@ -1616,6 +1616,154 @@ class WriteTest(NoNetworkCase):
         self.assertIsNone(h.partial_write(dict(LAB_DOC, id=2)))
         self.assertTrue(h.already_imported(dict(LAB_DOC, id=3)))
 
+    # -- an earlier import of the same draw under another panel name ----------
+    CONFLICT = ("needs-manual", "possible earlier import of this report")
+    OWN_NOTE = ("Source: Paperless 2 https://paperless.invalid/documents/2/details "
+                "(imported by paperless-intake)")
+    ALT_NAME = "Metabolic Results"
+
+    def near(self, record_id: int, **kw) -> dict:
+        return dict({"id": record_id, "completed_date": "2025-03-04", "status": "completed",
+                     "test_code": None, "test_name": "Example draw, all results",
+                     "notes": "entered by hand"}, **kw)
+
+    @staticmethod
+    def same_components() -> list[dict]:
+        return [intake.build_component(r, i + 1)
+                for i, r in enumerate(LAB_EXTRACTION["panels"][0]["results"])]
+
+    def job_record(self, h: FakeMedikeep, record_id: int, comps: list[dict], **kw) -> None:
+        """A record this job wrote from doc 2: its Source note plus the link."""
+        h.lab_results.append(self.near(record_id, **dict(
+            {"test_name": "Other Panel", "test_code": "999999", "notes": self.OWN_NOTE}, **kw)))
+        h.store_comps[record_id] = comps
+        h.store_files[record_id] = [{"paperless_document_id": "2"}]
+
+    def renamed(self) -> tuple[str, dict]:
+        """The same report printed under another panel name, with no code."""
+        ocr = LAB_OCR.replace("Comprehensive Panel    Test Code 123456", self.ALT_NAME)
+        ex = copy.deepcopy(LAB_EXTRACTION)
+        ex["panels"][0].update(panel_name=self.ALT_NAME, test_code=None)
+        return ocr, ex
+
+    def run_one(self, h: FakeMedikeep, ocr: str = LAB_OCR, ex: dict = LAB_EXTRACTION,
+                dry_run: bool = False):
+        h.paperless = FakePaperless({1: ocr})
+        sc = intake.Scanner(make_cfg(dry_run=dry_run), h.paperless, FakeLLM(ex), [h])
+        return sc.run([LAB_DOC])
+
+    def assert_conflict(self, h: FakeMedikeep, outs) -> None:
+        self.assertEqual((outs[0].status, outs[0].reason), self.CONFLICT)
+        self.assertEqual(h.store_results, [])
+        self.assertNotIn("POST", {m for m, _ in h.calls})
+
+    def test_hand_record_near_the_draw_needs_manual(self):
+        # Entered by hand under a free-form name with no code, so no panel
+        # matches it. Same date, the report date days later, an empty or
+        # unreadable date, and a timestamp with an offset all count as near.
+        for date in ("2025-03-04", "2025-03-04T00:00:00", "2025-03-06", "2025-02-25",
+                     None, "", "2025-03-03T23:00:00-05:00", "not a date"):
+            for dry_run in (False, True):
+                with self.subTest(date=date, dry_run=dry_run):
+                    h = FakeMedikeep()
+                    h.lab_results = [self.near(9, completed_date=date)]
+                    outs, fault = self.run_one(h, dry_run=dry_run)
+                    self.assertFalse(fault)
+                    self.assert_conflict(h, outs)
+                    self.assertIn("lab-result 9", outs[0].detail[-1])
+
+    def test_hand_record_outside_the_window_or_cancelled_does_not_block(self):
+        for rec in (self.near(9, completed_date="2025-03-12"),
+                    self.near(9, completed_date="2025-02-24"),
+                    self.near(9, status="cancelled")):
+            with self.subTest(rec=rec):
+                h = FakeMedikeep()
+                h.lab_results = [rec]
+                outs, _ = self.run_one(h)
+                self.assertEqual(outs[0].status, "imported")
+
+    def test_job_record_with_the_same_results_under_another_name_needs_manual(self):
+        # This job imported the report from one copy; another copy prints the
+        # panel under another name with no code (portal copy, re-issue).
+        for date in ("2025-03-04", "2025-03-06", None):
+            with self.subTest(date=date):
+                h = FakeMedikeep()
+                self.job_record(h, 9, self.same_components(), completed_date=date)
+                ocr, ex = self.renamed()
+                outs, _ = self.run_one(h, ocr, ex)
+                self.assert_conflict(h, outs)
+                self.assertIn("already holds 3", outs[0].detail[-1])
+
+    def test_own_note_without_its_link_or_not_on_its_own_line_is_a_hand_record(self):
+        # Disjoint results, so only the "written by this job" proof differs.
+        other = [dict(c, test_name="Widget Index") for c in self.same_components()[:1]]
+        for notes, files in ((self.OWN_NOTE, []),
+                             ("copied: " + self.OWN_NOTE, [{"paperless_document_id": "2"}]),
+                             (self.OWN_NOTE, [{"paperless_document_id": "3"}])):
+            with self.subTest(notes=notes, files=files):
+                h = FakeMedikeep()
+                self.job_record(h, 9, other, notes=notes)
+                h.store_files[9] = files
+                outs, _ = self.run_one(h)
+                self.assert_conflict(h, outs)
+
+    def test_different_report_from_the_same_draw_still_imports(self):
+        # This job's own record from another report of the same draw holds
+        # other results, so this one is not a copy of it.
+        h = FakeMedikeep()
+        self.job_record(h, 9, [dict(c, test_name="Widget Index") for c in self.same_components()])
+        outs, fault = self.run_one(h)
+        self.assertFalse(fault)
+        self.assertEqual(outs[0].status, "imported")
+        self.assertEqual(len(h.store_results), 1)
+
+    def test_ordered_placeholder_without_results_does_not_block(self):
+        h = FakeMedikeep()
+        h.lab_results = [self.near(9, status="ordered", completed_date=None, test_code="999999")]
+        outs, _ = self.run_one(h)
+        self.assertEqual(outs[0].status, "imported")
+
+    def test_matched_duplicate_beside_a_hand_record_stays_duplicate(self):
+        # Every panel is already present: nothing would be written, so an
+        # unrelated record near the draw does not turn it into needs-manual.
+        h = self.with_existing(self.stored_components())
+        h.lab_results.append(self.near(9))
+        outs, _ = self.run_live(h)
+        self.assertEqual(outs[0].status, "duplicate")
+        self.assertEqual({m for m, _ in h.calls}, {"GET"})
+
+    def test_renamed_second_copy_in_the_same_run_needs_manual(self):
+        # One run, two unlinked copies of one report; the second prints the
+        # panel under another name. _read_back() reloads what the first wrote.
+        ocr2, ex2 = self.renamed()
+
+        class Replies(FakeLLM):
+            def chat_json(self, system, user):
+                self.calls += 1
+                return copy.deepcopy((LAB_EXTRACTION, ex2)[self.calls - 1])
+        h = FakeMedikeep()
+        h.paperless = FakePaperless({1: LAB_OCR, 2: ocr2})
+        sc = intake.Scanner(make_cfg(dry_run=False), h.paperless, Replies(), [h])
+        outs, fault = sc.run([LAB_DOC, dict(LAB_DOC, id=2)])
+        self.assertFalse(fault)
+        self.assertEqual([(o.status, o.reason) for o in outs][1], self.CONFLICT)
+        self.assertEqual(outs[0].status, "imported")
+        self.assertEqual(sum(1 for m, p in h.calls if m == "POST" and p == "/lab-results/"), 1)
+
+    def test_second_copy_of_a_report_in_the_same_run_is_not_rewritten(self):
+        # Two unlinked documents carrying the same report, processed in one
+        # run: the second must match what the first just wrote. _read_back()
+        # reloads lab_results after every write; this pins that behaviour.
+        h = FakeMedikeep()
+        h.paperless = FakePaperless({1: LAB_OCR, 2: LAB_OCR})
+        sc = intake.Scanner(make_cfg(dry_run=False), h.paperless,
+                            FakeLLM(LAB_EXTRACTION), [h])
+        outs, fault = sc.run([LAB_DOC, dict(LAB_DOC, id=2)])
+        self.assertFalse(fault)
+        self.assertEqual([o.status for o in outs], ["imported", "duplicate"])
+        self.assertEqual(len(h.store_results), 1)
+        self.assertEqual(sum(1 for m, p in h.calls if m == "POST" and p == "/lab-results/"), 1)
+
     def test_ordered_placeholder_blocks_by_default(self):
         h = FakeMedikeep()
         h.lab_results = [{"id": 8, "status": "ordered", "test_code": "123456"}]

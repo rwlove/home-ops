@@ -70,6 +70,11 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   result, never a number from a previous-result column. The prompt only steers the model:
   `verify` below enforces all of it.
 - **No fabrication.** `verify` normalizes whitespace only, never characters.
+  The collection date must be printed right after a `Collected`,
+  `Collection` or `Drawn` label on the same line (`Date Collected: 03/04/2025`,
+  `Collection Date: …`, `Drawn on …`). A received or reported date printed
+  elsewhere, even on the same line, does not count. Every lab report in the
+  current corpus prints `Date Collected: <date>`.
   Every extracted value must sit in its own column of the test's OCR row:
   - The row is the line that names the test. A test name that is the tail of a
     longer printed name (HDL inside NON HDL) does not match.
@@ -194,29 +199,38 @@ and writes nothing. It shipped suspended and was unsuspended on 2026-12-12 for a
   (`cancelled` or `canceled`) are ignored. Medikeep stores the completed date
   as a plain, nullable date, and a hand entry often holds the report date,
   days after collection.
-  - **A record this job wrote** counts only when its completed date is the
-    collection date. An empty or unreadable date fails closed, because the
-    job always writes one. It makes the document **needs-manual** when it:
+  - **A record this job wrote, dated the collection date.** An empty or
+    unreadable date is treated as the collection date, since the job always
+    writes one. Such a record makes the document **needs-manual** when it:
     - holds no components;
     - holds any of this document's test names; or
-    - holds two or more of this document's result + unit pairs, which catches
-      the same results under other test names.
+    - holds two or more of this document's *values*, which catches the same
+      results under other test names.
 
     This catches a second copy of a report this job imported, such as a
     portal download next to the emailed copy, or a re-issue in another layout.
     It also works when both copies arrive in one run, because the read-back
     after each write reloads the record list. A different report from the
-    same draw holds other results, so it still imports. A repeat draw on
-    another date does not conflict either.
+    same draw holds other results, so it still imports.
+  - **A record this job wrote for another date within 7 days.** It makes the
+    document **needs-manual** when most of its distinct values (more than half)
+    are this document's. That is the same report imported under a mis-read
+    date. A repeat draw has other values, so it still imports.
   - **Any other record** counts when its completed date is within 7 days of
     the collection date. It also counts when that date is empty or unreadable
     and the record holds components. The 7 days are a hard edge: a hand entry
     dated 8 days from the collection date does not block.
-    - An `ordered` placeholder then conflicts on shared test names or result +
-      unit pairs, as above.
+    - An `ordered` placeholder then conflicts on a shared test name or two
+      shared values, as above.
     - Any other record (`completed`, `in-progress`, …) makes the document
       **needs-manual** whatever it holds, results or not. This catches a
       hand-entered import under any name.
+
+  A *value* is a distinct numeric result plus its unit: the number, or a
+  comparator and number (`<1`, `< 1` and `>= 60` alike), with the unit
+  compared case-insensitively. A result with no unit and a word result
+  (`Negative`, `Yellow`) are not values, because they repeat across unrelated
+  reports, and a value printed twice counts once.
 
   "Written by this job" means its
   `Source: Paperless <id> … (imported by paperless-intake)` note on a line of

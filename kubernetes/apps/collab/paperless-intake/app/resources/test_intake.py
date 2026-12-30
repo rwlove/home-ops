@@ -220,6 +220,29 @@ class VerifyGateTest(unittest.TestCase):
         ex["collection_date"] = "03/04/2027"
         self.assertIn("collection date out of range", self.verify(ex, future))
 
+    def test_collection_date_must_sit_next_to_its_label(self):
+        # Another printed date (received, reported) is not the collection date.
+        msg = "collection date is not printed next to a Collected / Collection / Drawn label"
+        three = LAB_OCR.replace("Collected: 03/04/2025 08:15", "Date Collected: 03/04/2025 "
+                                "Date Received: 03/05/2025 Date Reported: 03/06/2025")
+        received = LAB_OCR + "Received: 03/05/2025\n"
+        for label, ocr, date, ok in (
+                ("three-date line, received", three, "03/05/2025", False),
+                ("three-date line, reported", three, "03/06/2025", False),
+                ("separate received line", received, "03/05/2025", False),
+                ("three-date line, collected", three, "03/04/2025", True),
+                ("collection date label",
+                 LAB_OCR.replace("Collected: ", "Collection Date: "), "03/04/2025", True),
+                ("drawn on", LAB_OCR.replace("Collected: ", "Drawn on "), "03/04/2025", True)):
+            with self.subTest(label=label):
+                ex = copy.deepcopy(LAB_EXTRACTION)
+                ex["collection_date"] = date
+                fails = self.verify(ex, ocr)
+                if ok:
+                    self.assertNotIn(msg, fails)
+                else:
+                    self.assertIn(msg, fails)
+
     def test_panel_name_and_lab_must_be_printed(self):
         ex = copy.deepcopy(LAB_EXTRACTION)
         ex["panels"][0]["panel_name"] = "Metabolic Panel"
@@ -1747,12 +1770,12 @@ class WriteTest(NoNetworkCase):
                         self.assertEqual(outs[0].status, "imported")
 
     def test_job_record_for_another_collection_date_does_not_block(self):
-        # A repeat draw days apart: this job's record is for another date, even
-        # with the same tests. A hand record on that date still blocks.
+        # A repeat draw days apart: this job's record is for another date and
+        # holds other values. A hand record on that date still blocks.
         for date in ("2025-03-01", "2025-03-06"):
             with self.subTest(date=date, writer="job"):
                 h = FakeMedikeep()
-                self.job_record(h, 9, self.same_components(), completed_date=date)
+                self.job_record(h, 9, self.other_components(), completed_date=date)
                 outs, _ = self.run_one(h, *self.renamed())
                 self.assertEqual(outs[0].status, "imported")
             with self.subTest(date=date, writer="hand"):
@@ -1780,7 +1803,7 @@ class WriteTest(NoNetworkCase):
                 outs, _ = self.run_one(h, *self.renamed())
                 if want == "conflict":
                     self.assert_conflict(h, outs)
-                    self.assertIn("result+unit pairs", outs[0].detail[-1])
+                    self.assertIn("2 of its values", outs[0].detail[-1])
                 else:
                     self.assertEqual(outs[0].status, "imported")
 
@@ -1802,6 +1825,70 @@ class WriteTest(NoNetworkCase):
         h.lab_results = [self.near(9, status="canceled")]
         outs, _ = self.run_one(h)
         self.assertEqual(outs[0].status, "imported")
+
+    # -- round 3 ---------------------------------------------------------------
+    @staticmethod
+    def result(name: str, value: str, units: str | None = None) -> dict:
+        return {"test_name": name, "value": value, "units": units, "ref_range": None,
+                "flag": None, "category": "chemistry"}
+
+    def conflicts_for(self, h: FakeMedikeep, results: list[dict]) -> list[str]:
+        """The earlier-import check alone, for a document holding these rows."""
+        ex = copy.deepcopy(LAB_EXTRACTION)
+        ex["panels"][0].update(panel_name="Renamed Panel", test_code=None, results=results)
+        steps = h.plan(LAB_DOC, ex)
+        return h._same_draw_conflicts(steps, [s for s in steps if s["action"] != "duplicate"])
+
+    def job_record_of(self, h: FakeMedikeep, results: list[dict], **kw) -> None:
+        self.job_record(h, 9, [intake.build_component(r, i + 1) for i, r in enumerate(results)],
+                        **kw)
+
+    def test_job_record_for_another_date_with_mostly_the_same_values_needs_manual(self):
+        # The same report imported under a mis-read date: a repeat draw would
+        # have other values. Half the values or fewer is not "most".
+        for date in ("2025-03-03", "2025-03-06"):
+            with self.subTest(date=date):
+                h = FakeMedikeep()
+                self.job_record(h, 9, self.same_components(), completed_date=date)
+                outs, _ = self.run_one(h, *self.renamed())
+                self.assert_conflict(h, outs)
+                self.assertIn("check the collection date", outs[0].detail[-1])
+        h = FakeMedikeep()
+        same, other = self.same_components(), self.other_components()
+        self.job_record(h, 9, [same[0], other[1]], completed_date="2025-03-03")
+        outs, _ = self.run_one(h, *self.renamed())
+        self.assertEqual(outs[0].status, "imported")
+
+    def test_values_are_distinct_numeric_pairs_with_a_unit(self):
+        # Word results and a repeated value are not evidence of the same report.
+        r = self.result
+        for label, stored, doc in (
+                ("word results", [r("Urine Protein", "Negative"), r("Urine Glucose", "Negative"),
+                                  r("Ketones", "Negative")],
+                 [r("Surface Antigen", "Negative"), r("Titer", "12", "IU/L")]),
+                ("one value twice", [r("Neutrophils %", "60", "%"), r("Basophils %", "1", "%"),
+                                     r("Eosinophils %", "1", "%")],
+                 [r("Reticulocytes %", "1", "%"), r("Widget Mass", "9", "g")]),
+                ("no unit", [r("Ratio A", "2.5"), r("Ratio B", "1.1")],
+                 [r("Ratio C", "2.5"), r("Ratio D", "1.1")])):
+            with self.subTest(label=label):
+                h = FakeMedikeep()
+                self.job_record_of(h, stored)
+                self.assertEqual(self.conflicts_for(h, doc), [])
+
+    def test_value_pairs_casefold_units_and_comparator_spacing(self):
+        r = self.result
+        for label, stored, doc in (
+                ("unit case", [r("GLU", "105", "mg/dl"), r("NA", "140", "mmol/l")],
+                 [r("Glucose", "105", "mg/dL"), r("Sodium", "140", "mmol/L")]),
+                ("comparator spacing", [r("A1", "< 1", "mg/L"), r("A2", ">= 0.5", "mg/L")],
+                 [r("B1", "<1", "mg/L"), r("B2", ">=0.5", "mg/L")])):
+            with self.subTest(label=label):
+                h = FakeMedikeep()
+                self.job_record_of(h, stored)
+                found = self.conflicts_for(h, doc)
+                self.assertEqual(len(found), 1)
+                self.assertIn("2 of its values", found[0])
 
     def test_matched_duplicate_beside_a_hand_record_stays_duplicate(self):
         # Every panel is already present: nothing would be written, so an

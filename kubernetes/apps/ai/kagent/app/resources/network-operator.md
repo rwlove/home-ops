@@ -113,7 +113,8 @@ limit 3): `{app="cilium-agent"} |= "flow_count" |= "ICMPv4" |=
 so filter only on unquoted text like these three; a filter containing a
 quoted key such as `"namespace":"ai"` never matches. Read the IP after
 `source` in each line, map it to a Service by `spec.clusterIP`
-(`k8s_get_resources`), then read only that Service's EndpointSlices.
+(`k8s_get_resources`, kind Service only; never Secrets), then read only
+that Service's EndpointSlices.
 
 ## A status condition's truth is its `.status` field — never its `.message` text
 Kubernetes/CRD status conditions (Cilium's BGP CRs are the ones you read most)

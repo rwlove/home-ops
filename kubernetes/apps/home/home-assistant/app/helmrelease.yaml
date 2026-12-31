@@ -508,12 +508,18 @@ spec:
                   - port: "61208"
                     protocol: TCP
           # LG webOS TVs on the management subnet expose the WebSocket API
-          # on TCP 3000. lg-familyroom (.5.44) + lg-bedroom (.5.26).
+          # on TCP 3000 (ws) and TCP 3001 (wss). lg-familyroom (.5.44) +
+          # lg-bedroom (.5.26). HA's aiowebostv tries wss:3001 and ws:3000 on
+          # every connect, falling back from one to the other (newer webOS
+          # firmware enforces wss), so both ports must be open. With 3000
+          # alone, every reconnect to an offline TV was a policy drop.
           - toCIDR:
               - 192.168.5.0/24
             toPorts:
               - ports:
                   - port: "3000"
+                    protocol: TCP
+                  - port: "3001"
                     protocol: TCP
           # In-cluster Ollama (ai/ollama-0:11434). HA's `ollama` custom
           # integration / template REST sensor calls the API for LLM-driven

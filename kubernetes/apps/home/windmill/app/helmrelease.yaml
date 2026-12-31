@@ -135,6 +135,15 @@ spec:
               value: windmill@${SECRET_DOMAIN}
             - name: NOTIFY_EMAIL_TO
               value: admin@${SECRET_DOMAIN}
+            # Upstream's air-gapped switch: skip loading the hub-search
+            # embedding model, which the app server fetches from
+            # huggingface.co every hour. Egress there is denied by
+            # windmill-allow, so each attempt only failed and showed up as
+            # policy drops. Search falls back to the no-index path. Only the
+            # app server reads this; workers ignore it (it rides the shared
+            # anchor because the chart takes app env only via app.extraEnv).
+            - name: DISABLE_EMBEDDING
+              value: "true"
             - name: PAPERLESS_TOKEN
               valueFrom:
                 secretKeyRef:

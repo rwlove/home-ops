@@ -109,11 +109,12 @@ def _volume_names():
             if i.get("metadata", {}).get("name")]
 
 
-def _last_backup_at(name):
+def _last_backup_at(name, vol=None):
     """status.lastBackupAt if set; else the newest Completed Backup CR's
     backupCreatedAt for this volume (belt-and-suspenders -- matches the
     storage-triage PROMPT's own instruction to check either source)."""
-    vol = _get(_API + "/volumes/%s" % urllib.parse.quote(name))
+    if vol is None:
+        vol = _get(_API + "/volumes/%s" % urllib.parse.quote(name))
     at = vol.get("status", {}).get("lastBackupAt")
     labels = vol.get("metadata", {}).get("labels", {}) or {}
     if not at:
@@ -127,16 +128,41 @@ def _last_backup_at(name):
     return at, labels
 
 
+def first_backup_not_yet_due(vol, threshold, now):
+    """True when a volume with NO backup yet is younger than its backup limit:
+    its first scheduled backup simply hasn't come round. A volume created
+    yesterday on a weekly schedule is not a durability gap (2026-12-31: two
+    1-2 day old volumes mailed as "no backups, data lost"). Fail-safe: a
+    missing/unparseable creationTimestamp or no threshold -> False."""
+    created = (vol.get("metadata") or {}).get("creationTimestamp")
+    if not created or threshold is None:
+        return False
+    try:
+        age = (now - _parse_rfc3339(created)).total_seconds() / 86400.0
+    except ValueError:
+        return False
+    return 0 <= age <= threshold
+
+
 def is_confirmed_protected(name, group_intervals, log=None):
     """True only when the volume's OWN recurring-job-group label(s) match a
     known backup-task RecurringJob AND its most recent backup is within 1.5x
     that job's cadence. Any failure or ambiguity -> False (not confirmed --
     the chunk naming this volume is left untouched, never suppressed)."""
     try:
-        at, labels = _last_backup_at(name)
+        vol = _get(_API + "/volumes/%s" % urllib.parse.quote(name))
+        at, labels = _last_backup_at(name, vol)
         groups = [k.rsplit("/", 1)[1] for k, v in labels.items()
                   if k.startswith("recurring-job-group.longhorn.io/") and v == "enabled"]
         intervals = [group_intervals[g] for g in groups if g in group_intervals]
+        if not at and intervals and first_backup_not_yet_due(
+                vol, 1.5 * min(intervals), datetime.datetime.now(datetime.timezone.utc)):
+            if log:
+                log("longhorn-verify: %s has no backup yet but is younger than "
+                    "its %.1fd limit (created %s) -> CONFIRMED (first backup "
+                    "not yet due)" % (name, 1.5 * min(intervals),
+                                      vol["metadata"]["creationTimestamp"]))
+            return True
         if not at or not intervals:
             if log:
                 log("longhorn-verify: %s not confirmed (lastBackupAt=%r, "
@@ -160,12 +186,35 @@ def is_confirmed_protected(name, group_intervals, log=None):
 
 _CHUNK_START = re.compile(r"^[ \t]*(?:[-*]\s|\d+[.)]\s|##?\s)")
 
+# A chunk that opens with one of these labels is the tail of the finding
+# before it, not a finding of its own: the model often writes "- finding" then
+# "- **Propose:** fix" as two bullets. Split apart, the recheck judged them
+# separately and mailed a proposal whose finding had been dropped (2026-12-31
+# storage triage).
+_CONTINUATION = re.compile(
+    r"(?i)^[ \t]*(?:[-*][ \t]+|\d+[.)][ \t]+)?[*_`]*[ \t]*"
+    r"(?:propos(?:e|ed|al)(?:[ \t]+(?:fix|next[ \t]+step|action))?|next[ \t]+step"
+    r"|fix|precondition|(?:likely[ \t]+)?cause|note|action|recommendation)"
+    r"[ \t]*(?:[*_`]*:|:[*_`]*)")
+
 
 def _split_chunks(body):
     """Split into finding-sized chunks: blank-line paragraphs, further split
-    on any line that opens a new bullet/numbered/heading item. Same line-
-    anchored-regex discipline as strip_roster()/is_empty_finding() -- no
-    markdown parser."""
+    on any line that opens a new bullet/numbered/heading item. A chunk that
+    opens with a follow-on label (_CONTINUATION: "Propose:", "Next step:",
+    "Precondition:", ...) is joined to the chunk before it, so a finding and
+    its proposal stay one item. Same line-anchored-regex discipline as
+    strip_roster()/is_empty_finding() -- no markdown parser."""
+    chunks = []
+    for chunk in _raw_chunks(body):
+        if chunks and _CONTINUATION.match(chunk):
+            chunks[-1] += "\n" + chunk
+        else:
+            chunks.append(chunk)
+    return chunks
+
+
+def _raw_chunks(body):
     chunks, cur = [], []
     for line in body.split("\n"):
         if not line.strip():

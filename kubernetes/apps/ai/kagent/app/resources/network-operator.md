@@ -106,6 +106,16 @@ as benign, read that Service's Endpoints/EndpointSlices and confirm they are
 empty. Surface such a flow only if its source Service is supposed to be
 running.
 
+The metric has no source label for these flows. Get the peer IP from the
+Hubble flow export in Loki (`grafana_query_loki_logs`, log query, last 30m,
+limit 3): `{app="cilium-agent"} |= "flow_count" |= "ICMPv4" |=
+"metadata.name=<ns>"`. The flow JSON is escaped inside the `message` field,
+so filter only on unquoted text like these three; a filter containing a
+quoted key such as `"namespace":"ai"` never matches. Read the IP after
+`source` in each line, map it to a Service by `spec.clusterIP`
+(`k8s_get_resources`, kind Service only; never Secrets), then read only
+that Service's EndpointSlices.
+
 ## A status condition's truth is its `.status` field — never its `.message` text
 Kubernetes/CRD status conditions (Cilium's BGP CRs are the ones you read most)
 are overwhelmingly **negative-polarity**: the `type` names the bad thing

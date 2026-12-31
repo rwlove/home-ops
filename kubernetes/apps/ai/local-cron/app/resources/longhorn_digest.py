@@ -31,7 +31,9 @@ def _groups(labels):
 
 def classify(vol, group_intervals, now, last_backup_fallback=None):
     """-> (verdict, age_days|None, threshold_days|None). Verdicts: CURRENT,
-    STALE, NO-BACKUP, NO-SCHEDULE (no backup-task job covers its groups)."""
+    STALE, NO-BACKUP, NOT-YET-DUE (no backup yet, but the volume is younger
+    than its limit, so its first scheduled backup hasn't come round),
+    NO-SCHEDULE (no backup-task job covers its groups)."""
     at = (vol.get("status") or {}).get("lastBackupAt")
     if not at and last_backup_fallback:
         try:
@@ -42,6 +44,8 @@ def classify(vol, group_intervals, now, last_backup_fallback=None):
                  if g in group_intervals]
     threshold = 1.5 * min(intervals) if intervals else None
     if not at:
+        if lv.first_backup_not_yet_due(vol, threshold, now):
+            return "NOT-YET-DUE", None, threshold
         return "NO-BACKUP", None, threshold
     try:
         age = (now - lv._parse_rfc3339(at)).total_seconds() / 86400.0
@@ -54,12 +58,15 @@ def classify(vol, group_intervals, now, last_backup_fallback=None):
 
 def build_digest(volumes, group_intervals, now, last_backup_fallback=None):
     """Pure: Volume CR items -> the digest text."""
-    current, rows = [], []
+    current, pending, rows = [], [], []
     for v in sorted(volumes, key=lambda x: x["metadata"]["name"]):
         name = v["metadata"]["name"]
         verdict, age, thr = classify(v, group_intervals, now, last_backup_fallback)
         if verdict == "CURRENT":
             current.append("%s(%.1fd)" % (name, age))
+            continue
+        if verdict == "NOT-YET-DUE":
+            pending.append(name)
             continue
         st = v.get("status") or {}
         k8s = st.get("kubernetesStatus") or {}
@@ -74,13 +81,19 @@ def build_digest(volumes, group_intervals, now, last_backup_fallback=None):
                         ",".join(_groups(v["metadata"].get("labels"))) or "none"))
     out = ["LONGHORN BACKUP RECENCY (computed for you from Volume + RecurringJob "
            "CRs; limit = 1.5x the fastest backup-job cadence covering the "
-           "volume). %d volumes: %d CURRENT, %d need attention. Do NOT list "
-           "Backup CRs or Volumes yourself for recency -- this table is the "
-           "ground truth." % (len(volumes), len(current), len(rows))]
+           "volume). %d volumes: %d CURRENT, %d NOT-YET-DUE, %d need attention. "
+           "Do NOT list Backup CRs or Volumes yourself for recency -- this table "
+           "is the ground truth." % (len(volumes), len(current), len(pending),
+                                     len(rows))]
     out += rows if rows else ["No volume has a stale or missing backup."]
     if current:
         out.append("CURRENT (not findings, even if detached or PV-absent): "
                    + ", ".join(current))
+    if pending:
+        out.append("NOT-YET-DUE (new volumes, younger than their backup limit; "
+                   "the first scheduled backup has not run yet -- not findings, "
+                   "and a new volume is not evidence of lost data): "
+                   + ", ".join(pending))
     return "\n".join(out)
 
 

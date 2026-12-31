@@ -128,6 +128,22 @@ class MailShape(unittest.TestCase):
                                                + "\n" + PROBLEM_ITEM)[0:2],
                          recheck.problem_items("PROBLEM:\n" + PROBLEM_ITEM)[0:2])
 
+    def test_problem_items_keep_proposal_with_its_finding(self):
+        # 2026-12-31 storage mail: each finding and its "Propose:" were separate
+        # bullets, rechecked separately; the finding came back inconclusive and
+        # only its orphaned proposal was mailed.
+        items = recheck.problem_items(
+            "PROBLEM:\n- `demo/vol-a` -- no backups.\n"
+            "- **Propose:** trigger a backup of vol-a.\n"
+            "- `demo/vol-b` -- no backups.\n"
+            "- **Propose:** trigger a backup, then verify.")
+        self.assertEqual(len(items), 2)
+        self.assertIn("vol-a", items[0]["desc"])
+        self.assertIn("Propose:** trigger a backup of vol-a", items[0]["desc"])
+        self.assertEqual(recheck.as_bullet(items[1]["text"]),
+                         "- `demo/vol-b` -- no backups.\n"
+                         "  - **Propose:** trigger a backup, then verify.")
+
     def test_problem_items_repeated_tag(self):
         # The model tagged every finding; none of the tags reaches the mail.
         items = recheck.problem_items(

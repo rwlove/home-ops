@@ -234,7 +234,12 @@ persona):
   cycles monthly. House overrides (GitOps YAML, no config-API writes, no
   unverified "removed in" claims) are in the prompt. No `HA_VERIFY`: that
   checks device-health claims, not config findings.
-- `storage-triage` / `storage-doer`
+- `storage-triage` / `storage-doer`. The runner hands the agent a Longhorn
+  backup-recency table (`resources/longhorn_digest.py`) and drops findings
+  about volumes it confirms are protected (`resources/longhorn_verify.py`).
+  A volume with no backup yet that is younger than its limit (1.5x its
+  backup cadence) is `NOT-YET-DUE`, not a finding: its first scheduled
+  backup hasn't run.
 
 **Outgoing scrub.** `triage_run.notify_email` (the one send path for all six
 triage watchers) passes subject and body through `resources/scrub.py` after the
@@ -322,7 +327,11 @@ Prometheus sees, so the model is not asked.
 Every `PROBLEM:` finding is re-checked too, not only `RECHECK:` items
 (2026-12-11: every mailed item must have been confirmed). The gated `PROBLEM:`
 body is split into one item per finding, and those go through the same wait,
-verdicts and recurrence. A cleared one is not mailed. **Fail closed
+verdicts and recurrence. A bullet or paragraph that opens with a follow-on label
+(`Propose:`, `Next step:`, `Precondition:`, `Cause:`, `Note:`, ...) stays with
+the finding before it (`longhorn_verify._split_chunks`, shared by every verify
+module). Split apart, a finding could clear or go inconclusive while its
+proposal mailed alone (2026-12-31). A cleared one is not mailed. **Fail closed
 (2026-12-13, Rob: "don't force mails"):** one nothing could answer
 (`inconclusive`) is not mailed either, and is recorded as `inconclusive`, never
 `mailed`, so its recurrence history stays honest. The tradeoff: a real problem

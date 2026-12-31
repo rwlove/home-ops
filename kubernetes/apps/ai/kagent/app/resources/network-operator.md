@@ -83,6 +83,29 @@ drift.
   expiry, DNS resolution failing for a production name. Catch these early.
 Distinguish them with data before you conclude.
 
+## Attributing a policy drop — use the flow labels, never `namespace`
+`hubble_drop_total` (and the other `hubble_*` series) carries a `namespace`
+label of `kube-system` on EVERY series: that is the namespace of the
+cilium-agent pod that exports the metric, NOT where the traffic goes. Never
+report a drop as "to kube-system" or "in kube-system" from that label. The
+flow is in `source_namespace`, `source_pod` and `destination_namespace`:
+`sum by (source_namespace, source_pod, destination_namespace, protocol)
+(rate(hubble_drop_total{reason="POLICY_DENIED"}[1h]) * 3600)`. Name the
+offending pod or destination namespace from those labels in the finding.
+(2026-12-31: a real drop burst was reported as "to kube-system"; none of it
+touched kube-system.) ICMPv4 drops INTO a pod (series with only
+`destination_namespace`) usually mirror that same pod's denied egress, so
+count the egress flow once, not twice.
+
+Known benign pattern: ICMPv4 type 3 drops INTO a client pod whose source is
+a ClusterIP Service address are Cilium's "no backends" reject for a Service
+scaled to zero (e.g. a parked vLLM), returned to a client that polls it. The
+client's own connection failed fast, as intended; the reply is just denied
+by the client's ingress policy. It is not a block to fix. Before treating it
+as benign, read that Service's Endpoints/EndpointSlices and confirm they are
+empty. Surface such a flow only if its source Service is supposed to be
+running.
+
 ## A status condition's truth is its `.status` field — never its `.message` text
 Kubernetes/CRD status conditions (Cilium's BGP CRs are the ones you read most)
 are overwhelmingly **negative-polarity**: the `type` names the bad thing

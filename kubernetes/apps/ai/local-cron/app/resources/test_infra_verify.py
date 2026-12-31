@@ -1441,3 +1441,69 @@ class RecheckVerdict(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PROM_URL": "http://p"}):
             self.assertIsNone(infra_verify.recheck_verdict(UPS1500_LINE, series=boom,
                                                            today=DEC20))
+
+
+class BmcFamilyGap(unittest.TestCase):
+    """Section 14: "fans/temperatures not exported" vs the BMC job's series."""
+
+    # The 2026-12-31 email, verbatim.
+    DEC31 = ("PROBLEM:\n\n- Storage host BMC telemetry gap: snmp-exporter-dell-idrac "
+             "only exposes powerSupply* metrics; fan status, inlet temperature, and "
+             "thermal zones are not exported. Next step: update the iDRAC SNMP "
+             "exporter configuration to include fan, temperature, and thermal sensor OIDs.")
+
+    @staticmethod
+    def fam(fan=6, temp=4, psu=2, disk=8, fail=False):
+        base = prom()
+        counts = {"coolingDeviceReading": fan, "temperatureProbeReading": temp,
+                  "powerSupplyStatus": psu, "physicalDiskComponentStatus": disk}
+
+        def q(expr):
+            for metric, n in counts.items():
+                if expr == 'count(%s{job="%s"})' % (metric, infra_verify.BMC_JOB):
+                    if fail:
+                        raise OSError("prometheus down")
+                    return [n] if n else []
+            return base(expr)
+        return q
+
+    def test_dec31_email_dropped_when_families_present(self):
+        logs = []
+        out = infra_verify.verify(self.DEC31, log=logs.append, query=self.fam())
+        self.assertTrue(triage_run.is_empty_finding(out), out)
+        self.assertTrue(any("bmc-family-present" in m for m in logs), logs)
+
+    def test_kept_when_a_named_family_has_no_series(self):
+        for kw in ({"fan": 0}, {"temp": 0}, {"psu": 0}):
+            out = infra_verify.verify(self.DEC31, query=self.fam(**kw))
+            self.assertEqual(out, self.DEC31, kw)
+
+    def test_kept_when_query_fails(self):
+        out = infra_verify.verify(self.DEC31, query=self.fam(fail=True))
+        self.assertEqual(out, self.DEC31)
+
+    def test_unrelated_chunk_survives(self):
+        body = self.DEC31 + "\n\n" + "- Node worker3 has a pending reboot; propose a window."
+        out = infra_verify.verify(body, query=self.fam())
+        self.assertNotIn("telemetry gap", out)
+        self.assertIn("pending reboot", out)
+
+    def test_gap_phrasings_detected(self):
+        for s, fams in (
+                ("The iDRAC exporter has no fan metrics.", ("fan",)),
+                ("BMC temperature series are missing from the dell module.", ("temperature",)),
+                ("iDRAC: fan and inlet readings are not scraped.", ("fan", "temperature")),
+                ("iDRAC: fan and inlet readings are not being collected.", ("fan", "temperature")),
+                ("BMC coverage gap: disks not walked.", ("disk",))):
+            self.assertEqual(infra_verify.bmc_family_gap(s), fams, s)
+
+    def test_hardware_faults_are_not_gap_claims(self):
+        for s in ("beast iDRAC: PSU 2 missing, input lost since 04:10.",
+                  "beast iDRAC: fan 3 failed; temperature not exported for that zone.",
+                  "iDRAC: inlet temperature 41 C, fans not exported at full speed.",
+                  "beast iDRAC: disk 2 predictive failure, not exported to the array yet.",
+                  "Fan 4 reads 0 RPM on the storage host."):
+            self.assertEqual(infra_verify.bmc_family_gap(s), (), s)
+
+    def test_gap_without_family_falls_to_section_1(self):
+        self.assertEqual(infra_verify.bmc_family_gap("iDRAC telemetry gap since 03:00."), ())

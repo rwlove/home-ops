@@ -221,6 +221,20 @@ prompt-steering) the claims are tested here.
    when it names no known UPS, the claim is mixed, or any query fails.
    triage_run calls it from run_recheck when INFRA_VERIFY is on.
 
+14. BMC METRIC-FAMILY GAP CLAIMS (added 2026-12-31: a run emailed "Storage
+   host BMC telemetry gap: snmp-exporter-dell-idrac only exposes powerSupply*
+   metrics; fan status, inlet temperature, and thermal zones are not
+   exported" while the job had 6 coolingDevice* and 4 temperatureProbe*
+   series). Section 1 missed it: "not exported" sat too far from a metrics
+   word, and its whole-job series count can't answer a per-family claim. A
+   chunk whose headline names an iDRAC/BMC subject, a telemetry-gap phrase
+   ("only exposes", "not exported/scraped/collected", "telemetry gap", "no
+   fan metrics", "temperature series missing") and one or more metric
+   families (fans, temperatures, power supplies, disks) is dropped when every
+   named family has >= 1 series in the BMC job. A family with no series, a
+   headline naming no family, or a hardware-fault word (failed, degraded,
+   predictive, a degrees-C figure) keeps it.
+
 FAIL-SAFE DIRECTION: PROM_URL unset, Prometheus unreachable, an empty or
 unparseable result -> the body is returned UNCHANGED. A verify failure must
 never bury a real finding.
@@ -298,6 +312,53 @@ def is_missing_metrics_claim(chunk):
             if _METRICS.search(sent[lo:hi]):
                 return True
     return False
+
+
+# --- 14. BMC metric-family gap claims ----------------------------------------
+# (family, words naming it, a metric the dell module exports for it)
+BMC_FAMILIES = (
+    ("fan", re.compile(r"(?i)\bfans?\b|\bcooling\b"), "coolingDeviceReading"),
+    ("temperature", re.compile(r"(?i)\btemp\w*|\bthermal\b|\binlet\b|\bexhaust\b"),
+     "temperatureProbeReading"),
+    ("power-supply", re.compile(r"(?i)power[ \t-]*suppl\w*|\bpsus?\b"), "powerSupplyStatus"),
+    ("disk", re.compile(r"(?i)\b(?:physical[ \t]+)?disks?\b|\bdrives?\b"),
+     "physicalDiskComponentStatus"),
+)
+_BMC_SUBJ = re.compile(_BMC.pattern + "|" + re.escape(BMC_JOB))
+_FAMILY_WORD = r"(?:fans?|cooling|temp\w*|thermal|inlet|psus?|power[ \t-]*suppl\w*|disks?)"
+# Bare "missing"/"absent" is NOT a gap phrase: "PSU 2 missing" is a hardware
+# fault. They count only right after a metrics noun ("fan metrics missing").
+_FAMILY_GAP = re.compile(
+    r"(?i)\bonly[ \t]+(?:exposes|exposing|exports|exporting|reports|returns|provides|collects|scrapes)\b"
+    r"|\bnot[ \t]+(?:being[ \t]+)?(?:exported|exposed|scraped|collected|walked|polled|included)\b"
+    r"|\b(?:telemetry|metrics?|monitoring|coverage|visibility)[ \t]+gap\b"
+    r"|\bno[ \t]+" + _FAMILY_WORD + r"[ \t]+(?:metrics?|series|telemetry|OIDs?)\b"
+    r"|\b(?:metrics?|series|telemetry|OIDs?)[ \t]+(?:are[ \t]+|is[ \t]+)?(?:missing|absent)\b")
+
+
+def bmc_family_gap(sentence):
+    """The BMC metric families a sentence claims are not exported, or () when
+    it makes no such claim (section 14)."""
+    if not (_BMC_SUBJ.search(sentence) and _FAMILY_GAP.search(sentence)):
+        return ()
+    if _HW_FINDING.search(sentence):
+        return ()
+    return tuple(name for name, rx, _ in BMC_FAMILIES if rx.search(sentence))
+
+
+def _headline_family_gap(chunk):
+    first = next((m.group(0) for m in _SENT.finditer(chunk) if m.group(0).strip()), "")
+    return bmc_family_gap(first)
+
+
+def bmc_families_present(q, families, log=None):
+    """True when every named family has >= 1 series in the BMC job."""
+    metric = {name: m for name, _, m in BMC_FAMILIES}
+    counts = {f: _count(q, 'count(%s{job="%s"})' % (metric[f], BMC_JOB)) for f in families}
+    if log:
+        log("infra-verify: bmc family series %s"
+            % " ".join("%s=%d" % kv for kv in sorted(counts.items())))
+    return all(n >= 1 for n in counts.values())
 
 
 # A chunk judging a value against a budget / headroom / trend is not a bare
@@ -1360,6 +1421,7 @@ def verify(body, log=None, query=None, series=None, today=None):
         if not any(_is_claim_any(c) or _needs_sentence_pass(c) or _needs_host_pass(c)
                    or _needs_cond_pass(c) or _needs_nvme_pass(c) or benign_temperature(c)
                    or bmc_status_claim(c) or _needs_ups_health(c)
+                   or _headline_family_gap(c)
                    for c in chunks):
             return body
         q = _q(prom_url, query)
@@ -1468,6 +1530,11 @@ def verify(body, log=None, query=None, series=None, today=None):
                     ok = ok and cached("bmc", lambda: bmc_metrics_present(q, log))
                 if ok:
                     return "missing-metrics"
+            # 14. headline claims named BMC metric families are not exported
+            families = _headline_family_gap(chunk)
+            if families and cached("bmc-family:" + ",".join(families),
+                                   lambda: bmc_families_present(q, families, log)):
+                return "bmc-family-present"
             # 2. rule-threshold state claims: contradicted only if EVERY kind
             # the chunk makes is positively disproved.
             kinds = state_claim_kinds(chunk)

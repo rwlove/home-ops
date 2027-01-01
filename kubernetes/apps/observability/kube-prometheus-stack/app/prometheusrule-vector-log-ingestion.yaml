@@ -46,6 +46,12 @@ spec:
     #     a fresh pod (first sample 0) or a rollout does not. Memory growth
     #     before the kill is covered by ContainerMemoryNearLimit
     #     (85% of limit + 75% RSS, 30m).
+    #     Restarts on a node that booted in the last 45m are excluded: a
+    #     planned reboot or power-off restarts every agent on that node
+    #     (2027-01-01: worker3 + worker1 fired twice). The restart lands a
+    #     few minutes after boot and the 30m window holds it until ~boot+32m,
+    #     so 45m covers the whole pending/firing span. A node with no
+    #     node_boot_time_seconds is not excluded.
     #
     # Unit tests: prometheusrule-vector-log-ingestion.test.yaml.
     - name: vector-log-ingestion
@@ -109,7 +115,15 @@ spec:
               limit. A restarted agent drops that node's in-flight log batch.
             summary: Vector container {{ $labels.container }} restarted on {{ $labels.pod }}
           expr: |-
-            increase(kube_pod_container_status_restarts_total{namespace="observability", pod=~"vector-(agent|aggregator)-.*"}[30m]) > 0
+            (
+              increase(kube_pod_container_status_restarts_total{namespace="observability", pod=~"vector-(agent|aggregator)-.*"}[30m]) > 0
+            )
+            unless on (pod)
+            (
+              kube_pod_info{namespace="observability", pod=~"vector-(agent|aggregator)-.*"}
+              * on (node) group_left ()
+              label_replace((time() - node_boot_time_seconds) < 2700, "node", "$1", "kubernetes_node", "(.*)")
+            )
           for: 10m
           labels:
             severity: warning

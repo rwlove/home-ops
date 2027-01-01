@@ -1,7 +1,7 @@
 ---
 # promtool unit tests for prometheusrule-vector-log-ingestion.yaml
 # (VectorSinkErrors, VectorAgentSinkStalled, LokiIngestStalled,
-# MediacorrectorLogFilterNotDropping). Not a
+# MediacorrectorLogFilterNotDropping, VectorPodRestarted). Not a
 # Kubernetes manifest: deliberately absent from kustomization.yaml.
 #
 # Run by tools/test-prometheusrules.sh (CI: .github/workflows/promtool.yaml).
@@ -284,6 +284,61 @@ tests:
       - eval_time: 70m
         alertname: VectorPodRestarted
         exp_alerts: []
+
+  # A node reboot: both agents restart at t=20m. node-a booted at t=19m
+  # (boot time 1140s), so its agent is excluded for the whole window. node-b
+  # has been up for days, so its agent still fires. promtool's time() starts
+  # at 0, hence the negative boot time for the long-running node.
+  - name: restart right after a node boot stays quiet
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{namespace="observability", pod="vector-agent-a", container="app"}'
+        values: "0x20 1x60"
+      - series: 'kube_pod_container_status_restarts_total{namespace="observability", pod="vector-agent-b", container="app"}'
+        values: "0x20 1x60"
+      - series: 'kube_pod_info{namespace="observability", pod="vector-agent-a", node="node-a"}'
+        values: "1x80"
+      - series: 'kube_pod_info{namespace="observability", pod="vector-agent-b", node="node-b"}'
+        values: "1x80"
+      - series: 'node_boot_time_seconds{job="node-exporter", kubernetes_node="node-a"}'
+        values: "1140x80"
+      - series: 'node_boot_time_seconds{job="node-exporter", kubernetes_node="node-b"}'
+        values: "-500000x80"
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: VectorPodRestarted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: observability
+              pod: vector-agent-b
+              container: app
+            exp_annotations:
+              summary: Vector container app restarted on vector-agent-b
+              description: |-
+                Container app in vector-agent-b restarted
+                1 time(s) in the last 30m. Check
+                `kubectl -n observability describe pod vector-agent-b` for the
+                last-terminated reason (OOMKilled, Error, or ContainerStatusUnknown
+                after a node reboot) and the working-set trend against the 1Gi
+                limit. A restarted agent drops that node's in-flight log batch.
+      - eval_time: 48m
+        alertname: VectorPodRestarted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: observability
+              pod: vector-agent-b
+              container: app
+            exp_annotations:
+              summary: Vector container app restarted on vector-agent-b
+              description: |-
+                Container app in vector-agent-b restarted
+                1 time(s) in the last 30m. Check
+                `kubectl -n observability describe pod vector-agent-b` for the
+                last-terminated reason (OOMKilled, Error, or ContainerStatusUnknown
+                after a node reboot) and the working-set trend against the 1Gi
+                limit. A restarted agent drops that node's in-flight log batch.
 
   # A pod that is simply created (first sample 0, no restarts) or a different
   # namespace restarting must not fire.

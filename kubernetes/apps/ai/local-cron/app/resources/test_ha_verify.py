@@ -647,6 +647,123 @@ class AcknowledgedEntities(unittest.TestCase):
         out = self._verify("PROBLEM:\n\n- light.wled_bush_2 unavailable.")
         self.assertIn("light.wled_bush_2", out)
 
+    def test_glob_covers_whole_device(self):
+        # 2027-01-01 06:38 email: 34 wled-bush entities in one chunk; only
+        # light.wled_bush was listed, so the chunk was mailed.
+        os.environ["HA_VERIFY_ACKNOWLEDGED_ENTITIES"] = "*wled_bush*"
+        wled = ("- WLED Bush (device wled-bush) is completely unavailable -- all "
+                "34 entities (light.wled_bush, light.outside_wled_bush_main, "
+                "light.outside_wled_bush_segment_1, sensor.wled_bush_ip, "
+                "update.wled_bush_firmware, etc.) went down.")
+        out = self._verify("PROBLEM:\n\n%s\n\n%s" % (wled, self.TREE))
+        self.assertNotIn("wled_bush", out)
+        self.assertIn(TREE_SW, out)
+
+    def test_glob_does_not_overreach(self):
+        os.environ["HA_VERIFY_ACKNOWLEDGED_ENTITIES"] = (
+            "*.shed_door_outside_shed_door_*")
+        amcrest = "- sensor.amcrest_garage_shed_door_classification unavailable."
+        out = self._verify("PROBLEM:\n\n" + amcrest)
+        self.assertIn("amcrest_garage_shed_door", out)
+
+    def test_deployed_list_covers_2027_01_01_emails(self):
+        # The value shipped on cronjob-smart-home-triage.yaml.
+        import re
+        cj = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                          "cronjob-smart-home-triage.yaml")
+        m = re.search(r"HA_VERIFY_ACKNOWLEDGED_ENTITIES\n\s+value: \"([^\"]+)\"",
+                      open(cj).read())
+        os.environ["HA_VERIFY_ACKNOWLEDGED_ENTITIES"] = m.group(1)
+        chunks = [
+            "- Zigbee2MQTT light.family_room_tall_lamp and "
+            "light.living_room_fat_lamp unavailable.",
+            "- Shed door sensor binary_sensor.shed_door_outside_shed_door_"
+            "opening_state has been unknown; check battery.",
+            "- sensor.outside_shed_door_outside_shed_door_battery_level_2 low.",
+            "- switch.outside_pool_light_outside_pool_light_switch unavailable.",
+            "- light.outside_wled_bush_main and sensor.wled_bush_ip unavailable.",
+            self.CAM,
+        ]
+        out = self._verify("PROBLEM:\n\n" + "\n\n".join(chunks + [self.TREE]))
+        kept = [c for c in out.split("\n\n") if c.startswith("- ")]
+        self.assertEqual(len(kept), 1)
+        self.assertTrue(kept[0].startswith("- " + TREE_SW))
+
+
+class EsphomeDeviceOffline(unittest.TestCase):
+    """Check 11: an ESPHome-dashboard "offline" claim for a device HA's API
+    still reaches (2027-01-01 ratgdo-primary emails)."""
+    EMAIL_0035 = ("- ESPHome `ratgdo-primary` (garage door controller) offline "
+                  "13.7h. Primary garage door cover/light entities may have "
+                  "stale states. Load-bearing. Propose: ping <internal-ip>, "
+                  "check physical unit, reboot if responsive.")
+    EMAIL_0638 = ("- ratgdo-primary (device `ratgdo-primary`, ESPHome, IP "
+                  "<internal-ip>) is offline -- ESPHome dashboard shows `offline` "
+                  "since at least 2026-12-31 11:30 ET (~24 hours). This controls "
+                  "the Primary Garage Door, a load-bearing device.")
+    TREE = "- %s unavailable since 2026-11-27 03:13 ET." % TREE_SW
+    UP = {"id": "device:ratgdo_primary", "device": True,
+          "names": ["ratgdo-primary 1bb40c"], "entities": 32, "live": 30}
+
+    def setUp(self):
+        self.logs = []
+
+    def _verify(self, body, *rows):
+        return ha_verify.verify(body, log=self.logs.append, now=NOW,
+                                render=_renderer(_row(TREE_SW), *rows))
+
+    def test_connected_device_dropped(self):
+        for chunk in (self.EMAIL_0035, self.EMAIL_0638):
+            out = self._verify("PROBLEM:\n\n%s\n\n%s" % (chunk, self.TREE),
+                               self.UP)
+            self.assertNotIn("ratgdo", out)
+            self.assertIn(TREE_SW, out)
+        self.assertTrue([l for l in self.logs if "ratgdo-primary 1bb40c" in l
+                         and "API connection is up" in l])
+
+    def test_disconnected_device_kept(self):
+        down = dict(self.UP, live=0)
+        out = self._verify("PROBLEM:\n\n" + self.EMAIL_0638, down)
+        self.assertIn("ratgdo-primary", out)
+
+    def test_unresolved_backticked_name_kept(self):
+        chunk = ("- ESPHome `ratgdo-primary` and `garage-sensor-2` offline.")
+        out = self._verify("PROBLEM:\n\n" + chunk, self.UP)
+        self.assertIn("garage-sensor-2", out)
+
+    def test_nothing_resolved_kept(self):
+        out = self._verify("PROBLEM:\n\n" + self.EMAIL_0638)
+        self.assertIn("ratgdo-primary", out)
+
+    def test_requires_esphome_mention(self):
+        chunk = "- `ratgdo-primary` offline for 13h."
+        self.assertEqual(ha_verify._device_tokens(chunk), [])
+
+    def test_requires_down_claim(self):
+        chunk = "- ESPHome `ratgdo-primary` pod connectivity and stale cover state"
+        self.assertEqual(ha_verify._device_tokens(chunk), [])
+
+    def test_tokens_normalized(self):
+        toks = dict(ha_verify._device_tokens(self.EMAIL_0638))
+        self.assertTrue(toks["ratgdo_primary"])     # backticked
+        self.assertFalse(toks["internal_ip"])       # bare, ignored if unresolved
+        self.assertNotIn("2026_12_31", toks)
+
+    def test_named_entity_uses_entity_check(self):
+        # A chunk that names an entity HA knows keeps the existing checks.
+        chunk = ("- ESPHome `ratgdo-primary` offline; cover.primary_bay_door "
+                 "unavailable.")
+        out = self._verify("PROBLEM:\n\n" + chunk, self.UP,
+                           _row("cover.primary_bay_door"))
+        self.assertIn("cover.primary_bay_door", out)
+
+    def test_recheck_cleared_when_connected(self):
+        since = NOW
+        self.assertEqual(ha_verify.recheck_verdict(
+            self.EMAIL_0638, since, render=_renderer(self.UP)), "cleared")
+        self.assertIsNone(ha_verify.recheck_verdict(
+            self.EMAIL_0638, since, render=_renderer(dict(self.UP, live=0))))
+
 
 if __name__ == "__main__":
     unittest.main()

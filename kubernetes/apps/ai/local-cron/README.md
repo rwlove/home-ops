@@ -205,12 +205,21 @@ persona):
   unavailable entities (up to 50) for this check. `ha_verify.recheck_verdict`
   answers the transient recheck from live HA state (below). **Adding a
   known-noise entity means updating both the prompt and the allowlist.**
+  An "ESPHome `<device>` offline" claim that names no entity is checked too:
+  the device name is resolved against HA's ESPHome devices, and the chunk is
+  dropped when HA's API connection is up (any entity of the device in a normal
+  state; HA marks them all unavailable on disconnect). The ESPHome dashboard's
+  status comes from mDNS, which an ESP8266 can stop answering while its API
+  works. An unresolved backticked device name, or a device with no live
+  entity, keeps the chunk.
   **Acknowledged entities:** `HA_VERIFY_ACKNOWLEDGED_ENTITIES` (comma-separated
-  entity_ids, set on the CronJob; currently `camera.reolink_frontdoor` and
-  `light.wled_bush`, Robert's standing rule of 2026-12-27) drops any finding
-  chunk whose named entities are *all* on the list (exact match; a chunk that
-  also names an unlisted entity is kept) and logs `ha-verify: dropped chunk --
-  acknowledged-known entity <id>`. If nothing is left the run goes silent
+  entity_ids or fnmatch globs, set on the CronJob; Robert's standing rules of
+  2026-12-27 to 2026-12-31: front-door camera, wled-bush, shed door, two
+  lamps, winterized pool light; the CronJob comment has the list) drops any
+  finding chunk whose named entities *all* match the list (a chunk that also
+  names an unmatched entity is kept; one glob such as `*wled_bush*` covers a
+  whole device) and logs `ha-verify: dropped chunk -- acknowledged-known
+  entity <id>`. If nothing is left the run goes silent
   exactly as an ALL CLEAR (the empty-finding gate). It runs before any HA
   lookup, so it also applies when HA is unreachable. It only affects this
   email: the blackbox probe alerts for these devices are separate

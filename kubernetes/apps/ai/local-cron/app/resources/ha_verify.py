@@ -86,8 +86,11 @@ and the 2026-11-27 production email of the smart-home triage):
    cronjob-smart-home-triage.yaml) lists entities Rob has acknowledged. A chunk
    is DROPPED when it names at least one entity_id and EVERY entity it names is
    on the list; a chunk that also names an unlisted entity is kept untouched.
-   Exact entity_id match, no prefixes. Unset or empty = no-op. This runs first
-   and needs no HA access, so it still applies when HA is unreachable.
+   An entry is an exact entity_id or an fnmatch glob (2027-01-01: the 06:38
+   email named 34 wled-bush entities, only `light.wled_bush` was listed, so the
+   chunk was kept; `*wled_bush*` covers the whole device). Unset or empty =
+   no-op. This runs first and needs no HA access, so it still applies when HA
+   is unreachable.
 
 10. GLOB STEMS AND RESTORED ORPHANS (2026-12-29). The email said
    "sensor.beast_* disk sensors (restored:true): all unavailable since HA
@@ -99,6 +102,20 @@ and the 2026-11-27 production email of the smart-home triage):
    check 6. An entity HA only restored from the registry (attribute
    `restored: true`) is no longer provided by its integration; on a device
    with live siblings it counts as a stale leftover at any age.
+
+11. ESPHOME DASHBOARD "OFFLINE" FOR A CONNECTED DEVICE (2027-01-01). Two emails
+   said "ESPHome `ratgdo-primary` ... offline" for ~24h. The dashboard's status
+   comes from mDNS, and the ESP8266's responder had gone quiet; HA's native API
+   connection was up and the garage door cover reported normally. The chunk
+   named no entity_id, so check 2 never ran. A down-claim chunk that mentions
+   ESPHome and names no entity HA knows now has its device-name tokens
+   (`ratgdo-primary`, hyphen or underscore slugs) resolved against HA's ESPHome
+   devices (slug of name or name_by_user, equal or followed by "_"). HA marks
+   every entity of a disconnected ESPHome device unavailable, so a device with
+   any entity in a normal state is connected. The chunk is DROPPED when at
+   least one token resolves, every backticked slug token resolves, and every
+   resolved device is connected. An unresolved backticked name, or a device
+   with no live entity, keeps the chunk.
 
 recheck_verdict() is the deterministic re-check for triage_run's transient
 recheck: "present" when the named entities are still down, or none of them
@@ -112,6 +129,7 @@ entity_id pass through byte-for-byte unless they carry dismissal wording.
 Stdlib only -- no deps, matches the rest of this app.
 """
 import datetime
+import fnmatch
 import json
 import os
 import re
@@ -238,6 +256,14 @@ _APPROX_DUR = re.compile(
 # What _SINCE / _PAREN_DUR leave behind: "for ~29 hours (since <date>)" -> "()".
 _EMPTY_PAREN = re.compile(r"[ \t]*\([\s,;:]*\)")
 
+# Check 11: ESPHome device names in prose ("`ratgdo-primary`").
+_ESPHOME = re.compile(r"(?i)\besphome\b")
+_SLUG = r"[a-z0-9]+(?:[-_][a-z0-9]+)+"
+_BARE_SLUG = re.compile(r"(?<![\w.-])(" + _SLUG + r")(?![\w-])")
+_TICKED_SLUG = re.compile(r"`(" + _SLUG + r")`")
+_DEVICE = "device:"   # id prefix for a device-name token in render()
+DEVICE_TOKEN_LIMIT = 20
+
 # One render returns facts for every entity the body names.
 _TEMPLATE = r"""
 {%- set ns = namespace(rows=[], extra=[]) -%}
@@ -295,17 +321,44 @@ _TEMPLATE = r"""
         'live_siblings': lv.n}] -%}
   {%- endif -%}
 {%- endfor -%}
+{%- if devtokens -%}
+  {%- set devs = integration_entities('esphome') | map('device_id')
+        | reject('none') | unique | list -%}
+  {%- for t in devtokens -%}
+    {%- set dm = namespace(names=[], n=0, live=0) -%}
+    {%- for d in devs -%}
+      {%- set nm = [device_attr(d, 'name'), device_attr(d, 'name_by_user')]
+            | reject('none') | map('slugify') | list -%}
+      {%- if t in nm or nm | select('match', t ~ '_') | list | count > 0 -%}
+        {%- set dm.names = dm.names + [device_attr(d, 'name')] -%}
+        {%- for x in device_entities(d) -%}
+          {%- set dm.n = dm.n + 1 -%}
+          {%- if states(x) not in ['unavailable', 'unknown'] -%}
+            {%- set dm.live = dm.live + 1 -%}
+          {%- endif -%}
+        {%- endfor -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {%- set ns.rows = ns.rows + [{'id': 'device:' ~ t, 'device': true,
+          'names': dm.names, 'entities': dm.n, 'live': dm.live}] -%}
+  {%- endfor -%}
+{%- endif -%}
 {{ ns.rows | to_json }}
 """
 
 
 def _render(ids, timeout=15):
     """Facts for every id. A glob stem (ending in "_") gets a row listing its
-    unavailable/unknown members, and each member gets a row of its own."""
+    unavailable/unknown members, and each member gets a row of its own. A
+    "device:<token>" id gets the ESPHome devices it names and their live
+    entity counts (check 11)."""
     url = os.environ.get("HA_URL", "http://home-assistant.home:8123").rstrip("/")
     token = os.environ["HA_TOKEN"]
+    devtokens = [i[len(_DEVICE):] for i in ids if i.startswith(_DEVICE)]
+    ids = [i for i in ids if not i.startswith(_DEVICE)]
     variables = {"ids": [i for i in ids if not i.endswith("_")],
                  "stems": [i for i in ids if i.endswith("_")],
+                 "devtokens": devtokens,
                  "stem_limit": STEM_LIMIT}
     req = urllib.request.Request(
         url + "/api/template",
@@ -470,8 +523,9 @@ def _strip_dismissals(chunk, facts):
 
 
 def _acknowledged_entities():
-    """The operator-acknowledged entity_ids from HA_VERIFY_ACKNOWLEDGED_ENTITIES
-    (comma-separated, case-insensitive). Empty set when unset."""
+    """The operator-acknowledged entity_ids or fnmatch globs from
+    HA_VERIFY_ACKNOWLEDGED_ENTITIES (comma-separated, case-insensitive). Empty
+    set when unset."""
     raw = os.environ.get("HA_VERIFY_ACKNOWLEDGED_ENTITIES", "")
     return frozenset(e.strip().lower() for e in raw.split(",") if e.strip())
 
@@ -487,7 +541,8 @@ def _drop_acknowledged(body, log=None):
     kept, dropped = [], False
     for chunk in longhorn_verify._split_chunks(body):
         named = set(_ENTITY.findall(chunk))
-        if named and named <= ack:
+        if named and all(any(fnmatch.fnmatchcase(e, p) for p in ack)
+                         for e in named):
             dropped = True
             if log:
                 log("ha-verify: dropped chunk -- acknowledged-known entity %s"
@@ -495,6 +550,37 @@ def _drop_acknowledged(body, log=None):
             continue
         kept.append(chunk)
     return "\n\n".join(kept).rstrip() if dropped else body
+
+
+def _device_tokens(chunk):
+    """[(token, backticked)] for the device-name slugs in a down-claim chunk
+    that mentions ESPHome, underscore-normalized like HA's slugify. Entity ids
+    are removed first; a slug needs a letter ("2026-12-31" is not a name).
+    Empty when the chunk makes no down claim or doesn't mention ESPHome."""
+    prose = _ENTITY.sub("", chunk).lower()
+    if not (_ESPHOME.search(prose) and _DOWN_CLAIM.search(prose)):
+        return []
+    ticked = {t.replace("-", "_") for t in _TICKED_SLUG.findall(prose)}
+    out = {}
+    for t in _BARE_SLUG.findall(prose):
+        t = t.replace("-", "_")
+        if re.search(r"[a-z]", t):
+            out[t] = t in ticked
+    return sorted(out.items())[:DEVICE_TOKEN_LIMIT]
+
+
+def _connected_devices(chunk, facts):
+    """Check 11: the connected ESPHome devices a chunk's "offline" claim is
+    about, or None when the claim can't be disproved (nothing resolved, a
+    backticked name unresolved, or a resolved device with no live entity)."""
+    tokens = _device_tokens(chunk)
+    rows = {t: facts.get(_DEVICE + t) for t, _ in tokens}
+    if any(not (rows[t] or {}).get("names") for t, ticked in tokens if ticked):
+        return None
+    resolved = [r for r in rows.values() if r and r.get("names")]
+    if not resolved or any(r.get("live", 0) <= 0 for r in resolved):
+        return None
+    return resolved
 
 
 def _check_chunk(chunk, facts, now):
@@ -510,6 +596,15 @@ def _check_chunk(chunk, facts, now):
 
     if named and all(_expected_down(e, facts) for e in named):
         return None, "names only entities that are expected down by design"
+
+    if not known and not members:
+        devices = _connected_devices(work, facts)
+        if devices:
+            return None, ("down claim for ESPHome device %s, but HA's API "
+                          "connection is up (%d live entities)" % (
+                              ", ".join(sorted({n for d in devices
+                                                for n in d["names"]})),
+                              min(d["live"] for d in devices)))
 
     if known or members:
         prose = _ENTITY.sub("", work)  # "battery" inside an entity_id is not a claim
@@ -570,6 +665,8 @@ def _check_chunk(chunk, facts, now):
 def _lookup_ids(text):
     ids = set(_ENTITY.findall(text))
     ids |= {_EXPECTED_WHEN[e][0] for e in ids if e in _EXPECTED_WHEN}
+    for chunk in longhorn_verify._split_chunks(text):
+        ids |= {_DEVICE + t for t, _ in _device_tokens(chunk)}
     return sorted(ids)
 
 
@@ -579,16 +676,19 @@ def recheck_verdict(text, since, render=None):
     error) and the agent is asked instead. `since` is when the sweep ran."""
     try:
         named = list(dict.fromkeys(_ENTITY.findall(text or "")))
-        if not named:
+        tokens = [_DEVICE + t for t, _ in _device_tokens(text or "")]
+        if not named and not tokens:
             return None
         if render is None:
             if not os.environ.get("HA_TOKEN"):
                 return None
             render = _render
-        facts = {r["id"]: r for r in render(named)}
+        facts = {r["id"]: r for r in render(named + tokens)}
         known = [facts[e] for e in named if facts.get(e, {}).get("exists")]
         if not known:
-            return None
+            # Check 11: an "ESPHome device offline" item whose device is
+            # connected in HA has cleared (or never was down).
+            return "cleared" if _connected_devices(text, facts) else None
         if _DOWN_CLAIM.search(_ENTITY.sub("", text)):
             if any(f["state"] in BAD_STATES for f in known):
                 return "present"

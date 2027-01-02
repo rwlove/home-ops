@@ -19,7 +19,7 @@ it parses the JSON-RPC body, plus the consumer header the edge route sets:
                     broker's own meta-tools
   x-mcp-toolname    the upstream tool name: the federated name minus the
                     registration's prefix
-  x-mcp-consumer    kagent | laptop | openwebui (set by the edge route)
+  x-mcp-consumer    kagent | laptop | openwebui | claude-jobs (set by the edge route)
 
 Policies (one AuthorizationPolicy each, so the shadow policy id in a trace
 names the consumer):

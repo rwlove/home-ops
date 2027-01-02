@@ -178,6 +178,7 @@ SecurityPolicy:
 | Open WebUI (live) | `mcp-openwebui` | `/openwebui/mcp` | `mcp-system/openwebui` | `mcp-openwebui`, `mcp-conformance` |
 | kagent fleet | `mcp-kagent` | `/kagent/mcp/stateful` | `mcp-system/kagent` | `mcp-kagent`, `mcp-conformance` |
 | Laptop Claude Code | `mcp-laptop` | `/laptop/mcp/stateful` | `mcp-system/laptop` | `mcp-laptop`, `mcp-conformance` |
+| Claude Code CronJobs (unattended, in-cluster) | `mcp-claude-jobs` | `/claude-jobs/mcp/stateful` | `mcp-system/claude-jobs` | `mcp-claude-jobs`, `mcp-conformance` |
 | mcp-conformance | `mcp-conformance` | each consumer route | (the route's) | n/a |
 
 Each route rewrites its prefix to the broker's `/mcp` and keeps the rest of the
@@ -188,6 +189,18 @@ SecurityPolicy validates the Authelia JWT the removed `mcp-gateway-jwt` did
 For a `client_credentials` token Authelia sets `sub` to the client ID
 (`Session.GetSubject` in Authelia 4.39 falls back to the client ID when there
 is no end user), so the client ID is the identity.
+
+**The Claude Code CronJob lane (`claude-jobs`) is the first unattended consumer.**
+Unattended loops previously got no broker access, because the broker had no
+per-tool authorization. Stage 4 call-time enforcement (2026-12-27) is what
+changes that: the `claude-jobs` virtual server lists only the nine `flux_*` read
+tools, `kubectl_kubectl_get`, `kubectl_kubectl_describe`, `memory_search` and
+`notify_notify_rob` (the recipient-locked email to Rob), and a `tools/call`
+outside that set is denied at the gateway as it is for every other consumer.
+Pods dial the edge, so the lane's own CNP needs egress to the edge Envoy and no
+rule is added in `mcp-system`. The route, SecurityPolicy, virtual server,
+generated authz and mcp-conformance profile land first; the Authelia client and
+the token rotator follow, so nothing dials the route until then.
 
 **mcp-conformance is admitted on every consumer route.** The probe checks each
 consumer's catalog (Check A) and canary calls (Check B) through the path that
@@ -1046,7 +1059,10 @@ the `bash` tool, which reaches anything the pod's egress CNP allows. The CNP
 remains the outer boundary; everything here tightens the inner one. Per
 `.agents/instructions/automation-routing.md`, the network-layer answer for
 unattended work — read-only surface + scoped RBAC, no mutating broker egress
-— is the primary control and is not replaced by any of the above.
+— is the primary control and is not replaced by any of the above. The
+`claude-jobs` consumer is the worked case: a read-only virtual server plus the
+notify sink, with call-time authorization enforced, and its pod's egress CNP as
+the outer boundary.
 
 ## Open questions
 

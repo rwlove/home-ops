@@ -1,0 +1,56 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/gateway.networking.k8s.io/httproute_v1.json
+# Per-consumer route for the in-cluster unattended Claude Code CronJob lane
+# (namespace ai, pods labelled app.kubernetes.io/name=claude-jobs)
+# (docs/src/mcp_gateway_access_design.md, "Per-consumer identities").
+# The client dials https://mcp.${SECRET_DOMAIN}/claude-jobs/mcp/stateful. The
+# rewrite maps /claude-jobs/mcp to the broker's /mcp and keeps the rest of the
+# path, so /stateful still reaches the broker's stateful endpoint. The route
+# SETS X-Mcp-Virtualserver: mcp-system/claude-jobs, overwriting every value the
+# client sent (one or several lines), so the broker only ever sees this virtual
+# server. securitypolicy-claude-jobs.yaml admits only the mcp-claude-jobs
+# Authelia client (and mcp-conformance, the probe). ReplacePrefixMatch needs
+# exactly one PathPrefix match on the rule (API-server CEL rule, not caught
+# offline).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: mcp-gateway-claude-jobs
+spec:
+  parentRefs:
+    - name: internal
+      namespace: network
+      sectionName: https
+  hostnames:
+    - mcp.${SECRET_DOMAIN}
+  rules:
+    - backendRefs:
+        - name: mcp-gateway-istio
+          port: 8080
+      matches:
+        - path:
+            type: PathPrefix
+            value: /claude-jobs/mcp
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /mcp
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: X-Mcp-Virtualserver
+                value: mcp-system/claude-jobs
+              # Stage 3 call-time authorization keys on this value (the
+              # router strips X-Mcp-Virtualserver before the Istio RBAC
+              # filter runs). Set, not added: a client-sent value is
+              # replaced. authorizationpolicy-tool-authz.yaml is generated
+              # from this line by tools/gen-mcp-tool-authz.py.
+              - name: X-Mcp-Consumer
+                value: claude-jobs
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            add:
+              - name: strict-transport-security
+                value: max-age=31536000

@@ -37,9 +37,103 @@ spec:
       - resources/read
     - key: request.headers[x-mcp-consumer]
       notValues:
+      - claude-jobs
       - kagent
       - laptop
       - openwebui
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/security.istio.io/authorizationpolicy_v1.json
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: mcp-tool-authz-claude-jobs
+  labels:
+    app.kubernetes.io/part-of: mcp-gateway
+    app.kubernetes.io/component: tool-authz
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: mcp-gateway
+  action: DENY
+  rules:
+  - when:
+    - key: request.headers[x-mcp-consumer]
+      values:
+      - claude-jobs
+    - key: request.headers[x-mcp-method]
+      values:
+      - tools/call
+      - prompts/get
+      - resources/read
+    - key: request.headers[x-mcp-servername]
+      notValues:
+      - mcp-system/flux-tools
+      - mcp-system/kubectl-tools
+      - mcp-system/memory-tools
+      - mcp-system/notify-tools
+      - mcpBroker
+  - when:
+    - key: request.headers[x-mcp-consumer]
+      values:
+      - claude-jobs
+    - key: request.headers[x-mcp-method]
+      values:
+      - tools/call
+    - key: request.headers[x-mcp-servername]
+      values:
+      - mcp-system/flux-tools
+    - key: request.headers[x-mcp-toolname]
+      notValues:
+      - get_flux_instance
+      - get_kubernetes_api_versions
+      - get_kubernetes_events
+      - get_kubernetes_logs
+      - get_kubernetes_metrics
+      - get_kubernetes_resources
+      - read_flux_doc
+      - search_flux_docs
+      - trace_kubernetes_resource
+  - when:
+    - key: request.headers[x-mcp-consumer]
+      values:
+      - claude-jobs
+    - key: request.headers[x-mcp-method]
+      values:
+      - tools/call
+    - key: request.headers[x-mcp-servername]
+      values:
+      - mcp-system/kubectl-tools
+    - key: request.headers[x-mcp-toolname]
+      notValues:
+      - kubectl_describe
+      - kubectl_get
+  - when:
+    - key: request.headers[x-mcp-consumer]
+      values:
+      - claude-jobs
+    - key: request.headers[x-mcp-method]
+      values:
+      - tools/call
+    - key: request.headers[x-mcp-servername]
+      values:
+      - mcp-system/memory-tools
+    - key: request.headers[x-mcp-toolname]
+      notValues:
+      - search
+  - when:
+    - key: request.headers[x-mcp-consumer]
+      values:
+      - claude-jobs
+    - key: request.headers[x-mcp-method]
+      values:
+      - tools/call
+    - key: request.headers[x-mcp-servername]
+      values:
+      - mcp-system/notify-tools
+    - key: request.headers[x-mcp-toolname]
+      notValues:
+      - notify_rob
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/security.istio.io/authorizationpolicy_v1.json
 apiVersion: security.istio.io/v1

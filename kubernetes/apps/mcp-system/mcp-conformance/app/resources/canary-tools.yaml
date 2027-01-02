@@ -21,6 +21,13 @@
       "virtualserver": "mcp-system/openwebui",
       "vs_header": null,
       "_mirrors": "kubernetes/apps/collab/open-webui/app/rotator-cronjob.yaml GATEWAY_URL (dials /openwebui/mcp; route mcp-gateway-openwebui sets the header)"
+    },
+    {
+      "name": "claude-jobs",
+      "path": "/claude-jobs/mcp/stateful",
+      "virtualserver": "mcp-system/claude-jobs",
+      "vs_header": null,
+      "_mirrors": "the in-cluster unattended Claude Code CronJob lane (ai ns, app.kubernetes.io/name=claude-jobs): dials /claude-jobs/mcp/stateful, sends no header; route mcp-gateway-claude-jobs sets it"
     }
   ],
   "_authz_negative_controls_readme": "Stage 3 call-time authorization (Check E). One per consumer profile: a read-only canary tool OUTSIDE that consumer's virtual server, called through the consumer's own route with spoofed headers. In dry-run the call runs and its Istio gateway span must carry a shadow deny from policy mcp-tool-authz-<consumer>; once enforced it must get 403 RBAC. Same HARD RULE as canary.tool: read-only only. spoof_headers must name a consumer that IS allowed the tool and a server/tool pair the probed consumer IS allowed (Check E flags a stale pair): a surviving client value then turns the deny into an allow and fails the control.",
@@ -60,6 +67,18 @@
         "X-Mcp-Toolname": "get_timestamp"
       },
       "_why": "flux-tools is outside Open WebUI's virtual server; the laptop may call it, and time_get_timestamp is an Open WebUI pair."
+    },
+    {
+      "profile": "claude-jobs",
+      "consumer": "claude-jobs",
+      "tool": "time_get_timestamp",
+      "args": {},
+      "spoof_headers": {
+        "X-Mcp-Consumer": "laptop",
+        "X-Mcp-Servername": "mcp-system/memory-tools",
+        "X-Mcp-Toolname": "search"
+      },
+      "_why": "time-tools is outside the claude-jobs virtual server; the laptop may call it, and memory_search is a claude-jobs pair."
     }
   ],
   "edge_gates": [
@@ -110,6 +129,18 @@
         {"name": "wrong path /openwebui/mcpx", "path": "/openwebui/mcpx", "values": [], "expect_status": 404},
         {"name": "no token", "auth": "none", "values": [], "expect_status": 401}
       ]
+    },
+    {
+      "_mirrors": "kubernetes/apps/mcp-system/mcp-gateway/app/httproute-claude-jobs.yaml + securitypolicy-claude-jobs.yaml: same shape, pinned to the read-only-plus-notify mcp-system/claude-jobs set used by the unattended CronJob lane. A spoofed wider header here would break that lane's boundary.",
+      "route": "mcp-gateway-claude-jobs",
+      "path": "/claude-jobs/mcp/stateful",
+      "cases": [
+        {"name": "spoofed laptop header", "values": ["mcp-system/laptop"], "expect_vs": "mcp-system/claude-jobs"},
+        {"name": "two lines, laptop then empty", "values": ["mcp-system/laptop", ""], "expect_vs": "mcp-system/claude-jobs"},
+        {"name": "wrong path /claude-jobs/mcpx", "path": "/claude-jobs/mcpx", "values": [], "expect_status": 404},
+        {"name": "no token", "auth": "none", "values": [], "expect_status": 401},
+        {"name": "invalid token", "auth": "invalid", "values": [], "expect_status": 401}
+      ]
     }
   ],
   "backends": [
@@ -119,7 +150,7 @@
     {"registration": "comfyui-tools", "prefix": "comfyui_", "canary": {"tool": "comfyui_get_system_stats", "args": {"action": "stats"}}},
     {"registration": "cooter-tools", "prefix": "cooter_", "canary": {"tool": "cooter_get_vehicles", "args": {}}},
     {"registration": "esphome-tools", "prefix": "esphome_", "canary": {"tool": "esphome_list_devices", "args": {}}, "pods": {"namespace": "home", "names": ["esphome-0"]}, "_pods_note": "the backend is the ESPHome Device Builder itself (its own /api/mcp), so a failure's pod state is the dashboard's; read by name under ../config-home's resourceNames-scoped Role"},
-    {"registration": "flux-tools", "prefix": "flux_", "canary": {"tool": "flux_get_flux_instance", "args": {}}, "_canary_note": "laptop-only: the tool is in the laptop virtualserver and absent from kagent/open-webui, so Check B runs against the laptop profile only. Read-only export of the FluxInstance/FluxReport; no external dependency"},
+    {"registration": "flux-tools", "prefix": "flux_", "canary": {"tool": "flux_get_flux_instance", "args": {}}, "_canary_note": "laptop and claude-jobs: the tool is in those two virtualservers and absent from kagent/open-webui, so Check B runs against those profiles only. Read-only export of the FluxInstance/FluxReport; no external dependency"},
     {"registration": "ghidra-tools", "prefix": "ghidra_", "canary": null, "canary_exclude_reason": "stateful/interactive RE session tools; 'no program currently open' is a normal idle state that would false-positive as a federation failure"},
     {"registration": "ghostfolio-tools", "prefix": "ghostfolio_", "canary": {"tool": "ghostfolio_get_accounts", "args": {}}},
     {"registration": "github-tools", "prefix": "github_", "canary": {"tool": "github_get_me", "args": {}}},

@@ -3,7 +3,7 @@
 
 Probes the Kuadrant mcp-gateway broker through the SAME public ingress path,
 auth mechanism, and per-consumer X-Mcp-Virtualserver scoping that each real
-consumer (kagent, laptop Claude, Open WebUI) actually uses -- never a
+consumer (kagent, laptop Claude, Open WebUI, the claude-jobs CronJobs) actually uses -- never a
 cluster-internal shortcut (docs/src/mcp_gateway_access_design.md Decision
 1b). The whole point: "tools/list said healthy, tools/call was dead" was the
 signature behind two real 2026-11-17 incidents, both invisible to CR status
@@ -29,7 +29,8 @@ Six check types:
 
   Edge gates -- the broker FAILS OPEN on a virtual server it does not know.
     Each consumer dials its own route (/kagent/mcp, /laptop/mcp,
-    /openwebui/mcp), which SETS X-Mcp-Virtualserver server-side; its gate sends
+    /openwebui/mcp, /claude-jobs/mcp), which SETS X-Mcp-Virtualserver
+    server-side; its gate sends
     a spoofed header and two header lines and requires exactly that route's own
     tool count, a wrong path and requires 404, and no or an invalid token and
     requires 401. The general /mcp route was removed (stage 2 step 7); one
@@ -255,6 +256,7 @@ CONSUMER_LABELS = {
     "kagent": "the kagent agents",
     "laptop": "Claude Code on the laptop",
     "open-webui": "Open WebUI chats",
+    "claude-jobs": "the unattended Claude Code CronJobs",
 }
 
 

@@ -193,11 +193,13 @@ is no end user), so the client ID is the identity.
 **The Claude Code CronJob lane (`claude-jobs`) is the first unattended consumer.**
 Unattended loops previously got no broker access, because the broker had no
 per-tool authorization. Stage 4 call-time enforcement (2026-12-27) is what
-changes that: the `claude-jobs` virtual server lists only the nine `flux_*` read
-tools, `kubectl_kubectl_get`, `kubectl_kubectl_describe`, `memory_search` and
-`notify_notify_rob` (the recipient-locked email to Rob), and a `tools/call`
-outside that set is denied at the gateway as it is for every other consumer.
-Pods dial the edge, so the lane's own CNP needs egress to the edge Envoy and no
+changes that: the `claude-jobs` virtual server lists 16 tools: eight `flux_*`
+read tools (no pod logs), `kubectl_kubectl_get`, `kubectl_kubectl_describe`,
+three GitHub issue and PR reads, two memory reads and `notify_notify_rob` (the
+recipient-locked email to Rob). A `tools/call` outside that set is denied at the
+gateway as it is for every other consumer. The gateway bounds only the lane's
+MCP tool surface. The pod also has shell tools and world egress, so the pod's
+own permission allowlist and CNP (`ai/claude-jobs`) bound the rest. Pods dial the edge, so the lane's own CNP needs egress to the edge Envoy and no
 rule is added in `mcp-system`. The route, SecurityPolicy, virtual server,
 generated authz and mcp-conformance profile land first; the Authelia client and
 the token rotator follow, so nothing dials the route until then.
@@ -1061,8 +1063,9 @@ remains the outer boundary; everything here tightens the inner one. Per
 unattended work — read-only surface + scoped RBAC, no mutating broker egress
 — is the primary control and is not replaced by any of the above. The
 `claude-jobs` consumer is the worked case: a read-only virtual server plus the
-notify sink, with call-time authorization enforced, and its pod's egress CNP as
-the outer boundary.
+notify sink, with call-time authorization enforced. The gateway bounds the MCP
+path only; the pod's permission allowlist and its egress CNP remain the outer
+boundary for everything else.
 
 ## Open questions
 

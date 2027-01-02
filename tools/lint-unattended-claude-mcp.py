@@ -13,8 +13,11 @@ mutating) tool surface than the one reviewed for it.
 This replaces the older "claude-runner never touches the broker" check, which
 predates per-consumer call-time authz.
 
-Scoped to PATHS named claude-jobs or claude-runner (a directory or filename
-component), so prose elsewhere that mentions these names is not scanned.
+Scoped to the lane's own app directories (`kubernetes/apps/ai/claude-jobs*/`
+and `kubernetes/apps/ai/claude-runner*/`). The gateway's per-consumer config
+(`mcp-system/.../*-claude-jobs.yaml`) legitimately names the other consumers
+and is out of scope. Markdown and comment lines are skipped: they describe
+the wiring, they don't wire anything.
 
 Usage:
     tools/lint-unattended-claude-mcp.py [PATH ...]
@@ -28,14 +31,15 @@ import re
 import sys
 from pathlib import Path
 
-LANE_PATH = re.compile(r"claude-(jobs|runner)", re.IGNORECASE)
-SUFFIXES = {".yaml", ".yml", ".json", ".sh", ".md", ""}
+LANE_PATH = re.compile(r"(?:^|/)kubernetes/apps/ai/claude-(?:jobs|runner)[^/]*/")
+SUFFIXES = {".yaml", ".yml", ".json", ".sh", ""}
+COMMENT = re.compile(r"^\s*#")
 
 # Another consumer's route, credential, or a client-chosen virtual server.
 FOREIGN = (
     (re.compile(r"X-Mcp-Virtualserver", re.IGNORECASE), "a client-chosen virtual-server header"),
     (re.compile(r"/(laptop|kagent|openwebui)/mcp\b"), "another consumer's route"),
-    (re.compile(r"mcp-(laptop|kagent|openwebui|conformance|gateway)-authelia"), "another consumer's Authelia client"),
+    (re.compile(r"(?<![\w-])mcp-(laptop|kagent|openwebui|conformance|gateway)-authelia\b"), "another consumer's Authelia client"),
     (re.compile(r"\bmcp-gateway-jwt-current\b"), "the laptop's gateway token"),
     (re.compile(r"\bkagent-mcp-gateway-jwt\b"), "kagent's gateway token"),
 )
@@ -51,7 +55,7 @@ def find_files(roots: list[Path]) -> list[Path]:
             found.add(root)
         elif root.is_dir():
             found.update(p for p in root.rglob("*") if p.is_file())
-    return sorted(p for p in found if LANE_PATH.search(str(p)) and p.suffix in SUFFIXES)
+    return sorted(p for p in found if LANE_PATH.search(p.as_posix()) and p.suffix in SUFFIXES)
 
 
 def lint_file(path: Path) -> list[str]:
@@ -59,6 +63,7 @@ def lint_file(path: Path) -> list[str]:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return []
+    text = "\n".join(line for line in text.splitlines() if not COMMENT.match(line))
     errors = [f"{path}: references {why} ({rx.pattern})" for rx, why in FOREIGN if rx.search(text)]
     for m in GATEWAY_URL.finditer(text):
         if not (m.group(1) or "").startswith(OWN_ROUTE):

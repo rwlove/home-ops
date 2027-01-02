@@ -48,7 +48,7 @@ Read-only, through the `flux_*` gateway tools:
 - FluxInstance health, controller versions and readiness.
 - Every Kustomization and HelmRelease that is not Ready, or is stalled,
   failing, or whose last attempted revision differs from the applied one.
-  Trace each to a root cause (`flux_trace_kubernetes_resource`, events, logs).
+  Trace each to a root cause (`flux_trace_kubernetes_resource`, events).
   When the FluxReport and the resource listing show none of these, there is
   nothing to trace: say "nothing to trace" and the step is complete. Do not
   trace healthy objects to fill the step.
@@ -56,7 +56,7 @@ Read-only, through the `flux_*` gateway tools:
 - Suspended objects. "Suspended in Git" under "This run" lists every
   `suspend: true` with the commit that set it; add anything the FluxReport
   shows suspended in the cluster (date those from the `disable-<app>` commit in
-  `git log`). `.agents/skills/flux-suspend.md` explains the convention. Never
+  the recent-commits file under "This run"). `.agents/skills/flux-suspend.md` explains the convention. Never
   propose resuming anything. Report a suspension only when it is stale: more
   than 14 days old, and either nothing explains it (no open issue, no comment
   beside the field, no memory entry) or the comment's own exit condition has
@@ -68,21 +68,28 @@ Read-only, through the `flux_*` gateway tools:
 
 ## Shell
 
-Run one plain command per call, with absolute paths. Use `git -C <dir> ...`,
-never `cd <dir> && ...`: a `cd` compound is refused. You cannot write files,
-push, or reach the network from the shell. If a command is refused, rewrite it
-to this form and keep going.
+Run one plain command per call, with absolute paths. The shell runs only the
+skill's three scripts, `python3 <checkout>/tools/lint-flux-ks.py`,
+`flux version --client`, `flux migrate --dry-run ...` and
+`git -C <checkout> status|rev-parse|ls-files`; anything else, including pipes,
+`cd` compounds and other commands, is refused. Use Read, Grep and Glob for
+everything else, and the recent-commits file for history. Put `validate.sh`'s
+bundle under `/tmp`. You cannot push or reach the network from the shell. If a
+command is refused, rewrite it to one of these forms or use a file tool, and
+keep going.
 
 ## 3. Fixes (gitops-knowledge)
 
-Check every proposed YAML change against the gitops-knowledge field index or
-the flux-schema-catalog MCP. This lane opens no PRs: put each fix in the report
+Check every proposed YAML change against the gitops-knowledge field index
+(the plugin's remote schema MCP is not available in this lane). This lane opens no PRs: put each fix in the report
 as a diff or exact edit, marked mechanical or needs-review.
 
 ## 4. Report
 
-Before sending, drop every finding that is already tracked (open issue or PR),
-accepted in memory, or by design per your persona. Then:
+Before sending, drop every finding that is already tracked (an open issue or PR
+in rwlove/home-ops: check with `github_search_issues` and
+`github_search_pull_requests`), accepted in memory (`memory_search`), or by
+design per your persona. Then:
 
 - One or more findings left: call `notify_notify_rob` once. Use subject
   `GitOps audit (cluster) <date>: <n> findings (<mode>)` and agent `gitops-operator`.

@@ -6,16 +6,19 @@
 #
 # Differences from the workstation run:
 #   * a fresh clone of the public repo per run, in the pod's scratch dir
-#   * report only: no draft PRs (the pod has no GitHub write token yet)
+#   * report only: no draft PRs (the pod has no GitHub write token)
 #   * the persona comes from the vault (the vault-bridge sidecar), the plugin
 #     from the image's local marketplace, the gateway through the claude-jobs
 #     consumer route
 #   * state (last good SHA, run logs) lives on the claude-jobs-state PVC
+#   * no secret is ever in an environment variable: Claude reads its token
+#     from a file descriptor, the gateway header comes from a headersHelper
 #
 # Usage: gitops-audit [--full] [--print-prompt]
-set -euo pipefail
+set -eEuo pipefail
 
 CONF=${CLAUDE_JOBS_CONF:-/etc/claude-jobs}
+SECRETS=${CLAUDE_JOBS_SECRETS:-/var/run/claude-jobs}
 STATE=${CLAUDE_JOBS_STATE:-/state}/gitops-audit
 WORK=${CLAUDE_JOBS_WORK:-/work}
 REPO_URL=${GITOPS_AUDIT_REPO_URL:-https://github.com/rwlove/home-ops.git}
@@ -27,10 +30,44 @@ for arg in "$@"; do
   case $arg in
     --full) force_full=1 ;;
     --print-prompt) print_prompt=1 ;;
-    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "gitops-audit: unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
+
+# A credential in the environment would be readable by every Bash tool call.
+if [[ -n ${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}${ANTHROPIC_AUTH_TOKEN:-} ]]; then
+  echo "gitops-audit: FATAL: a Claude credential is set in the environment; pass it as a file" >&2
+  exit 2
+fi
+
+# claude with its subscription token on fd 3, opened fresh for each call.
+cc() { CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=3 claude "$@" 3<"$SECRETS/oauth-token"; }
+mcp=(--mcp-config "$CONF/mcp.json")
+
+log=""
+# Minimal failure notice, so a broken run is never silent. If the gateway is
+# down this fails too; the Job then fails and the failed-Job alert is the signal.
+notify_failure() {
+  local rc=$1 reason=$2 note=${3:-}
+  (( print_prompt )) && return 0
+  cc -p --model haiku --permission-mode dontAsk "${mcp[@]}" \
+    --allowedTools ToolSearch mcp__lovenet-gateway__notify_notify_rob \
+    --max-turns 6 <<EOF || true
+Load the tool mcp__lovenet-gateway__notify_notify_rob with ToolSearch, then call
+it exactly once with agent "gitops-operator", subject "gitops-audit (cluster)
+run failed (exit $rc)" and body "The weekly in-cluster Flux GitOps audit exited
+$rc. Reason: $reason.$note Log: \`${log:-none}\` on the claude-jobs-state
+volume; \`kubectl -n ai logs job/<job>\`." Do nothing else.
+EOF
+}
+on_err() {
+  local rc=$? line=$1
+  trap - ERR
+  notify_failure "$rc" "the runner failed before the audit finished (line $line: ${BASH_COMMAND//\"/\'})"
+  exit "$rc"
+}
+trap 'on_err $LINENO' ERR
 
 mkdir -p "$STATE/runs" "$CLAUDE_CONFIG_DIR"
 # Keep the last 30 runs' logs and transcripts.
@@ -44,7 +81,7 @@ done
 agents_src=${CLAUDE_JOBS_AGENTS:-/etc/claude-agents}
 i=0
 until [[ -s $agents_src/gitops-operator.md ]]; do
-  (( ++i <= 60 )) || { echo "gitops-audit: FATAL: persona not synced after 300s" >&2; exit 1; }
+  (( ++i <= 60 )) || { echo "gitops-audit: persona not synced after 300s" >&2; false; }
   sleep 5
 done
 sleep 10
@@ -54,7 +91,7 @@ cp "$agents_src"/*.md "$CLAUDE_CONFIG_DIR/agents/"
 # The gitops-skills plugin, from the image's pinned local marketplace.
 claude plugin marketplace add "$PLUGIN_SRC" >/dev/null
 claude plugin install gitops-skills@fluxcd >/dev/null
-plugin_dir=$PLUGIN_SRC
+sk=$PLUGIN_SRC/skills/gitops-repo-audit/scripts
 
 repo=$WORK/home-ops
 git clone --quiet --filter=blob:none --no-checkout "$REPO_URL" "$repo"
@@ -75,6 +112,12 @@ if [[ $mode == incremental ]]; then
     -- kubernetes bootstrap | grep -E '\.ya?ml$' || true)
 fi
 
+# History the agent would otherwise need `git log` for (it gets no git
+# history commands: their --output flags write files).
+ctx=$WORK/context
+mkdir -p "$ctx"
+git -C "$repo" log -n 500 --date=short --format='%ad %h %s' >"$ctx/git-log.txt"
+
 flux_client=$(flux version --client 2>/dev/null | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
 # Suspended-in-Git inventory, computed here so the stale-suspend check never
 # depends on the agent remembering to look.
@@ -93,6 +136,8 @@ prompt="$(cat "$CONF/gitops-audit-prompt.md")
 - Audit checkout: $repo (detached at origin/main $head)
 - Last good run: ${last:-none}
 - Draft PRs: disabled (the in-cluster lane is report only)
+- Recent commits (\`date hash subject\`, newest first): $ctx/git-log.txt
+- Skill scripts: $sk
 - Runner Flux CLI: ${flux_client:-missing}
 - Suspended in Git (\`suspend: true\`):
 ${suspends:-  (none)
@@ -106,13 +151,19 @@ if (( print_prompt )); then
   exit 0
 fi
 
-mcp=(--mcp-config "$CONF/mcp.json")
+# Permissions. Tested against a fixture (2027-01-02): a leading-wildcard rule
+# let any command through, and helm/kustomize/find/git grep|diff|log/sort/yq
+# each have a flag that runs or writes (date -f echoes a file), so the shell gets only the pinned
+# skill scripts and a few inert commands. Read is scoped to the job's own
+# trees; the deny rules (which also bind Grep and Glob) keep out the
+# pseudo-filesystems and the mounted secrets.
 allowed=(
-  Read Grep Glob Skill ToolSearch TodoWrite
+  Grep Glob Skill ToolSearch TodoWrite
+  "Read(/$repo/**)" "Read(/$PLUGIN_SRC/**)" "Read(/$STATE/**)" "Read(/$ctx/**)"
+  "Read(/$CLAUDE_CONFIG_DIR/plugins/**)" "Read(/$CLAUDE_CONFIG_DIR/agents/**)"
   mcp__lovenet-gateway__flux_get_flux_instance
   mcp__lovenet-gateway__flux_get_kubernetes_api_versions
   mcp__lovenet-gateway__flux_get_kubernetes_events
-  mcp__lovenet-gateway__flux_get_kubernetes_logs
   mcp__lovenet-gateway__flux_get_kubernetes_metrics
   mcp__lovenet-gateway__flux_get_kubernetes_resources
   mcp__lovenet-gateway__flux_read_flux_doc
@@ -121,23 +172,26 @@ allowed=(
   mcp__lovenet-gateway__kubectl_kubectl_get
   mcp__lovenet-gateway__kubectl_kubectl_describe
   mcp__lovenet-gateway__memory_search
+  mcp__lovenet-gateway__memory_get_entity
+  mcp__lovenet-gateway__github_search_issues
+  mcp__lovenet-gateway__github_search_pull_requests
+  mcp__lovenet-gateway__github_pull_request_read
   mcp__lovenet-gateway__notify_notify_rob
-  mcp__plugin_gitops-skills_flux-schema-catalog
-  "Bash(flux schema *)" "Bash(flux-schema *)" "Bash(flux migrate *)" "Bash(flux envsubst *)"
-  "Bash(flux version *)" "Bash(*/gitops-repo-audit/scripts/*)"
-  "Bash(ls *)" "Bash(cat *)" "Bash(head *)" "Bash(tail *)" "Bash(wc *)"
-  "Bash(grep *)" "Bash(find *)" "Bash(sort *)" "Bash(uniq *)"
-  "Bash(sed -n *)" "Bash(jq *)" "Bash(yq *)" "Bash(date *)"
-  "Bash(kubectl kustomize *)" "Bash(kustomize build *)" "Bash(helm template *)"
-  "Bash(python3 $repo/tools/lint-flux-ks.py *)"
-  "Bash(git -C $repo status *)" "Bash(git -C $repo log *)" "Bash(git -C $repo diff *)"
-  "Bash(git -C $repo show *)" "Bash(git -C $repo rev-parse *)" "Bash(git -C $repo ls-files *)"
-  "Bash(git -C $repo grep *)"
+  "Bash(python3 $repo/tools/lint-flux-ks.py)" "Bash(python3 $repo/tools/lint-flux-ks.py *)"
+  "Bash(flux version --client)" "Bash(flux migrate --dry-run *)"
+  "Bash(git -C $repo status)" "Bash(git -C $repo status *)"
+  "Bash(git -C $repo rev-parse *)" "Bash(git -C $repo ls-files *)"
 )
+for s in discover validate check-deprecated; do
+  allowed+=("Bash($sk/$s.sh)" "Bash($sk/$s.sh *)" "Bash(bash $sk/$s.sh *)")
+done
 disallowed=(
-  "Bash(git push *)" "Bash(git -C * push *)" "Bash(git -C * commit *)"
-  "Bash(git -C * reset *)" "Bash(git -C * checkout *)" "Bash(git -C * clean *)"
-  "Bash(gh *)" "Bash(curl *)" "Bash(kubectl apply *)" "Bash(kubectl delete *)"
+  "Read(//proc/**)" "Read(//sys/**)" "Read(//dev/**)" "Read(//run/**)" "Read(//var/**)"
+  "Read(//etc/**)" "Read(/$SECRETS/**)"
+  "Bash(echo *)" "Bash(printf *)" "Bash(env *)" "Bash(printenv *)"
+  # The plugin's remote schema MCP is a third-party endpoint the agent could
+  # send arbitrary text to; the local field index covers the same ground.
+  mcp__plugin_gitops-skills_flux-schema-catalog
   Edit Write NotebookEdit WebFetch WebSearch
 )
 
@@ -147,9 +201,9 @@ echo "gitops-audit: mode=$mode head=$head last=${last:-none} log=$log"
 # Preflight: the persona must actually bind its gateway tools. A session that
 # lacks them still exits 0 and reports a clean, shallow audit (2026-12-12: a
 # partial-name wildcard in the persona's tools: list bound none of them). It
-# also proves the subscription token works before the long run starts.
-want_flux=9
-bound=$(claude -p --agent gitops-operator --model haiku --max-turns 1 "${mcp[@]}" \
+# also proves the token works before the long run starts.
+want_flux=8
+bound=$(cc -p --agent gitops-operator --model haiku --max-turns 1 "${mcp[@]}" \
   --output-format stream-json --verbose --allowedTools ToolSearch \
   <<<"Reply OK." 2>/dev/null |
   jq -rR 'fromjson? | select(.type == "system" and .subtype == "init") | .tools[]' || true)
@@ -163,19 +217,21 @@ if (( n_flux != want_flux || n_notify != 1 )); then
 else
   transcript="${log%.log}.jsonl"
   set +e
+  trap - ERR
   # dontAsk: only the allowlist applies; anything else is refused, not asked.
   # --max-budget-usd caps one run (a list-price estimate, not the bill).
-  claude -p --agent gitops-operator --permission-mode dontAsk "${mcp[@]}" \
+  cc -p --agent gitops-operator --permission-mode dontAsk "${mcp[@]}" \
     --output-format stream-json --verbose \
     --allowedTools "${allowed[@]}" \
     --disallowedTools "${disallowed[@]}" \
-    --add-dir "$repo" "$STATE" "$plugin_dir" \
+    --add-dir "$repo" "$STATE" "$PLUGIN_SRC" "$ctx" \
     --max-budget-usd "${GITOPS_AUDIT_MAX_BUDGET_USD:-15}" \
     --max-turns 200 <<<"$prompt" 2>&1 | tee "$transcript" |
     jq -rR --unbuffered 'fromjson? | select(.type == "result") | .result // empty' |
     tee "$log"
   rc=${PIPESTATUS[0]}
   set -e
+  trap 'on_err $LINENO' ERR
 
   # Coverage gate. The agent's own "COVERAGE: complete" is not evidence: on
   # 2026-12-12 it printed that line after saying it skipped the security
@@ -204,7 +260,7 @@ else
     rc=4
     reason="incomplete run: ${coverage:-no COVERAGE line}"
   fi
-  [[ -n $reason ]] && echo "gitops-audit: $reason" | tee -a "$log"
+  [[ -z $reason ]] || echo "gitops-audit: $reason" | tee -a "$log"
 
   # Subjects of the findings mails the session actually sent, so a failure
   # notice can say a findings mail already went out.
@@ -224,9 +280,7 @@ if (( rc == 0 )); then
   exit 0
 fi
 
-# The session failed, so it cannot be trusted to have mailed anything: send a
-# minimal failure notice. If the gateway itself is down this fails too; the
-# Job then exits non-zero and the failed-Job alert is the signal.
+trap - ERR
 mailed_note=""
 if [[ -n $mailed ]]; then
   subjects=$(paste -sd ';' <<<"$mailed" | sed 's/;/"; "/g')
@@ -234,14 +288,5 @@ if [[ -n $mailed ]]; then
 findings stand, but the audit behind them is incomplete, so the next run \
 covers the same changes again."
 fi
-claude -p --model haiku --permission-mode dontAsk "${mcp[@]}" \
-  --allowedTools ToolSearch mcp__lovenet-gateway__notify_notify_rob \
-  --max-turns 6 <<EOF || true
-Load the tool mcp__lovenet-gateway__notify_notify_rob with ToolSearch, then call
-it exactly once with agent "gitops-operator", subject "gitops-audit (cluster)
-run failed (exit $rc)" and body "The weekly in-cluster Flux GitOps audit exited
-$rc. Reason: ${reason:-the session exited non-zero}.$mailed_note Log: \`$log\`
-on the claude-jobs-state volume; \`kubectl -n ai logs job/<job>\`." Do nothing
-else.
-EOF
+notify_failure "$rc" "${reason:-the session exited non-zero}" "$mailed_note"
 exit "$rc"

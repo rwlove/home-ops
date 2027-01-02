@@ -8,12 +8,13 @@ metadata:
     app.kubernetes.io/name: claude-jobs
 spec:
   # Weekly Flux GitOps audit (gitops-operator persona + fluxcd/agent-skills),
-  # report only. Shadows the workstation timer (Sat 09:00 ET) an hour later
-  # until two gated cluster runs pass; then the workstation timer retires. See
-  # ../README.md. Ships suspended: test with
+  # report only. Sat 02:30 ET: off-hours, so an unattended run doesn't draw on
+  # the subscription quota while interactive sessions are likely. Shadows the
+  # workstation timer (Sat 09:00 ET) until two gated cluster runs pass; then
+  # the workstation timer retires. See ../README.md. Ships suspended: test with
   #   kubectl -n ai create job --from=cronjob/claude-jobs-gitops-audit gitops-audit-test
   suspend: true
-  schedule: "0 10 * * 6"
+  schedule: "30 2 * * 6"
   timeZone: America/New_York
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
@@ -106,20 +107,12 @@ spec:
                 - name: TZ
                   value: America/New_York
                 # The claude-jobs MCP consumer route (read-only virtual server,
-                # per-call authz at the gateway). mcp.json reads these two.
+                # per-call authz at the gateway). mcp.json reads the URL; its
+                # headersHelper reads the bearer from /var/run/claude-jobs.
+                # No secret is an env var: a Bash tool call can read the
+                # environment, so both credentials are files (see secrets).
                 - name: MCP_GATEWAY_URL
                   value: https://mcp.${SECRET_DOMAIN}/claude-jobs/mcp/stateful
-                - name: MCP_GATEWAY_AUTHORIZATION
-                  valueFrom:
-                    secretKeyRef:
-                      # Minted daily by the claude-jobs-mcp-auth rotator.
-                      name: claude-jobs-mcp-gateway-jwt
-                      key: authorization
-                - name: CLAUDE_CODE_OAUTH_TOKEN
-                  valueFrom:
-                    secretKeyRef:
-                      name: claude-jobs-secret
-                      key: CLAUDE_CODE_OAUTH_TOKEN
               securityContext:
                 allowPrivilegeEscalation: false
                 readOnlyRootFilesystem: true
@@ -150,6 +143,9 @@ spec:
                   readOnly: true
                 - name: state
                   mountPath: /state
+                - name: secrets
+                  mountPath: /var/run/claude-jobs
+                  readOnly: true
                 - name: tmp
                   mountPath: /tmp
           volumes:
@@ -175,6 +171,25 @@ spec:
             - name: state
               persistentVolumeClaim:
                 claimName: claude-jobs-state
+            # Both credentials as files. The runner passes the Claude token on
+            # a file descriptor per call; the agent's Read rules deny //var.
+            # Not subPath mounts, so the daily gateway-token rotation lands in
+            # a running pod.
+            - name: secrets
+              projected:
+                defaultMode: 0o440
+                sources:
+                  - secret:
+                      name: claude-jobs-secret
+                      items:
+                        - key: oauth-token
+                          path: oauth-token
+                  - secret:
+                      # Minted daily by the claude-jobs-mcp-auth rotator.
+                      name: claude-jobs-mcp-gateway-jwt
+                      items:
+                        - key: authorization
+                          path: mcp-authorization
             - name: tmp
               emptyDir:
                 medium: Memory

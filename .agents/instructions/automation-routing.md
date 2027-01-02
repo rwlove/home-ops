@@ -55,7 +55,11 @@ Recipe for any Claude-tier recurring job:
 2. **Permissions:** an explicit `--allowedTools` / `--disallowedTools`
    allowlist, never skip-permissions. Cap `--max-turns`. `--allowedTools` is
    variadic: put a single-value flag between it and the positional prompt or it
-   swallows the prompt.
+   swallows the prompt. Allow only shell commands that can't run, write or
+   echo an arbitrary file (a leading-wildcard rule matches anything; helm,
+   kustomize, find, yq, `git log`/`diff` and `date -f` all can), and keep
+   credentials out of the environment: pass them as files (see
+   `kubernetes/apps/ai/claude-jobs/README.md`).
 3. **Preflight (deterministic):** prove the persona actually binds its MCP
    tools by reading the stream-json `init` event. A partial wildcard in a
    persona's `tools:` (for example `mcp__lovenet-gateway__flux_*`) binds

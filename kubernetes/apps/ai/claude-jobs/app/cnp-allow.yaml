@@ -13,6 +13,15 @@ spec:
   enableDefaultDeny:
     egress: false
     ingress: false
+  # The job runs a model with a shell tool, so it gets no path to the rest of
+  # the ai namespace: the baseline allow-intra-namespace policy would
+  # otherwise let it reach every ai pod (kagent, litellm, the MCP backends
+  # behind the gateway). Deny beats any allow. Its sidecar is in the same pod,
+  # over localhost, so this doesn't touch the vault bridge.
+  egressDeny:
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: ai
   egress:
     # The MCP gateway edge (network ns Envoy): the claude-jobs consumer route,
     # whose read-only virtual server the gateway enforces per tool call. Pod
@@ -40,12 +49,15 @@ spec:
         - ports:
             - port: "5984"
               protocol: TCP
-    # External HTTPS: api.anthropic.com (the subscription runtime), github.com
-    # (the public home-ops clone) and the gitops-skills plugin's remote
-    # flux-schema-catalog MCP. FQDN pinning is inert for A-only records here,
-    # so this is world:443 (repo precedent: feature-advisor, khoj).
-    - toEntities:
-        - world
+    # External HTTPS, by name (the ai/feature-advisor pattern; toFQDNs binds on
+    # the queried name since CoreDNS autopath went off, #12482):
+    # api.anthropic.com (the subscription runtime), github.com (the public
+    # home-ops clone) and schemas.fluxoperator.dev (flux-schema's catalog,
+    # which the audit's validate.sh fetches). Nothing else leaves the cluster.
+    - toFQDNs:
+        - matchName: api.anthropic.com
+        - matchName: github.com
+        - matchName: schemas.fluxoperator.dev
       toPorts:
         - ports:
             - port: "443"

@@ -1,0 +1,44 @@
+---
+# TODO: apply schema
+apiVersion: mcp.kuadrant.io/v1
+kind: MCPVirtualServer
+metadata:
+  name: claude-jobs
+  labels:
+    mcp.kuadrant.io/managed: "true"
+spec:
+  # Tool surface for the in-cluster unattended Claude Code CronJob lane
+  # (namespace ai, pods labelled app.kubernetes.io/name=claude-jobs). The lane
+  # cannot choose its own virtual server: it reaches the broker only through the
+  # `mcp-gateway-claude-jobs` HTTPRoute, which sets
+  # `X-Mcp-Virtualserver: mcp-system/claude-jobs` server-side, and its
+  # SecurityPolicy admits only the `mcp-claude-jobs` Authelia client. Exact
+  # federated names (prefix + native name); regenerate when a backend's tools change.
+  #
+  # Unattended, so the surface is read-only plus one sink: Flux and Kubernetes
+  # reads (flux_*, kubectl get/describe), GitHub issue/PR reads (github-mcp runs
+  # --read-only) so the audit can drop already-tracked findings, memory reads,
+  # and notify_notify_rob (the recipient-locked email to Rob). No write, delete,
+  # restart or apply tool, no kubectl generic/exec, and no pod-log tool
+  # (flux_get_kubernetes_logs and kubectl_kubectl_logs are left out: logs can
+  # carry media file names and findings go out by email). This lane previously had no broker access
+  # at all; it is admitted now that stage 4 call-time authorization is enforced
+  # (authorizationpolicy-tool-authz.yaml, generated from this list by
+  # tools/gen-mcp-tool-authz.py: regenerate it after any edit here).
+  tools:
+    - flux_get_flux_instance
+    - flux_get_kubernetes_api_versions
+    - flux_get_kubernetes_events
+    - flux_get_kubernetes_metrics
+    - flux_get_kubernetes_resources
+    - flux_read_flux_doc
+    - flux_search_flux_docs
+    - flux_trace_kubernetes_resource
+    - github_pull_request_read
+    - github_search_issues
+    - github_search_pull_requests
+    - kubectl_kubectl_describe
+    - kubectl_kubectl_get
+    - memory_get_entity
+    - memory_search
+    - notify_notify_rob

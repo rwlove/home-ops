@@ -123,6 +123,36 @@ Reloader.
 - `low` and `high` are separate mounts. A move between them is always copy,
   verify, remove.
 
+## NFS self-test
+
+`app/nfs-selftest-jobs.yaml` holds three Jobs that run `mediaops
+nfs-selftest` on the real shares (what it checks: the image README, "NFS
+self-test"). Every Job is created suspended, so merging runs nothing. The
+tests write only under a dot-prefixed scratch directory inside each share
+and remove their own run directory.
+
+| Job | Runs |
+|---|---|
+| `mediaops-nfs-selftest` | the one-client suite on `high` and `low`, plus the EXDEV check (the `high` volume mounted twice) |
+| `mediaops-nfs-selftest-handoff-writer`, `-reader` | the two-client handoff check; anti-affinity puts them on two different nodes |
+
+To run one, after bumping the image to a release that includes the
+subcommand (v0.2.0 predates it):
+
+```sh
+kubectl -n media patch job mediaops-nfs-selftest --type=merge -p '{"spec":{"suspend":false}}'
+kubectl -n media logs job/mediaops-nfs-selftest
+```
+
+For the handoff, unsuspend the writer and the reader within the handoff
+timeout (5m) of each other. Both need a node with
+`home-ops.io/mediaops=true`, so the reader stays Pending until a second
+node is labelled. Flux creates the Jobs once and never updates them
+(`ssa: IfNotPresent`), so unsuspending is not reverted; a Job removed by
+its TTL comes back suspended. The scratch volumes are
+`mediaops-selftest-{high,low}-pv`, read-write, on the same exports as the
+roots.
+
 ## Alerts
 
 `app/prometheusrule.yaml`, tested by `app/prometheusrule.test.yaml`.

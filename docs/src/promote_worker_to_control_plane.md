@@ -140,11 +140,11 @@ single-replica:
   tool calls.
 - **Ceph OSD on the worker** — needs `ceph osd out N` and rebalance
   before drain.
-- **Ceph mon on the worker** — mons run only on the hosts listed in the
-  CephCluster's `placement.mon`, one per power domain (worker1, master2,
-  worker7 since 2027-01-02, #368). An unlisted worker has no mon; skip
-  Phase 0. A listed worker whose etcd would share its root disk with the
-  mon store (the reason master1 is unlisted) must hand its mon to another
+- **Ceph mon on the worker** — 5 mons run only where the CephCluster's
+  `placement.mon` allows: worker1, worker3, master2, worker2, and one on
+  any beast VM (since 2027-01-02, #368). A worker with no mon pod skips
+  Phase 0. A mon host whose etcd would share its root disk with the mon
+  store (the reason master1 is excluded) must hand its mon to another
   host first; see
   [Phase 0](#phase-0--move-the-ceph-mon-off-the-worker).
 
@@ -160,8 +160,8 @@ Skip if `kubectl -n rook-ceph get pods -l app=rook-ceph-mon -o wide`
 shows no mon on the worker.
 
 Why first: Rook pins an existing mon to its node. When the mon's host
-leaves the list or can't run it, that mon goes Pending and Ceph runs on
-2/3 mons until Rook fails it over. Because the pod is *unschedulable*,
+leaves the list or can't run it, that mon goes Pending and Ceph runs
+one mon short (4/5) until Rook fails it over. Because the pod is *unschedulable*,
 Rook waits **two** `mon` health timeouts (2 × 10m) before doing so (rook
 `pkg/operator/ceph/cluster/mon/health.go`, "retry only once before the
 mon failover if the mon pod is not scheduled"). Observed 2026-11-21 when
@@ -171,18 +171,18 @@ and the operator's mon rollout held the `rook-ceph-cluster` HelmRelease
 Doing it now, deliberately, keeps that 2/3 window away from the 2/2 etcd
 window in Phase 1.
 
-The list has exactly one host per power domain and no spare, so a
+Outside beast, each power domain's eligible hosts all carry a mon, so a
 failover needs somewhere to go:
 
-1. Add a replacement host **from the same power domain** (check NetBox)
-   to `placement.mon` in
+1. Add a replacement host **from the same power domain** (check NetBox;
+   it needs a `topology.rook.io/chassis` label) to `placement.mon` in
    `kubernetes/apps/rook-ceph/rook-ceph/cluster/helmrelease.yaml`, and
    merge it. An edit to `placement.mon` makes Rook restart every mon in
    turn. Wait until that roll finishes (each `rook-ceph-mon-*` pod on a new
    ReplicaSet, the CephCluster `Ready`) before the next step. Stopping a
    mon mid-roll stalls the roll (`EBUSY` on `ok-to-stop`) and can leave
    quorum on one mon for a moment (2027-01-02).
-2. Confirm Ceph is `HEALTH_OK` with all 3 mons in quorum (`ceph -s`).
+2. Confirm Ceph is `HEALTH_OK` with all 5 mons in quorum (`ceph -s`).
 3. Cordon the worker so the replacement mon can't be placed back on it:
 
    ```sh
@@ -203,7 +203,7 @@ failover needs somewhere to go:
    kubectl -n rook-ceph logs deploy/rook-ceph-operator -f | grep op-mon
    ```
 
-6. Verify 3/3 mons in quorum, none on the worker, `HEALTH_OK`, before
+6. Verify 5/5 mons in quorum, none on the worker, `HEALTH_OK`, before
    starting Phase 1. Leave the worker cordoned — Phase 2 cordons it
    anyway. Then remove the worker from `placement.mon` in a follow-up PR
    (no mon runs there, so nothing is stranded).

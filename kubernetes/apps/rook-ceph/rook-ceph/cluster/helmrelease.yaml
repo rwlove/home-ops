@@ -141,9 +141,20 @@ spec:
       # root disk doesn't touch etcd. master3 is a beast VM. Scoped to `mon`
       # only — `placement.all` would also move the OSDs and mgr.
       #
-      # Four hosts are listed for three mons, so a failover always has a free
-      # host. worker2 was left out 2026-12-27 to 2026-12-28 while a failing
-      # DIMM was found and replaced (Vikunja #608); its mon moved to master2.
+      # One mon per power domain, so Ceph keeps quorum if EITHER rack UPS is
+      # lost (Vikunja #368): worker1 is on UPS-3000 only, master2 on UPS-1500
+      # only, and worker7 is a beast VM (beast's two PSUs are fed by both UPSes).
+      # With 3 mons over 2 UPSes, no split survives both failures without that
+      # dual-fed third domain, and a 5-mon layout needs it too. The list is
+      # exactly one host per domain on purpose: Rook never puts two mons on one
+      # node, so the layout can't drift, but a failover has no spare host. A
+      # mon whose node is down waits for it (2/3 quorum meanwhile); a node lost
+      # for good needs its replacement edited in here, from the SAME power
+      # domain. worker7 is the only beast VM with memory-request headroom for
+      # the 640Mi mon (worker4-6 sit at 99%, 2027-01-02). master1 stays out
+      # (etcd disk, above). Check the power domains in NetBox before editing.
+      # TRANSITION (2027-01-02): worker3 stays listed until mon q moves off it
+      # to worker7; a follow-up PR removes it.
       # Before removing a host from the list, check that no mon runs there, or
       # that mon is stranded (see the failover note below).
       #
@@ -157,13 +168,12 @@ spec:
       # and scale its deployment to 0 (docs/src/promote_worker_to_control_plane.md
       # Phase 0); Rook fails it over to a free listed host.
       #
-      # Never schedule a mon on the beast chassis either (#209). worker4-7 are
-      # KVM guests on one physical host, so three mons there are one failure
-      # domain: a beast outage (the CS10 reinstall window, a power event) drops
-      # all of them and takes Ceph quorum, and every ceph-block / CephFS volume,
-      # down with it. The chassis label is the same one the pools' failureDomain
-      # uses (init/nodes.sh CEPH_CHASSIS), so "beast" means the same thing here.
-      # The chassis term is kept as a guard alongside the host list.
+      # At most ONE mon on the beast chassis (#209, #368). worker4-7 are KVM
+      # guests on one physical host, so two or more mons there are one failure
+      # domain: a beast outage (a reboot, a power event) would take quorum and
+      # every ceph-block / CephFS volume down with it. Listing a single beast
+      # VM is what enforces this; the old `chassis NotIn beast` guard was
+      # dropped so that one mon can live there.
       placement:
         mon:
           nodeAffinity:
@@ -175,12 +185,8 @@ spec:
                       values:
                         - "master2.${SECRET_DOMAIN}"
                         - "worker1.${SECRET_DOMAIN}"
-                        - "worker2.${SECRET_DOMAIN}"
                         - "worker3.${SECRET_DOMAIN}"
-                    - key: topology.rook.io/chassis
-                      operator: NotIn
-                      values:
-                        - beast
+                        - "worker7.${SECRET_DOMAIN}"
         osd:
           # Rook only provisions OSDs on nodes whose every taint the OSD
           # placement tolerates, PreferNoSchedule included

@@ -4,35 +4,44 @@ This file is the decision layer: *what runs where*. It exists to stop two
 failure modes: Claude-tier work burning the Max subscription that also feeds
 interactive sessions, and unattended loops reaching a mutating surface.
 
-There is **no in-cluster Claude/Anthropic execution lane**. The `claude-runner`
-app (CronJobs + shell) was retired in #14043 and Hermes was removed in
-PRs #14724, #14688 and #14851. Claude Code runs only interactively or on the
-workstation. In-cluster automation runs on local models and costs zero
-Anthropic tokens.
+Claude Code runs interactively, on workstation timers, and in the cluster as
+unattended CronJobs in `ai/claude-jobs` (plus the older single-purpose
+`ai/feature-advisor`). The retired `claude-runner` app (a shell pod and
+CronJobs, retired in #14043) and Hermes (#14724, #14688, #14851) are not coming back: there is no
+in-cluster interactive shell and no always-on Claude service. Everything else
+in-cluster runs on local models and costs zero Anthropic tokens.
 
 ## Execution lanes — pick one deliberately
 
 | Lane | Use for | Cost |
 |---|---|---|
 | **Interactive** (laptop or workstation `claude`) | Exploratory, iterative, needs judgment or approval; anything destructive | Max quota (interactive) |
-| **Workstation Claude timer** (systemd user timer, headless `claude -p --agent <persona>`) | Recurring, unattended, needs Claude reasoning / multi-step tool use, read-mostly; output is an email plus at most a few draft PRs | Max quota (unattended) |
+| **In-cluster Claude job** (`ai/claude-jobs` CronJob, headless `claude -p --agent <persona>`) | Recurring, unattended, needs Claude reasoning / multi-step tool use, read-only; output is an email (draft PRs later). The default for new Claude-tier jobs: it doesn't depend on a laptop being awake | Max quota (unattended) |
+| **Workstation Claude timer** (systemd user timer, same shape) | Claude-tier jobs that need workstation-only state or tools (today: draft PRs through pre-commit + `flate`) | Max quota (unattended) |
 | **local-cron + kagent** (`ai/local-cron`, `ai/kagent`) | Summarize / classify / triage / digest on a schedule; read-only agent checks; PR-only doers | **Zero Anthropic tokens** |
 | **Windmill** (`home/windmill`) | Deterministic scheduled flows with no model in the loop (e.g. `workaround-watcher`, `windmill-failure-watcher`) | None |
 | **Not automated** | One-off, destructive, high blast radius, or needs human approval | — |
 
 Default to **local-cron/kagent** for anything that is really summarize,
-classify or triage (HOMELAB-SPEC Layer 6). Use the workstation timer only when
-a local model cannot do the reasoning or tool use. Needs a mutating cluster
+classify or triage (HOMELAB-SPEC Layer 6). Use a Claude-tier lane only when a
+local model cannot do the reasoning or tool use, and prefer the in-cluster job
+over a workstation timer. Needs a mutating cluster
 tool (kubectl apply, HA/Omada control)? It is **not unattended**: do it
 interactively with Rob as the gate.
 
-## Workstation Claude timer
+## Claude-tier jobs: in-cluster and workstation
 
-The pattern is installed from git by the private ansible repo (role
+**In-cluster** (`kubernetes/apps/ai/claude-jobs/`, its README is authoritative
+for mechanics): the `claude-runner` image, the subscription token, the persona
+from the vault, a fresh public clone, and the gateway's `claude-jobs` consumer
+route. The first job is the weekly Flux GitOps audit, report only, shadowing
+the workstation timer until two gated cluster runs pass.
+
+**Workstation:** installed from git by the private ansible repo (role
 `desktop/gitops_audit`, rwlove/ansible#97/#98). The first instance is the
 weekly Flux GitOps audit: the `gitops-operator` persona plus
 fluxcd/agent-skills, Saturday 09:00 ET, a problems-only email and at most 3
-draft PRs. It runs on the workstation, not in the cluster.
+draft PRs.
 The second is the weekly reference-repo review (role
 `desktop/reference_repo_review`, skill `.agents/skills/reference-repo-review.md`):
 Saturday 03:30 ET, report emailed at 05:00 ET, and at most one draft PR
@@ -57,8 +66,9 @@ Recipe for any Claude-tier recurring job:
 5. **Failure path:** a failed preflight, gate or run sends a minimal
    failure-notice email. State advances only on a gated success.
 6. **Sink:** problems-only email via `notify_notify_rob`. No all-clear mail.
-7. **Reproducible:** timer, unit, runner and persona wiring all come from
-   git (ansible). No hand-edited workstation state.
+7. **Reproducible:** the CronJob or timer, runner and prompt come from git
+   (home-ops or ansible); the persona comes from the vault. No hand-edited
+   state.
 8. **Cadence:** weekly by default; justify anything faster against quota.
 
 ## local-cron + kagent
@@ -89,19 +99,23 @@ Adding a CronJob:
    truly needs it), `k8tz.io/inject: "false"`, `activeDeadlineSeconds`,
    `backoffLimit`, `concurrencyPolicy: Forbid`.
 4. **CNP:** narrow egress only; add the job to the destination's ingress
-   allowlist (Prometheus, Loki) or the drop is silent. **Never the MCP
-   broker.**
+   allowlist (Prometheus, Loki) or the drop is silent. A local-cron job reaches
+   gateway tools through kagent, never by dialing the gateway itself.
 5. **Sink:** private email via notify-mcp. Public (GitHub issue) only for
    genuinely public content.
 6. Emit a last-run signal so a silently broken job is visible.
 
-## Unattended loops never get the broker
+## Unattended loops and the MCP gateway
 
-The MCP broker has no per-tool authz, so reachability means the full mutating
-surface. Unattended work (CronJobs, workstation timers) uses read-only
-Prometheus/Loki/APIs and scoped RBAC, never the mutating broker surface.
-`tools/lint-claude-runner-no-broker.py` blocks `claude-runner`-named paths
-wired to the broker; the rule applies to any unattended lane.
+Since stage 4 (2026-12-27) the gateway enforces each consumer's virtual server
+on every `tools/call` (`docs/src/mcp_gateway_access_design.md`). An unattended
+Claude lane therefore gets the gateway only as its **own** consumer:
+`claude-jobs`, whose virtual server is read-only tools plus the email sink. It
+never borrows the laptop's or kagent's route or token, and never picks a
+virtual server by header. A job that needs another tool adds a read-only tool
+to the `claude-jobs` virtual server; a job that needs a mutating tool is not
+unattended. `tools/lint-unattended-claude-mcp.py` enforces this for
+`claude-jobs`/`claude-runner`-named paths.
 
 ## Quota governance
 

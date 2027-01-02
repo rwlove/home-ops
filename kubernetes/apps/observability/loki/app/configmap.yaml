@@ -54,6 +54,23 @@ data:
               category: logs
             annotations:
               summary: "Zigbee2mqtt data requests are failing on {{ $value }} devices at once (coordinator or radio fault)"
+          # Silent radio stall: the coordinator socket stays open but the radio
+          # stops passing traffic, so z2m logs no errors and the rule above never
+          # fires. z2m logs one "MQTT publish" line per device message; the 30d
+          # floor (2027-01-02) is ~850/h, so 30m with none is unambiguous. The
+          # home-assistant guard keeps a cluster-wide log-shipping outage from
+          # firing it. 30d backtest: fired twice, both real z2m outages of 30m+
+          # (pod Pending 2026-12-08, drain 2026-12-28), which the StatefulSet
+          # alerts also catch; the stall itself is what only this rule sees.
+          - alert: ZigbeeNoDeviceTraffic
+            expr: |
+              absent_over_time({app="zigbee2mqtt"} |= "MQTT publish" [30m]) and on() (sum(count_over_time({app="home-assistant"} [30m])) > 0)
+            for: 5m
+            labels:
+              severity: warning
+              category: logs
+            annotations:
+              summary: "Zigbee2mqtt has published no device messages for 30m (radio stalled or z2m down)"
 
       - name: zwave-js-ui
         rules:

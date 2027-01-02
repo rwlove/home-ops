@@ -153,8 +153,6 @@ spec:
       # domain. worker7 is the only beast VM with memory-request headroom for
       # the 640Mi mon (worker4-6 sit at 99%, 2027-01-02). master1 stays out
       # (etcd disk, above). Check the power domains in NetBox before editing.
-      # TRANSITION (2027-01-02): worker3 stays listed until mon q moves off it
-      # to worker7; a follow-up PR removes it.
       # Before removing a host from the list, check that no mon runs there, or
       # that mon is stranded (see the failover note below).
       #
@@ -166,7 +164,10 @@ spec:
       # healthCheck.daemonHealth.mon.timeout (default 10m); the replacement is
       # scheduled under these rules. To move a mon on purpose, cordon its node
       # and scale its deployment to 0 (docs/src/promote_worker_to_control_plane.md
-      # Phase 0); Rook fails it over to a free listed host.
+      # Phase 0); Rook fails it over to a free listed host. An edit to this
+      # placement makes Rook restart every mon in turn; wait until that roll
+      # is done and quorum is 3/3 before stopping a mon, or the roll stalls
+      # (EBUSY) and quorum briefly rests on one mon.
       #
       # At most ONE mon on the beast chassis (#209, #368). worker4-7 are KVM
       # guests on one physical host, so two or more mons there are one failure
@@ -185,7 +186,6 @@ spec:
                       values:
                         - "master2.${SECRET_DOMAIN}"
                         - "worker1.${SECRET_DOMAIN}"
-                        - "worker3.${SECRET_DOMAIN}"
                         - "worker7.${SECRET_DOMAIN}"
         osd:
           # Rook only provisions OSDs on nodes whose every taint the OSD

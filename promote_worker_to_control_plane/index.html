@@ -3275,11 +3275,13 @@ single-replica:</p>
   tool calls.</li>
 <li><strong>Ceph OSD on the worker</strong> — needs <code>ceph osd out N</code> and rebalance
   before drain.</li>
-<li><strong>Ceph mon on the worker</strong> — move it off <strong>before</strong> Phase 1; see
-  <a href="#phase-0--move-the-ceph-mon-off-the-worker">Phase 0</a>. The rook-ceph
-  CephCluster forbids mons on control-plane nodes (<code>placement.mon</code>,
-  #16216), so a mon left on the worker can never come back after the
-  rejoin — Rook strands it and fails it over on its own schedule.</li>
+<li><strong>Ceph mon on the worker</strong> — mons run only on the hosts listed in the
+  CephCluster's <code>placement.mon</code>, one per power domain (worker1, master2,
+  worker7 since 2027-01-02, #368). An unlisted worker has no mon; skip
+  Phase 0. A listed worker whose etcd would share its root disk with the
+  mon store (the reason master1 is unlisted) must hand its mon to another
+  host first; see
+  <a href="#phase-0--move-the-ceph-mon-off-the-worker">Phase 0</a>.</li>
 </ul>
 <p>Capture the worker's labels:</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>node<span class="w"> </span>worker2.<span class="si">${</span><span class="nv">SECRET_DOMAIN</span><span class="si">}</span><span class="w"> </span>-o<span class="w"> </span>yaml<span class="w"> </span>&gt;<span class="w"> </span>/tmp/worker2-pre-drain.yaml
@@ -3287,12 +3289,10 @@ single-replica:</p>
 <h2 id="phase-0--move-the-ceph-mon-off-the-worker">Phase 0 — Move the Ceph mon off the worker<a class="headerlink" href="#phase-0--move-the-ceph-mon-off-the-worker" title="Permanent link">&para;</a></h2>
 <p>Skip if <code>kubectl -n rook-ceph get pods -l app=rook-ceph-mon -o wide</code>
 shows no mon on the worker.</p>
-<p>Why first: once the worker joins as a control plane it carries
-<code>node-role.kubernetes.io/control-plane</code>, which the CephCluster's
-required <code>placement.mon</code> affinity excludes. Rook pins an existing mon to
-its node, so that mon goes Pending and Ceph runs on 2/3 mons until Rook
-fails it over — and because the pod is <em>unschedulable</em>, Rook waits <strong>two</strong>
-<code>mon</code> health timeouts (2 × 10m) before doing so (rook
+<p>Why first: Rook pins an existing mon to its node. When the mon's host
+leaves the list or can't run it, that mon goes Pending and Ceph runs on
+2/3 mons until Rook fails it over. Because the pod is <em>unschedulable</em>,
+Rook waits <strong>two</strong> <code>mon</code> health timeouts (2 × 10m) before doing so (rook
 <code>pkg/operator/ceph/cluster/mon/health.go</code>, "retry only once before the
 mon failover if the mon pod is not scheduled"). Observed 2026-11-21 when
 the placement rule first stranded a mon on master1: ~38 min on 2/3 mons,
@@ -3300,7 +3300,17 @@ and the operator's mon rollout held the <code>rook-ceph-cluster</code> HelmRelea
 (and every Flux Kustomization depending on it) not-ready for ~25 min.
 Doing it now, deliberately, keeps that 2/3 window away from the 2/2 etcd
 window in Phase 1.</p>
+<p>The list has exactly one host per power domain and no spare, so a
+failover needs somewhere to go:</p>
 <ol>
+<li>Add a replacement host <strong>from the same power domain</strong> (check NetBox)
+   to <code>placement.mon</code> in
+   <code>kubernetes/apps/rook-ceph/rook-ceph/cluster/helmrelease.yaml</code>, and
+   merge it. An edit to <code>placement.mon</code> makes Rook restart every mon in
+   turn. Wait until that roll finishes (each <code>rook-ceph-mon-*</code> pod on a new
+   ReplicaSet, the CephCluster <code>Ready</code>) before the next step. Stopping a
+   mon mid-roll stalls the roll (<code>EBUSY</code> on <code>ok-to-stop</code>) and can leave
+   quorum on one mon for a moment (2027-01-02).</li>
 <li>Confirm Ceph is <code>HEALTH_OK</code> with all 3 mons in quorum (<code>ceph -s</code>).</li>
 <li>Cordon the worker so the replacement mon can't be placed back on it:</li>
 </ol>
@@ -3312,23 +3322,24 @@ window in Phase 1.</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>rook-ceph<span class="w"> </span>scale<span class="w"> </span>deploy<span class="w"> </span>rook-ceph-mon-&lt;id&gt;<span class="w"> </span>--replicas<span class="o">=</span><span class="m">0</span>
 </span></code></pre></div>
 <ol>
-<li>Wait for the operator to fail it over (10–20 min). Watch for
-   <code>mon "&lt;id&gt;" NOT found in quorum and timeout exceeded, mon will be failed over</code> in the operator log, then a new <code>rook-ceph-mon-&lt;next&gt;</code>
-   pod on another worker:</li>
+<li>Wait for the operator to fail it over (about 20 min). Watch for
+   <code>mon "&lt;id&gt;" NOT found in quorum</code> in the operator log, then a new
+   <code>rook-ceph-mon-&lt;next&gt;</code> pod on the replacement host:</li>
 </ol>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>rook-ceph<span class="w"> </span>logs<span class="w"> </span>deploy/rook-ceph-operator<span class="w"> </span>-f<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>op-mon
 </span></code></pre></div>
 <ol>
 <li>Verify 3/3 mons in quorum, none on the worker, <code>HEALTH_OK</code>, before
    starting Phase 1. Leave the worker cordoned — Phase 2 cordons it
-   anyway.</li>
+   anyway. Then remove the worker from <code>placement.mon</code> in a follow-up PR
+   (no mon runs there, so nothing is stranded).</li>
 </ol>
 <p>If you stop after Phase 0 instead, uncordon the worker before any Ceph
    image upgrade. Rook skips the OSD on a cordoned host, so it stays on the
    old image (see
    <a href="../storage_operations/#ceph-image-upgrades--no-cordoned-osd-hosts">Ceph image upgrades</a>).
-   The mon placement rule, not the cordon, is what keeps a mon off the
-   worker long term.</p>
+   Removing the worker from <code>placement.mon</code>, not the cordon, is what
+   keeps a mon off it long term.</p>
 <h2 id="phase-1--retire-the-outgoing-control-plane">Phase 1 — Retire the outgoing control plane<a class="headerlink" href="#phase-1--retire-the-outgoing-control-plane" title="Permanent link">&para;</a></h2>
 <p>Skip this phase if you're adding a 4th control plane and removing the
 old one later.</p>

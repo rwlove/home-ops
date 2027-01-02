@@ -3275,11 +3275,11 @@ single-replica:</p>
   tool calls.</li>
 <li><strong>Ceph OSD on the worker</strong> — needs <code>ceph osd out N</code> and rebalance
   before drain.</li>
-<li><strong>Ceph mon on the worker</strong> — mons run only on the hosts listed in the
-  CephCluster's <code>placement.mon</code>, one per power domain (worker1, master2,
-  worker7 since 2027-01-02, #368). An unlisted worker has no mon; skip
-  Phase 0. A listed worker whose etcd would share its root disk with the
-  mon store (the reason master1 is unlisted) must hand its mon to another
+<li><strong>Ceph mon on the worker</strong> — 5 mons run only where the CephCluster's
+  <code>placement.mon</code> allows: worker1, worker3, master2, worker2, and one on
+  any beast VM (since 2027-01-02, #368). A worker with no mon pod skips
+  Phase 0. A mon host whose etcd would share its root disk with the mon
+  store (the reason master1 is excluded) must hand its mon to another
   host first; see
   <a href="#phase-0--move-the-ceph-mon-off-the-worker">Phase 0</a>.</li>
 </ul>
@@ -3290,8 +3290,8 @@ single-replica:</p>
 <p>Skip if <code>kubectl -n rook-ceph get pods -l app=rook-ceph-mon -o wide</code>
 shows no mon on the worker.</p>
 <p>Why first: Rook pins an existing mon to its node. When the mon's host
-leaves the list or can't run it, that mon goes Pending and Ceph runs on
-2/3 mons until Rook fails it over. Because the pod is <em>unschedulable</em>,
+leaves the list or can't run it, that mon goes Pending and Ceph runs
+one mon short (4/5) until Rook fails it over. Because the pod is <em>unschedulable</em>,
 Rook waits <strong>two</strong> <code>mon</code> health timeouts (2 × 10m) before doing so (rook
 <code>pkg/operator/ceph/cluster/mon/health.go</code>, "retry only once before the
 mon failover if the mon pod is not scheduled"). Observed 2026-11-21 when
@@ -3300,18 +3300,18 @@ and the operator's mon rollout held the <code>rook-ceph-cluster</code> HelmRelea
 (and every Flux Kustomization depending on it) not-ready for ~25 min.
 Doing it now, deliberately, keeps that 2/3 window away from the 2/2 etcd
 window in Phase 1.</p>
-<p>The list has exactly one host per power domain and no spare, so a
+<p>Outside beast, each power domain's eligible hosts all carry a mon, so a
 failover needs somewhere to go:</p>
 <ol>
-<li>Add a replacement host <strong>from the same power domain</strong> (check NetBox)
-   to <code>placement.mon</code> in
+<li>Add a replacement host <strong>from the same power domain</strong> (check NetBox;
+   it needs a <code>topology.rook.io/chassis</code> label) to <code>placement.mon</code> in
    <code>kubernetes/apps/rook-ceph/rook-ceph/cluster/helmrelease.yaml</code>, and
    merge it. An edit to <code>placement.mon</code> makes Rook restart every mon in
    turn. Wait until that roll finishes (each <code>rook-ceph-mon-*</code> pod on a new
    ReplicaSet, the CephCluster <code>Ready</code>) before the next step. Stopping a
    mon mid-roll stalls the roll (<code>EBUSY</code> on <code>ok-to-stop</code>) and can leave
    quorum on one mon for a moment (2027-01-02).</li>
-<li>Confirm Ceph is <code>HEALTH_OK</code> with all 3 mons in quorum (<code>ceph -s</code>).</li>
+<li>Confirm Ceph is <code>HEALTH_OK</code> with all 5 mons in quorum (<code>ceph -s</code>).</li>
 <li>Cordon the worker so the replacement mon can't be placed back on it:</li>
 </ol>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>kubectl<span class="w"> </span>cordon<span class="w"> </span>worker2.<span class="si">${</span><span class="nv">SECRET_DOMAIN</span><span class="si">}</span>
@@ -3329,7 +3329,7 @@ failover needs somewhere to go:</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>kubectl<span class="w"> </span>-n<span class="w"> </span>rook-ceph<span class="w"> </span>logs<span class="w"> </span>deploy/rook-ceph-operator<span class="w"> </span>-f<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>op-mon
 </span></code></pre></div>
 <ol>
-<li>Verify 3/3 mons in quorum, none on the worker, <code>HEALTH_OK</code>, before
+<li>Verify 5/5 mons in quorum, none on the worker, <code>HEALTH_OK</code>, before
    starting Phase 1. Leave the worker cordoned — Phase 2 cordons it
    anyway. Then remove the worker from <code>placement.mon</code> in a follow-up PR
    (no mon runs there, so nothing is stranded).</li>

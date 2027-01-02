@@ -1,0 +1,196 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/master-standalone-strict/cronjob-batch-v1.json
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: claude-jobs-gitops-audit
+  labels:
+    app.kubernetes.io/name: claude-jobs
+spec:
+  # Weekly Flux GitOps audit (gitops-operator persona + fluxcd/agent-skills),
+  # report only. Sat 02:30 ET: off-hours, so an unattended run doesn't draw on
+  # the subscription quota while interactive sessions are likely. Shadows the
+  # workstation timer (Sat 09:00 ET) until two gated cluster runs pass; then
+  # the workstation timer retires. See ../README.md. Ships suspended: test with
+  #   kubectl -n ai create job --from=cronjob/claude-jobs-gitops-audit gitops-audit-test
+  suspend: true
+  schedule: "30 2 * * 6"
+  timeZone: America/New_York
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      # No retry: a rerun spends quota again; the next week's run covers it.
+      backoffLimit: 0
+      # Workstation runs take 3-8 min; 60 min bounds a stuck session.
+      activeDeadlineSeconds: 3600
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: claude-jobs
+          annotations:
+            k8tz.io/inject: "false"
+        spec:
+          nodeSelector:
+            kubernetes.io/arch: amd64
+          serviceAccountName: claude-jobs
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            fsGroup: 1000
+            fsGroupChangePolicy: OnRootMismatch
+          initContainers:
+            # NATIVE SIDECAR (restartPolicy: Always): the official livesync-cli
+            # daemon materialises the `claude` vault into the shared scratch dir
+            # for the life of the runner; kubelet stops it when the Job ends.
+            # Same bridge as ai/memory-sync. The runner sees only the persona
+            # directory (a read-only subPath), not the rest of the vault.
+            - name: vault-bridge
+              image: ghcr.io/vrtmrz/livesync-cli:1.0.59-cli@sha256:3d14dd0581804d832bcc86e55e7fa6dc6f85ea3460f9df0da5b39632de51cb42
+              restartPolicy: Always
+              imagePullPolicy: IfNotPresent
+              args:
+                - --settings
+                - /config/settings.json
+                - --vault
+                - /vault
+                - daemon
+              env:
+                - name: LIVESYNC_DB_PATH
+                  value: /db
+                - name: TZ
+                  value: America/New_York
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+                runAsNonRoot: true
+                runAsUser: 1000
+                runAsGroup: 1000
+                seccompProfile:
+                  type: RuntimeDefault
+              resources:
+                requests:
+                  cpu: 25m
+                  memory: 256Mi
+                limits:
+                  memory: 512Mi
+              volumeMounts:
+                - name: vault-scratch
+                  mountPath: /db
+                  subPath: db
+                - name: vault-scratch
+                  mountPath: /vault
+                  subPath: vault
+                - name: bridge-config
+                  mountPath: /config
+                  readOnly: true
+                - name: bridge-tmp
+                  mountPath: /tmp
+          containers:
+            - name: runner
+              image: ghcr.io/rwlove/claude-runner:v2.1.358
+              imagePullPolicy: IfNotPresent
+              command:
+                - /sbin/tini
+                - --
+                - /etc/claude-jobs/gitops-audit
+              env:
+                - name: HOME
+                  value: /work
+                - name: CLAUDE_CONFIG_DIR
+                  value: /work/.claude
+                - name: TZ
+                  value: America/New_York
+                # The claude-jobs MCP consumer route (read-only virtual server,
+                # per-call authz at the gateway). mcp.json reads the URL; its
+                # headersHelper reads the bearer from /var/run/claude-jobs.
+                # No secret is an env var: a Bash tool call can read the
+                # environment, so both credentials are files (see secrets).
+                - name: MCP_GATEWAY_URL
+                  value: https://mcp.${SECRET_DOMAIN}/claude-jobs/mcp/stateful
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+                runAsNonRoot: true
+                runAsUser: 1000
+                runAsGroup: 1000
+                seccompProfile:
+                  type: RuntimeDefault
+              resources:
+                requests:
+                  cpu: 250m
+                  memory: 512Mi
+                limits:
+                  cpu: "2"
+                  memory: 2Gi
+              volumeMounts:
+                - name: config
+                  mountPath: /etc/claude-jobs
+                  readOnly: true
+                - name: work
+                  mountPath: /work
+                - name: vault-scratch
+                  mountPath: /etc/claude-agents
+                  subPath: vault/user/agents
+                  readOnly: true
+                - name: state
+                  mountPath: /state
+                - name: secrets
+                  mountPath: /var/run/claude-jobs
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: config
+              configMap:
+                name: claude-jobs-config
+                defaultMode: 0o555
+            # Per-run scratch on disk: the home-ops clone, the Claude config
+            # dir and the plugin install. Discarded when the pod ends.
+            - name: work
+              emptyDir:
+                sizeLimit: 4Gi
+            - name: vault-scratch
+              emptyDir:
+                sizeLimit: 1Gi
+            - name: bridge-config
+              secret:
+                secretName: claude-jobs-vault-bridge-secret
+            - name: bridge-tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 128Mi
+            - name: state
+              persistentVolumeClaim:
+                claimName: claude-jobs-state
+            # Both credentials as files. The runner passes the Claude token on
+            # a file descriptor per call; the agent's Read rules deny //var.
+            # Not subPath mounts, so the daily gateway-token rotation lands in
+            # a running pod.
+            - name: secrets
+              projected:
+                defaultMode: 0o440
+                sources:
+                  - secret:
+                      name: claude-jobs-secret
+                      items:
+                        - key: oauth-token
+                          path: oauth-token
+                  - secret:
+                      # Minted daily by the claude-jobs-mcp-auth rotator.
+                      name: claude-jobs-mcp-gateway-jwt
+                      items:
+                        - key: authorization
+                          path: mcp-authorization
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 256Mi

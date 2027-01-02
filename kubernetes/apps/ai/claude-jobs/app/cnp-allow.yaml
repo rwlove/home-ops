@@ -1,0 +1,64 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/cilium.io/ciliumnetworkpolicy_v2.json
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: claude-jobs-allow
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: claude-jobs
+  # Additive — the ai ns default-deny is the lockdown; these punch holes. DNS
+  # egress is covered by the baseline allow-dns component.
+  enableDefaultDeny:
+    egress: false
+    ingress: false
+  # The job runs a model with a shell tool, so it gets no path to the rest of
+  # the ai namespace: the baseline allow-intra-namespace policy would
+  # otherwise let it reach every ai pod (kagent, litellm, the MCP backends
+  # behind the gateway). Deny beats any allow. Its sidecar is in the same pod,
+  # over localhost, so this doesn't touch the vault bridge.
+  egressDeny:
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: ai
+  egress:
+    # The MCP gateway edge (network ns Envoy): the claude-jobs consumer route,
+    # whose read-only virtual server the gateway enforces per tool call. Pod
+    # port 10443 (the Service maps 443 -> 10443; Cilium enforces the pod port).
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: network
+            app.kubernetes.io/name: envoy
+      toPorts:
+        - ports:
+            - port: "10443"
+              protocol: TCP
+            - port: "10443"
+              protocol: UDP
+            - port: "443"
+              protocol: TCP
+    # obsidian-couchdb (collab ns): the vault-bridge sidecar materialises the
+    # `claude` DB (:5984) so the job reads its persona from the vault. The
+    # matching ingress is in obsidian-couchdb's helmrelease.
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: collab
+            app.kubernetes.io/name: obsidian-couchdb
+      toPorts:
+        - ports:
+            - port: "5984"
+              protocol: TCP
+    # External HTTPS, by name (the ai/feature-advisor pattern; toFQDNs binds on
+    # the queried name since CoreDNS autopath went off, #12482):
+    # api.anthropic.com (the subscription runtime), github.com (the public
+    # home-ops clone) and schemas.fluxoperator.dev (flux-schema's catalog,
+    # which the audit's validate.sh fetches). Nothing else leaves the cluster.
+    - toFQDNs:
+        - matchName: api.anthropic.com
+        - matchName: github.com
+        - matchName: schemas.fluxoperator.dev
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP

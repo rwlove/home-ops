@@ -1,0 +1,24 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ./cnp-allow.yaml
+  - ./cronjob-gitops-audit.yaml
+  - ./externalsecret.yaml
+  - ./externalsecret-vault-bridge.yaml
+  - ./pvc-state.yaml
+  - ./rbac.yaml
+configMapGenerator:
+  - name: claude-jobs-config
+    files:
+      - gitops-audit=./resources/gitops-audit
+      - gitops-audit-prompt.md=./resources/gitops-audit-prompt.md
+      - mcp-headers=./resources/mcp-headers
+      - mcp.json=./resources/mcp.json
+generatorOptions:
+  # The runner script and mcp.json carry literal shell/env `${...}`; Flux
+  # postBuild substitution must leave them alone.
+  annotations:
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+  disableNameSuffixHash: true

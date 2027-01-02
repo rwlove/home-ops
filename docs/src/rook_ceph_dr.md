@@ -83,7 +83,12 @@ This cluster runs an odd-numbered mon set (3 mons). Quorum requires
 
 1. **If 2/3 mons alive:** quorum holds. Identify the dead mon's
    node, fix the node (reboot, replace disk), and let Rook
-   re-provision.
+   re-provision. `placement.mon` lists one host per power domain and
+   no spare, so Rook has nowhere to fail the mon over to. If the node is
+   gone for good, replace it in the list with a host from the **same**
+   power domain (check NetBox) and let Rook fail the mon over there. See
+   [promote_worker_to_control_plane.md Phase 0](promote_worker_to_control_plane.md#phase-0--move-the-ceph-mon-off-the-worker)
+   for the roll caveat.
 2. **If 1/3 mons alive:** quorum lost. Rook's `monMaxOSDChange`
    safeguard kicks in. Recovery path:
    - Identify the surviving mon (`ceph mon stat`).

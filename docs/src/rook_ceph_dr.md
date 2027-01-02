@@ -11,9 +11,11 @@ step.
 - 9 OSDs, one per OSD node (master1, master2, worker1-3 and the beast
   VMs worker4-7), 3-way replication on the
   `ceph-block` pool (per `storage-class.instructions.md`)
-- 3 mons, one per power domain, so quorum survives the loss of either
-  rack UPS: worker1 (UPS-3000), master2 (UPS-1500) and worker7 (a beast
-  VM; beast's two PSUs are fed by both UPSes). The host list lives in
+- 5 mons (quorum 3), laid out 2/2/1 over the power domains so quorum
+  survives the loss of either rack UPS, or any two nodes at once:
+  worker1 + worker3 (UPS-3000 only), master2 + worker2 (UPS-1500 only)
+  and one on any beast VM (beast's two PSUs are fed by both UPSes). At
+  most one mon per `topology.rook.io/chassis`. The rules live in
   `placement.mon` of the CephCluster HelmRelease
 - **Toolbox.** `ceph` commands below run in the toolbox
   (`kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph …`).
@@ -78,25 +80,27 @@ kubectl -n rook-ceph logs deploy/rook-ceph-operator | tail -100
 
 **Recover:**
 
-This cluster runs an odd-numbered mon set (3 mons). Quorum requires
-2 of 3 alive.
+This cluster runs an odd-numbered mon set (5 mons). Quorum requires
+3 of 5 alive.
 
-1. **If 2/3 mons alive:** quorum holds. Identify the dead mon's
+1. **If 3 or 4 of 5 mons alive:** quorum holds. Identify the dead mon's
    node, fix the node (reboot, replace disk), and let Rook
-   re-provision. `placement.mon` lists one host per power domain and
-   no spare, so Rook has nowhere to fail the mon over to. If the node is
-   gone for good, replace it in the list with a host from the **same**
-   power domain (check NetBox) and let Rook fail the mon over there. See
+   re-provision. A beast mon fails over to another beast VM on its own.
+   The single-UPS domains use both of their eligible hosts, so a mon on
+   worker1-3 or master2 has nowhere to fail over to. If that node is
+   gone for good, add a host from the **same** power domain (check
+   NetBox; give it a `topology.rook.io/chassis` label) to
+   `placement.mon` and let Rook fail the mon over there. See
    [promote_worker_to_control_plane.md Phase 0](promote_worker_to_control_plane.md#phase-0--move-the-ceph-mon-off-the-worker)
    for the roll caveat.
-2. **If 1/3 mons alive:** quorum lost. Rook's `monMaxOSDChange`
+2. **If 2 or fewer of 5 mons alive:** quorum lost. Rook's `monMaxOSDChange`
    safeguard kicks in. Recovery path:
    - Identify the surviving mon (`ceph mon stat`).
    - Edit the `cephclusters.ceph.rook.io` CR to reduce mon count to
      1 temporarily.
    - Rook re-elects with the surviving mon as quorum-of-1.
    - Add mons back one at a time, verifying quorum at each step.
-3. **If 0/3 mons alive:** disaster — see Tier 3.
+3. **If 0/5 mons alive:** disaster — see Tier 3.
 
 The `kubectl rook-ceph` krew plugin has an explicit mon-quorum
 recovery command (`kubectl rook-ceph mons restore-quorum <good-mon>`)

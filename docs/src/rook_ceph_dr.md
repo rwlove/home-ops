@@ -11,8 +11,10 @@ step.
 - 9 OSDs, one per OSD node (master1, master2, worker1-3 and the beast
   VMs worker4-7), 3-way replication on the
   `ceph-block` pool (per `storage-class.instructions.md`)
-- Mons live on dedicated control-plane / mon nodes per the
-  CephCluster CR
+- 3 mons, one per power domain, so quorum survives the loss of either
+  rack UPS: worker1 (UPS-3000), master2 (UPS-1500) and worker7 (a beast
+  VM; beast's two PSUs are fed by both UPSes). The host list lives in
+  `placement.mon` of the CephCluster HelmRelease
 - **Toolbox.** `ceph` commands below run in the toolbox
   (`kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph …`).
   If it is down, use a mon pod — see `storage_operations.md` →
